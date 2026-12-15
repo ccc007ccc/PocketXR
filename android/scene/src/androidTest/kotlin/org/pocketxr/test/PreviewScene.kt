@@ -1,0 +1,123 @@
+package org.pocketxr.test
+
+import android.content.ContentProvider
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
+import org.pocketxr.scene.SceneActivity
+
+// Android instrumentation attaches this Activity without launching a task. The game's
+// addContentView calls go to the test Presentation on the app-owned virtual display.
+class PreviewScene : SceneActivity() {
+    lateinit var host: ViewGroup
+    lateinit var settings: ContentResolver
+    override fun getContentResolver() = if (::settings.isInitialized) settings else super.getContentResolver()
+    override fun addContentView(view: View?, params: ViewGroup.LayoutParams?) = host.addView(view, params)
+}
+
+// Forward the Khronos loader's discovery query. Keep test settings, telemetry and
+// negotiated headset geometry in memory, isolated from all saved user profiles.
+internal class PreviewProfile(private val host: Context, private val rotation: Int?,
+                              private val highResolution: Boolean = false) : ContentProvider() {
+    private val broker = host.contentResolver
+    @Volatile var mode = if (rotation == null) 1 else 0
+    @Volatile var active = 0
+    @Volatile var stopped = false
+    val requested get() = if (rotation != null) 30 else when (mode) { 1 -> 40; 2 -> 20; else -> 30 }
+    val samples = JSONArray()
+    val targets = mutableListOf<Int>()
+    override fun onCreate() = true
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                       args: Array<out String>?, sort: String?) = broker.query(uri, projection, selection, args, sort)
+    override fun getType(uri: Uri) = broker.getType(uri)
+    override fun insert(uri: Uri, values: ContentValues?): Uri = error("Read-only")
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?): Int = error("Read-only")
+    override fun delete(uri: Uri, selection: String?, args: Array<out String>?): Int = error("Read-only")
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
+        "stream_profile" -> Bundle().apply {
+            if (highResolution) {
+                putInt("render_scale_percent", 250)
+                putInt("refresh_hz", 90)
+            }
+            putInt("backend_id", 1)
+            putString("headset_address", "127.0.0.1")
+            putInt("total_bitrate_mbps", if (highResolution) 40 else if (rotation == null) 20 else 30)
+            putInt("game_audio", 0)
+            putInt("headset_mic", 0)
+        }
+        "session_sample" -> {
+            if (arg.isNullOrEmpty()) stopped = true else {
+                check(arg == "alvr" && extras != null)
+                val target = extras.getInt("encoder_target")
+                if (target > 0 && targets.lastOrNull() != target) targets.add(target)
+                // Each reply controls the *next* one-second sample. Rotate the three
+                // six-second blocks between runs so each mode occupies every position.
+                if (rotation != null) {
+                    val block = samples.length() / 6
+                    mode = if (block < 3) (rotation + block) % 3 else 0
+                }
+                samples.put(JSONObject().apply {
+                    put("mode", mode)
+                    put("requested", requested)
+                    put("time_ns", System.nanoTime())
+                    for (key in listOf("fps", "kbps", "encoder_target", "rejected_target", "video_drops",
+                            "width", "height", "hz", "encode_us", "app_fps",
+                            "preview_mode", "preview_fps", "preview_limit", "fresh_fps", "reuse_fps"))
+                        put(key, extras.getInt(key, -1))
+                    if (rotation != null) {
+                        val battery = host.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        if (battery?.hasExtra(BatteryManager.EXTRA_TEMPERATURE) == true) {
+                            put("battery_deci_c", battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0))
+                        }
+                        put("thermal_status", host.getSystemService(PowerManager::class.java).currentThermalStatus)
+                    }
+                })
+                active = target
+            }
+            Bundle().apply {
+                putInt("phone_preview", mode)
+                putInt("total_bitrate_mbps", requested)
+            }
+        }
+        "headset_geometry" -> Bundle()
+        else -> null
+    }
+}
+
+internal fun capturePreview(view: SurfaceView, mode: Int, output: File, shots: JSONArray) {
+    val bitmap = Bitmap.createBitmap(508 * mode, 544, Bitmap.Config.ARGB_8888)
+    try {
+        repeat(12) { index ->
+            Thread.sleep(100)
+            val latch = CountDownLatch(1)
+            var status = -1
+            val start = System.nanoTime()
+            PixelCopy.request(view, bitmap, { status = it; latch.countDown() }, Handler(Looper.getMainLooper()))
+            check(latch.await(2, TimeUnit.SECONDS) && status == PixelCopy.SUCCESS) { "PixelCopy error $status" }
+            shots.put(JSONObject().put("mode", mode).put("index", index)
+                .put("start_ns", start).put("end_ns", System.nanoTime()))
+            File(output, "preview-$mode-$index.png").outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+    } finally { bitmap.recycle() }
+}

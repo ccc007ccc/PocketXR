@@ -1,0 +1,26 @@
+<resources>
+    <string name="scene_pass">场景测试通过</string>
+    <string name="scene_failed">场景未完成</string>
+    <string name="rendering">正在渲染双眼画面</string>
+    <string name="waiting">等待头显连接</string>
+    <string name="offline">离线场景</string>
+    <string name="online">串流场景</string>
+    <string name="unknown">未知</string>
+    <string name="result_failed">结果未能写入存储</string>
+    <string name="offline_hint">使用模拟追踪，检查渲染、合成和编码。</string>
+    <string name="starting">正在启动串流服务…</string>
+    <string name="stop">停止并返回</string>
+    <string name="init_error">场景初始化或记录读取</string>
+    <string name="phone_ip">手机局域网地址</string>
+    <string name="connected">%1$s 已连接</string>
+    <string name="scene_time">"%1$s  ·  %2$d 秒"</string>
+    <string name="render_summary">"渲染 %1$d 帧  ·  %2$s fps"</string>
+    <string name="tracking">"有效追踪 %1$d 帧  ·  输入变化 %2$d 次"</string>
+    <string name="stage">"停止阶段  ·  %1$s"</string>
+    <string name="per_eye">"每眼  ·  %1$s"</string>
+    <string name="encoding">"编码  ·  %1$s"</string>
+    <string name="average_time">"平均 %1$s ms  ·  "</string>
+    <string name="scene_drops">已丢弃 %1$d 张编码图像</string>
+    <string name="pin">"配对码  %1$s"</string>
+    <string name="wait_hint">在同一局域网中打开头显客户端，最多等待 %1$d 秒。</string>
+</resources>

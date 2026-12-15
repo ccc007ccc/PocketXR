@@ -1,0 +1,65 @@
+# PocketXR 构建说明
+
+[English](build.md) · [使用教程](usage.zh-CN.md)
+
+## 环境
+
+验证环境是手机上的真实 root Ubuntu ARM64/glibc chroot。构建宿主需要 root 不代表运行 Scene 需要 root。依赖安装、编译和离线检查都在 Ubuntu 内完成，不在 Termux 的 Bionic 环境编译。复用已运行的 chroot，Android 目标程序只在 Android 下执行。其他 Linux 宿主尚未验证。
+
+| 组件 | 实测配置 |
+| --- | --- |
+| Android | SDK 平台 37.2、Build Tools 37.0.0、NDK 30.0.16248370，目标 ARM64，最低 API 29 |
+| 宿主 | JDK 21、PATH 中的 Gradle 9.8.0、CMake 4.2.3、Ninja、C++23 编译器、Git、curl、make、Perl、pkg-config、Eigen3、glslangValidator、SPIR-V 工具 |
+| Python | 3.12 及以上、Jinja2、Mako；采集验证另需 NumPy、Pillow 和 FFmpeg |
+| Rust | 脚本在 `.cache/` 自动准备 1.93.1 与 `aarch64-linux-android` 目标 |
+
+手机上的 Linux ARM64 SDK、NDK 工具属于社区或本地构建，仓库不附带工具链。配置 `ANDROID_HOME`、`ANDROID_NDK_HOME`、`NDK_LLVM_HOME`（NDK 中 `toolchains/llvm/prebuilt/<宿主>` 目录）。不要把 NDK 的 `bin` 放在普通编译器之前。ARM64 宿主还要在用户级 `gradle.properties` 将 `android.aapt2FromMavenOverride` 指向本机可执行的 AAPT2。使用系统 CMake 时，本机 `android/local.properties` 示例：
+
+```properties
+sdk.dir=/mnt/termux-home/code/toolchains/android-sdk
+cmake.dir=/usr
+```
+
+## 默认版
+
+```sh
+git clone https://github.com/ccc007ccc/PocketXR.git
+cd PocketXR
+sh tools/build/build_android.sh
+```
+
+首次构建需联网，预留数 GB 空间和八路编译所需内存。脚本自动获取[固定版本依赖](../third_party/sources.json)、交叉编译 OpenSSL、准备 Rust、构建运行时与兼容层并运行 Gradle。不依赖游戏文件。不能只运行 Gradle 跳过原生构建。Debug 包仅供开发使用，Release 不预设签名。
+
+用文件管理器在**手机**安装两个 APK；也可以在已连接手机的 ADB 宿主执行以下命令，先用 `adb devices` 确认并替换 `PHONE_SERIAL`：
+
+```sh
+adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
+```
+
+安装后[先打开 PocketXR](usage.zh-CN.md)。若签名不匹配，且已启用直启，不要直接卸载旧版。
+
+## 直启版
+
+仅适配[固定游戏和音频库](../native/game_setup.cpp)。请仅使用有权使用的文件。将自有 Quest 版 VRChat `1016070` 单 APK 放在 `private/quest/vrchat/base.apk`。在 **Android/Termux** 项目根目录准备系统库：
+
+```sh
+mkdir -p private/device
+cp /system/lib64/libaaudio.so private/device/libaaudio.so
+```
+
+回到 **Ubuntu**，执行 `sh tools/build/build_android.sh --direct`。也可用 `POCKETXR_AAUDIO` 指定同一系统库的可读路径，旧工作区兼容 `.cache/audio-api-audit/libaaudio-system.so`。启用时还会校验实际设备和游戏。两种构建写入相同 APK 路径；切回默认版不会打包此前生成的四个游戏适配库。后续单独运行 Gradle 构建直启版需加 `-Ppocketxr.direct=true`。
+
+## 验证与排错
+
+```sh
+sh tools/check.sh
+gradle --no-daemon -p android :app:assembleDebugAndroidTest :scene:assembleDebugAndroidTest :app:lintDebug :scene:lintDebug
+sh tools/build/build_streaming_probes.sh
+```
+
+第一项只做宿主检查，最后一项构建 Android 探针并运行 Rust 单元测试。设备验证见[测试协议](../tools/android/README.md)。部分测试会更新安装调试包或占用前台，游玩时不要运行。
+
+- 缺少 `libcrypto.a`：执行 `sh tools/build/prepare_dependencies.sh`，检查 `.cache/build/openssl-logs/`。
+- 宿主程序无法执行：用 `file` 核对 AAPT2、Clang 和 CMake 架构，确认 chroot 内路径。
+- 搬迁项目后：CMake 记录绝对路径，请使用新的构建目录。不要分发 `.cache/`、`private/`、`artifacts/`、本机配置、签名密钥和诊断采集。

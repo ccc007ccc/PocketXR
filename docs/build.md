@@ -1,0 +1,60 @@
+# Build PocketXR
+
+[简体中文](build.zh-CN.md) · [User guide](usage.md)
+
+## Environment
+
+The reference host is Ubuntu ARM64/glibc in a real rooted Android chroot. This is the **build host**; the Scene app does not require root. Run Linux commands in Ubuntu, not Termux/Bionic. Reuse an existing chroot session. Run Android binaries only under Android. Other Linux hosts are not yet validated.
+
+| Component | Tested configuration |
+| --- | --- |
+| Android | SDK platform 37.2, Build Tools 37.0.0, NDK 30.0.16248370; ARM64 target, minimum API 29 |
+| Host | JDK 21, Gradle 9.8.0 on PATH, CMake 4.2.3, Ninja, host C++23 compiler, Git, curl, make, Perl, pkg-config, Eigen3, glslangValidator, SPIR-V tools |
+| Python | 3.12+ with Jinja2 and Mako; NumPy, Pillow and FFmpeg for capture tests |
+| Rust | 1.93.1 and `aarch64-linux-android`, prepared automatically under `.cache/` |
+
+Use host-native tools. The ARM64 Linux SDK/NDK binaries used for the reference build are community/local builds and are not bundled. Set `ANDROID_HOME`, `ANDROID_NDK_HOME` and `NDK_LLVM_HOME` (the NDK `toolchains/llvm/prebuilt/<host>` directory). Do not put its `bin` before host compilers. On ARM64 configure `android.aapt2FromMavenOverride` in your **user** `gradle.properties` to point at the host-native `aapt2`. For a system CMake, create ignored `android/local.properties` with the actual SDK path and `cmake.dir=/usr`.
+
+## Default build
+
+```sh
+git clone https://github.com/ccc007ccc/PocketXR.git
+cd PocketXR
+sh tools/build/build_android.sh
+```
+
+The first build requires network access, several GB of storage and enough memory for eight compile jobs. It fetches [pinned sources](../third_party/sources.json), builds Android OpenSSL, sets up Rust, builds the runtime and adapters and runs Gradle. No private input is required. Gradle alone cannot prepare the native dependencies. Debug APKs are signed for development only. Release signing is not configured.
+
+On a host connected to the **phone**, select the intended device with `adb devices` and replace `PHONE_SERIAL`:
+
+```sh
+adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
+```
+
+Alternatively install both APKs through Android. [Open PocketXR first](usage.md). Do not uninstall a previous build to solve signing errors while direct launch is enabled.
+
+## Direct launch
+
+This optional local build is specific to the [pinned game and system library](../native/game_setup.cpp). Only use inputs you are authorized to use. Put your own Quest VRChat `1016070` single APK at `private/quest/vrchat/base.apk`. From **Android/Termux** in the project root, prepare the phone input:
+
+```sh
+mkdir -p private/device
+cp /system/lib64/libaaudio.so private/device/libaaudio.so
+```
+
+Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAUDIO` can select another readable path to the same library. Older workspaces can reuse `.cache/audio-api-audit/libaaudio-system.so`. The runtime still verifies the actual device and game at activation. The default build excludes all four game adapters, even after a direct build. Both modes write to the same APK paths. For subsequent direct Gradle commands include `-Ppocketxr.direct=true`.
+
+## Checks and recovery
+
+```sh
+sh tools/check.sh
+gradle --no-daemon -p android :app:assembleDebugAndroidTest :scene:assembleDebugAndroidTest :app:lintDebug :scene:lintDebug
+sh tools/build/build_streaming_probes.sh
+```
+
+The first command runs host checks only. The last builds Android probes and runs the Rust unit tests. For on-device checks see [the test protocol (Chinese)](../tools/android/README.md); some tests reinstall debug packages or use the foreground. Do not run them during play.
+
+- Missing `libcrypto.a`: run `sh tools/build/prepare_dependencies.sh`; inspect `.cache/build/openssl-logs/`.
+- Host executable errors: check `file` on AAPT2, Clang and CMake, and verify the SDK paths inside the chroot.
+- Moved checkout: CMake records absolute paths. Use a fresh build directory. Never distribute `.cache/`, `private/`, `artifacts/`, local settings, signing keys or diagnostic captures.

@@ -1,0 +1,93 @@
+package org.pocketxr
+
+import android.content.Context
+import android.os.Bundle
+import android.util.Size
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.saveable.Saver
+
+internal const val GLOBAL = StreamProfiles.GLOBAL
+internal const val VRCHAT = "com.vrchat.oculus.quest"
+internal const val SCENE = "org.pocketxr.scene"
+@Composable
+internal fun gameName(pkg: String) = when (pkg) {
+    GLOBAL -> stringResource(R.string.global_video)
+    VRCHAT -> "VRChat"
+    SCENE -> "PocketXR Scene"
+    else -> pkg
+}
+
+internal data class GameProfile(
+    val scale: Int = 75, val hz: Int = 72, val mbps: Int = 30, val backend: Int = 3,
+    val address: String = "", val queue: Int = 2, val interval: Int = 1,
+    val haptic: Int = 100, val deadzone: Int = 0, val audio: Boolean = true,
+    val mic: Boolean = true, val tcp: Boolean = false, val follow: Boolean = false, val preview: Int = 0
+) {
+    fun inherit(defaults:GameProfile) = copy(scale=defaults.scale,hz=defaults.hz,mbps=defaults.mbps,preview=defaults.preview,follow=true)
+    fun samePicture(other:GameProfile) = scale==other.scale && hz==other.hz && mbps==other.mbps && preview==other.preview
+    fun bundle() = Bundle().apply {
+        putBoolean("follow_picture",follow)
+        putInt("phone_preview",preview)
+        putInt("render_scale_percent",scale); putInt("refresh_hz",hz)
+        putInt("total_bitrate_mbps",mbps); putInt("backend_id",backend)
+        putString("headset_address",address.trim()); putInt("video_queue",queue)
+        putInt("keyframe_seconds",interval); putInt("haptic_percent",haptic)
+        putInt("stick_deadzone",deadzone); putInt("game_audio",if(audio) 1 else 0)
+        putInt("headset_mic",if(mic) 1 else 0); putInt("transport_tcp",if(tcp) 1 else 0)
+    }
+    val protocol: String @Composable get() = when(backend) {
+        0 -> "WiVRn"
+        1 -> "ALVR"
+        2 -> "ALXR"
+        else -> stringResource(R.string.auto)
+    }
+    companion object {
+        fun from(b: Bundle) = GameProfile(
+            b.getInt("render_scale_percent",75), b.getInt("refresh_hz",72),
+            b.getInt("total_bitrate_mbps",30), b.getInt("backend_id",3),
+            b.getString("headset_address",""), b.getInt("video_queue",2), b.getInt("keyframe_seconds",1),
+            b.getInt("haptic_percent",100), b.getInt("stick_deadzone",0),
+            b.getInt("game_audio",1)==1, b.getInt("headset_mic",1)==1, b.getInt("transport_tcp",0)==1,b.getBoolean("follow_picture"),b.getInt("phone_preview"))
+        val saver = Saver<GameProfile,Bundle>(save={it.bundle()},restore={from(it)})
+    }
+}
+
+internal data class Panel(val model:String, val width:Int, val height:Int, val panel:Boolean) {
+    fun w(p:GameProfile) = StreamProfiles.pixels(width,p.scale)
+    fun h(p:GameProfile) = StreamProfiles.pixels(height,p.scale)
+    fun resolution(p:GameProfile) = "${w(p)} × ${h(p)}"
+    fun video(p:GameProfile):Size? {
+        val scale=StreamProfiles.videoScale(width,height,p.scale,p.hz)
+        if(scale==0) return null
+        return Size(StreamProfiles.pixels(width,scale),StreamProfiles.pixels(height,scale))
+    }
+    companion object {
+        fun read(context:Context,game:String):Panel {
+            val b=StreamProfiles.read(context,game)
+            return Panel(b.getString("headset_model","Quest 3"),b.getInt("reference_width"),
+                b.getInt("reference_height"),b.getString("reference_basis")=="native_panel")
+        }
+    }
+}
+
+internal data class Preset(val label:Int,val scale:Int,val hz:Int,val bitrate:Int) {
+    fun apply(p:GameProfile) = p.copy(scale=scale,hz=hz,mbps=bitrate)
+}
+internal val presets=listOf(Preset(R.string.power,50,72,20),Preset(R.string.balanced,75,72,30),
+    Preset(R.string.native_scale,100,72,50),Preset(R.string.sharp,120,72,70),Preset(R.string.ultra,150,72,100),Preset(R.string.smooth,75,90,40))
+
+internal data class Session(val name:String,val width:Int,val height:Int,val fps:Int,val kbps:Int,val timeUs:Int,
+                            val hz:Int,val drops:Int,val encoderTarget:Int=0,val rejected:Int=0,
+                            val previewMode:Int=0,val previewFps:Int=0,val previewLimit:Int=0,
+                            val freshFps:Int=-1,val reuseFps:Int=-1,val appFps:Int=-1) {
+    companion object {
+        fun read(game:String):Session? = RuntimeProvider.session(game)?.let {
+            Session(when(it.getString("backend")){"alvr"->"ALVR";"alxr"->"ALXR";else->"WiVRn"},
+                it.getInt("width"),it.getInt("height"),it.getInt("fps"),it.getInt("kbps"),it.getInt("encode_us"),
+                it.getInt("hz"),it.getInt("video_drops"),it.getInt("encoder_target"),it.getInt("rejected_target"),
+                it.getInt("preview_mode"),it.getInt("preview_fps"),it.getInt("preview_limit"),
+                it.getInt("fresh_fps",-1),it.getInt("reuse_fps",-1),it.getInt("app_fps",-1))
+        }
+    }
+}

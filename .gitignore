@@ -1,0 +1,35 @@
+# Local dependencies, device captures and non-redistributable inputs
+/.cache/
+/artifacts/
+/private/
+/docs/progress.md
+/docs/evidence.json
+*.apk
+*.aab
+*.apks
+*.obb
+*.so
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.log
+.env
+.env.*
+*.hevc
+*.h264
+
+# Generated files. tools/build is source code.
+__pycache__/
+*.py[cod]
+.venv/
+local.properties
+.gradle/
+.kotlin/
+/android/**/build/
+/native/alvr/target/
+.cxx/
+.idea/
+*.iml
+.DS_Store

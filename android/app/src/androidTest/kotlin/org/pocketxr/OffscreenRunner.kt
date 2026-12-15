@@ -1,0 +1,337 @@
+package org.pocketxr
+
+import android.app.Activity
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.PixelCopy
+import android.graphics.Bitmap
+import android.graphics.Color
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Bundle
+import java.io.File
+import org.json.JSONObject
+import android.net.Uri
+import android.graphics.PixelFormat
+import android.media.ImageReader
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.atomic.AtomicInteger
+import android.view.KeyEvent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import org.pocketxr.test.OffscreenSuite
+import org.pocketxr.ui.PocketTheme
+
+class OffscreenRunner : OffscreenSuite() {
+    // Keep writes isolated even if Android kills the runner before the finally block.
+    private class TestContext(base: Context) : ContextWrapper(base) {
+        override fun getSharedPreferences(name: String, mode: Int) =
+            super.getSharedPreferences(when (name) {
+                "console", "stream_profiles" -> "offscreen_$name"
+                else -> name
+            }, mode)
+    }
+
+    @Composable
+    private fun TestConsole(game: String, page: Int, action: (Command) -> Unit = {}) {
+        val base = LocalContext.current
+        val isolated = remember(base) { TestContext(base) }
+        CompositionLocalProvider(LocalContext provides isolated) { Console(game, page, action) }
+    }
+
+    // Only a separately invoked, explicitly requested on-device check may switch a real game.
+    private var gameOperation:String?=null
+    private var onlyPreview=false
+    override fun onCreate(arguments:Bundle?) {
+        gameOperation=arguments?.getString("vrchat_setup")
+        onlyPreview=arguments?.getString("preview")=="only"
+        super.onCreate(arguments)
+    }
+
+    // Supply an Activity backed solely by the non-interactive test display.
+    private class PanelHost(context: Context, val parent: ViewGroup) : Activity() {
+        init { attachBaseContext(context) }
+        override fun addContentView(view:View, params:ViewGroup.LayoutParams) = parent.addView(view,params)
+    }
+
+    private fun panelChecks() {
+        display(840,520,{ PocketTheme { androidx.compose.material3.Text("PocketXR") } }) {
+            val panel=main { PhonePanel(PanelHost(contentParent.context,contentParent),"",1) }
+            val baseline=main { contentParent.childCount }
+            fun attached() = contentParent.childCount==baseline+1
+            fun current() = contentParent.getChildAt(baseline)
+            panel.update(-1,0,0)
+            await { attached() && current() is android.widget.LinearLayout && current().isShown }
+            val checks=StringBuilder()
+            for(mode in listOf(1,2,1)) {
+                val width=508*mode
+                check(panel.update(mode,width,544)==null)
+                await { attached() && current() is android.widget.FrameLayout &&
+                    panel.update(mode,width,544)?.isValid==true }
+                val view=main { (current() as ViewGroup).getChildAt(0) as SurfaceView }
+                await { view.width>0 && view.height>0 && view.width<=840 && view.height<=520 &&
+                    kotlin.math.abs(view.width*544-view.height*width)<=width }
+                val surface=checkNotNull(panel.update(mode,width,544))
+                val canvas=surface.lockHardwareCanvas()
+                try { canvas.drawColor(Color.CYAN) } finally { surface.unlockCanvasAndPost(canvas) }
+                val image=Bitmap.createBitmap(28,28,Bitmap.Config.ARGB_8888)
+                val latch=CountDownLatch(1)
+                var status=-1
+                PixelCopy.request(view,image,{status=it; latch.countDown()},Handler(Looper.getMainLooper()))
+                check(latch.await(3,TimeUnit.SECONDS) && status==PixelCopy.SUCCESS && image.getPixel(14,14)==Color.CYAN)
+                image.recycle()
+                checks.appendLine(main { "mode=$mode buffer=${width}x544 view=${view.width}x${view.height} pixel_copy=ok" })
+            }
+            panel.update(0,0,0)
+            await { contentParent.childCount==baseline }
+            check(panel.update(0,0,0)==null)
+            File(output,"phone-panel.txt").writeText(checks.appendLine("detached").toString())
+        }
+    }
+    private fun previewChecks() {
+        // Keep the test's virtual display alive for the two codec runs.
+        display(320,240,{ PocketTheme { androidx.compose.material3.Text("PocketXR") } }) {
+            runPreviewSamples()
+        }
+    }
+    private fun runPreviewSamples() {
+        val file=File(output,"preview.jsonl")
+        for(stereo in listOf(false,true)) {
+            val verified=Array(2) { AtomicInteger() }
+            val errors=AtomicInteger()
+            val readers=List(2) { i ->
+                ImageReader.newInstance(508*(i+1),544,PixelFormat.RGBA_8888,3).apply {
+                    setOnImageAvailableListener({ reader ->
+                        reader.acquireLatestImage()?.use { image ->
+                            val plane=image.planes[0]
+                            val pixels=plane.buffer
+                            fun color(x:Int,y:Int,channel:Int):Boolean {
+                                val start=y*plane.rowStride+x*plane.pixelStride
+                                return (0..2).all { (pixels.get(start+it).toInt() and 255) ==
+                                    if(it==channel) 255 else 0 }
+                            }
+                            if(color(254,50,2) && color(254+i*508,272,1) && (i==0 || color(254,272,0)))
+                                verified[i].incrementAndGet()
+                            else errors.incrementAndGet()
+                        }
+                    },Handler(Looper.getMainLooper()))
+                }
+            }
+            try {
+                val line=BitrateCheck.preview(stereo,readers[0].surface,readers[1].surface)
+                val report=JSONObject(line)
+                val modes=report.getJSONArray("modes")
+                main { readers.forEach { it.setOnImageAvailableListener(null,null) } }
+                for(i in 0..1) modes.getJSONObject(i+1).put("verified_images",verified[i].get())
+                report.put("wrong_images",errors.get())
+                file.appendText("$report\n")
+                check(report.getBoolean("complete") && verified.all { it.get()>=30 } && errors.get()==0) { report.toString() }
+            } finally { main { readers.forEach { it.close() } } }
+        }
+    }
+
+    override fun exercise() {
+        if(onlyPreview) { panelChecks(); return }
+        gameOperation?.let { command ->
+            val op=GameSetup.Operation.entries.single { it.verb==command }
+            val result=GameSetup.run(targetContext,op)
+            check(GameSetup.inspect(targetContext,VRCHAT)==result) { "Game state differs from verified $result" }
+            if(op==GameSetup.Operation.Enable) check(result==GameSetup.State.Enabled)
+            if(op==GameSetup.Operation.Restore) check(result==GameSetup.State.Original || result==GameSetup.State.SceneOnly)
+            File(output,"setup.txt").writeText(result.name)
+            return
+        }
+        val isolated = TestContext(targetContext)
+        val game = "org.pocketxr.ui.test" + System.currentTimeMillis()
+        val original = GameProfile.from(StreamProfiles.read(targetContext, VRCHAT))
+        try {
+            check(isolated.getSharedPreferences("console", 0).edit().clear().commit())
+            val seed = isolated.getSharedPreferences("stream_profiles", 0).edit().clear()
+            for ((key, value) in targetContext.getSharedPreferences("stream_profiles", 0).all) {
+                if (key.startsWith("$VRCHAT:") || key.startsWith("$SCENE:") || key.startsWith("$GLOBAL:")) when (value) {
+                    is Int -> seed.putInt(key, value)
+                    is String -> seed.putString(key, value)
+                }
+            }
+            check(seed.commit())
+            check(original == GameProfile.from(StreamProfiles.read(isolated, VRCHAT)))
+            var command: Command? = null
+            display(412, 892, { TestConsole(SCENE, 0) }, language = "en") {
+                await { has("Presets") }
+                shot("overview-en")
+                click("Video")
+                await { has("Render scale") }
+                shot("video-en")
+                click("Tools")
+                await { has("Offline 6 s") }
+                shot("tools-en")
+            }
+            display(412, 892, { TestConsole(VRCHAT, 0) { command = it } }) {
+                await { has("性能预设") }
+                shot("overview")
+                gamepad("总览", KeyEvent.KEYCODE_BUTTON_R1)
+                await { has("渲染比例") }
+                shot("picture")
+                gamepad("画面", KeyEvent.KEYCODE_BUTTON_L1)
+                await { has("每眼渲染目标 · ${original.scale}%") }
+                click("串流")
+                shot("network")
+                click("控制")
+                shot("controls")
+                click("工具")
+                shot("tools")
+                click("VrApi")
+                click("离线 6 秒")
+                check(main { command } == Command.Scene(offline = true, vrapi = true))
+                click("OpenXR")
+                click("串流 60 秒")
+                check(main { command } == Command.Scene(offline = false, vrapi = false))
+            }
+            display(1280, 800, { TestConsole(VRCHAT, 0) }) {
+                shot("landscape")
+                click("大界面")
+                click("串流")
+                shot("roomy")
+            }
+            display(360, 740, { TestConsole(game, 0) }) {
+                click("清晰")
+                await { has("保存") }
+                click("撤销修改")
+                await { has("已保存") }
+                click("全局默认画面")
+                await { has("恢复初始画面") }
+                click("渲染比例 · 250%")
+                await { has("5160 × 5520") }
+                click("保存")
+                await { has("已保存") }
+                val inherited=GameProfile.from(StreamProfiles.read(isolated,game))
+                check(inherited.follow && inherited.scale==250)
+                click("原生")
+                click("右眼")
+                click("保存")
+                await { has("已保存") }
+                check(GameProfile.from(StreamProfiles.read(isolated,game))==GameProfile(100,72,50,follow=true,preview=1))
+                check(original==GameProfile.from(StreamProfiles.read(isolated,VRCHAT)) || original.follow)
+                Thread.sleep(4200)
+                shot("global")
+                click("返回游戏")
+                await { has("跟随全局画面") }
+                click("流畅")
+                click("画面")
+                setProgress("渲染比例", 250f)
+                await { has("5160 × 5520") && has("每眼串流  ·  3096 × 3312  ·  90 Hz") }
+                shot("picture-250")
+                click("保存")
+                await { has("已保存") }
+                val max=StreamProfiles.read(isolated,game)
+                check(!max.getBoolean("follow_picture") && max.getInt("render_scale_percent")==250)
+                check(max.getInt("render_width")==5160 && max.getInt("render_height")==5520)
+                check(max.getInt("eye_width")==3096 && max.getInt("eye_height")==3312)
+                click("降低渲染比例")
+                await { has("5140 × 5498") }
+                click("提高渲染比例")
+                await { has("5160 × 5520") }
+                setProgress("渲染比例", 89f)
+                click("提高双眼总码率")
+                click("双眼并排")
+                click("串流")
+                setText("999.20.")
+                await { has("IPv4 地址无效") }
+                click("WiVRn")
+                click("ALXR")
+                await { has("留空时在局域网自动发现") }
+                setText("192.0.2.10")
+                click("TCP · 可靠传输")
+                click("提高视频队列上限")
+                click("提高关键帧间隔")
+                click("控制")
+                click("头显麦克风")
+                click("串流游戏声音")
+                click("降低振动强度")
+                setProgress("摇杆死区", 10f)
+                click("保存")
+                await { has("已保存") }
+                val actual = GameProfile.from(StreamProfiles.read(isolated, game))
+                check(actual == GameProfile(89,90,41,2,"192.0.2.10",3,2,95,10,false,false,true,preview=2)) { "Setting round trip failed $actual" }
+                for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
+                    actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
+                    val error = runCatching { StreamProfiles.save(isolated, game, invalid.bundle()) }.exceptionOrNull()
+                    check(error is IllegalArgumentException)
+                    check(actual == GameProfile.from(StreamProfiles.read(isolated, game)))
+                }
+                check(original == GameProfile.from(StreamProfiles.read(isolated, VRCHAT)) || original.follow)
+                click("画面")
+                click("跟随全局画面")
+                click("保存")
+                await { has("已保存") }
+                val defaultGame=actual.inherit(GameProfile(100,72,50,preview=1))
+                check(defaultGame == GameProfile.from(StreamProfiles.read(isolated, game)))
+                StreamProfiles.save(isolated,GLOBAL,GameProfile(80,80,65).bundle())
+                check(defaultGame.copy(scale=80,hz=80,mbps=65,preview=0)==GameProfile.from(StreamProfiles.read(isolated,game)))
+                check(targetContext.getSharedPreferences("stream_profiles", 0).all.keys.none { it.startsWith("$game:") })
+                check(original == GameProfile.from(StreamProfiles.read(targetContext, VRCHAT)))
+            }
+            display(412, 820, { PocketTheme { AccountPanel(false, false, "", {}, {}, {}, {}) } }) {
+                await { has("登录 Meta 账号") }
+                shot("account")
+            }
+            val broker = Uri.parse("content://org.khronos.openxr.runtime_broker")
+            val data = Bundle().apply {
+                putInt("width", 1548); putInt("height", 1656); putInt("fps", 72); putInt("kbps", 38900)
+                putInt("encode_us", 2400); putInt("hz", 72); putInt("video_drops", 2)
+                putInt("preview_mode", 2); putInt("preview_fps", 12); putInt("preview_limit", 12)
+            }
+            val resolver = targetContext.contentResolver
+            val reply=resolver.call(broker, "session_sample", "alvr", data)
+            check(reply?.getInt("total_bitrate_mbps")==StreamProfiles.bitrate(targetContext,targetContext.packageName))
+            check(reply?.getInt("phone_preview",-1)==StreamProfiles.preview(targetContext,targetContext.packageName))
+            check(Session.read(targetContext.packageName) == Session("ALVR",1548,1656,72,38900,2400,72,2,
+                previewMode=2,previewFps=12,previewLimit=12))
+            data.putInt("fresh_fps", 54)
+            data.putInt("app_fps", 60)
+            data.putInt("reuse_fps", 18)
+            resolver.call(broker, "session_sample", "alvr", data)
+            check(Session.read(game) == null)
+            display(1280, 800, { TestConsole(targetContext.packageName, 2) }) {
+                await { has("合成新画面 54 fps  ·  复用 18 fps") }
+                await { has("应用提交 60 fps") }
+                await { has("本次连接已丢弃 2 张编码图像") }
+                await { has("手机预览  ·  双眼 12 fps  ·  已降至 12 fps 上限") }
+                shot("live-sample")
+                resolver.call(broker, "session_sample", "", null)
+                await { has("未连接") }
+            }
+            check(Session.read(targetContext.packageName) == null)
+            check(AudioBridge.selfTest())
+            try {
+                AudioBridge.setTarget(game,12345)
+                check(AudioBridge.receiver(VRCHAT,12345)==null)
+                check(AudioBridge.receiver(game,54321)==null)
+                checkNotNull(AudioBridge.receiver(game,12345)).close()
+            } finally { AudioBridge.setTarget(null,-1) }
+            panelChecks()
+            previewChecks()
+            val result=File(output,"bitrate.jsonl")
+            for(stereo in listOf(false,true)) {
+                val line=BitrateCheck.measure(stereo)
+                result.appendText(line+"\n")
+                val samples=JSONObject(line).getJSONArray("measured_mbps")
+                check(samples.length()==if(stereo) 1 else 2)
+                for(i in 0 until samples.length()) {
+                    val values=samples.getJSONArray(i)
+                    check(values.getDouble(0)>0 && values.getDouble(2)>0 &&
+                        values.getDouble(1)>1.4*maxOf(values.getDouble(0),values.getDouble(2))){line}
+                }
+            }
+        } finally {
+            targetContext.deleteSharedPreferences("offscreen_stream_profiles")
+            targetContext.deleteSharedPreferences("offscreen_console")
+        }
+    }
+}

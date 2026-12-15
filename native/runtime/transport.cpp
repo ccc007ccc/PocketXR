@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "transport.h"
+#include "audio.h"
+#include "phone_panel.h"
+#include "preview.h"
+#include "profile.h"
+#include "spaces.h"
+#include "stream_backend.h"
+#include "xrt/xrt_instance.h"
+#include "util/comp_layer_accum.h"
+#include "math/m_api.h"
+#include <jni.h>
+#include <android/log.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <mutex>
+#include <stdexcept>
+#include <unistd.h>
+
+namespace {
+std::mutex stream_mutex;
+std::mutex sample_mutex;
+std::atomic<uint64_t> encoded_frames{},encoded_bytes{},encode_time_us{};
+std::atomic<uint64_t> app_deliveries{},fresh_projections{},reused_projections{};
+std::atomic<int> encoder_target{},rejected_target{};
+std::jthread telemetry;
+std::condition_variable_any telemetry_wake;
+std::mutex telemetry_mutex;
+std::shared_ptr<PocketXRStreamBackend> stream;
+std::shared_ptr<PocketXRStreamBackend> current_stream() { std::lock_guard lock(stream_mutex); return stream; }
+// Publish only aggregate counters. No Binder or JSON work on the codec or tracking threads.
+void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketXRStreamBackend>& backend) {
+    auto vm=reinterpret_cast<JavaVM *>(info->platform_info.vm);
+    JNIEnv *env=nullptr;
+    if(!vm || vm->GetEnv(reinterpret_cast<void **>(&env),JNI_VERSION_1_6)!=JNI_OK) return;
+    auto context=env->NewGlobalRef(reinterpret_cast<jobject>(info->platform_info.context));
+    if(!context) return;
+    auto initial=pocketxr_current_profile();
+    auto panel=pocketxr_create_panel(env,context,backend->pin(),initial.backend);
+    encoded_frames=0;encoded_bytes=0;encode_time_us=0;
+    app_deliveries=0;fresh_projections=0;reused_projections=0;
+    telemetry=std::jthread([vm,context,backend,panel,mode=initial.phone_preview](std::stop_token token) mutable {
+        using namespace std::chrono;
+        JNIEnv *jni=nullptr;
+        if(vm->AttachCurrentThread(&jni,nullptr)!=JNI_OK) return;
+        auto type=jni->GetObjectClass(context);
+        auto resolver=jni->CallObjectMethod(context,jni->GetMethodID(type,"getContentResolver","()Landroid/content/ContentResolver;"));
+        auto uri_type=jni->FindClass("android/net/Uri");
+        auto bundle=jni->FindClass("android/os/Bundle");
+        auto uri=jni->CallStaticObjectMethod(uri_type,jni->GetStaticMethodID(uri_type,"parse","(Ljava/lang/String;)Landroid/net/Uri;"),
+            jni->NewStringUTF("content://org.khronos.openxr.runtime_broker"));
+        auto method=jni->NewStringUTF("session_sample");
+        auto call=jni->GetMethodID(jni->GetObjectClass(resolver),"call",
+            "(Landroid/net/Uri;Ljava/lang/String;Ljava/lang/String;Landroid/os/Bundle;)Landroid/os/Bundle;");
+        auto ctor=jni->GetMethodID(bundle,"<init>","()V");
+        auto put=jni->GetMethodID(bundle,"putInt","(Ljava/lang/String;I)V");
+        auto get=jni->GetMethodID(bundle,"getInt","(Ljava/lang/String;I)I");
+        auto bitrate=jni->NewStringUTF("total_bitrate_mbps");
+        auto preview=jni->NewStringUTF("phone_preview");
+        auto last=steady_clock::now();
+        pocketxr_take_preview_statistics();
+        auto refresh_panel=[&](int requested) {
+            if(pocketxr_update_panel(jni,panel,requested)) return;
+            // A newly posted SurfaceView is initially empty. Recheck only the
+            // local view, without waiting another telemetry period or calling Binder.
+            for(auto delay:{16,32,64,128}) {
+                std::unique_lock lock(telemetry_mutex);
+                telemetry_wake.wait_for(lock,token,milliseconds(delay),[]{return false;});
+                lock.unlock();
+                if(token.stop_requested() || !backend->connected() || pocketxr_update_panel(jni,panel,requested)) break;
+            }
+        };
+        refresh_panel(backend->connected()?mode:-1);
+        bool sent=false;
+        while(!jni->ExceptionCheck() && call && ctor && put && get) {
+            std::unique_lock lock(telemetry_mutex);
+            telemetry_wake.wait_until(lock,token,last+seconds(1),[]{return false;});
+            lock.unlock();
+            auto now=steady_clock::now();
+            auto ns=duration_cast<nanoseconds>(now-last).count();last=now;
+            auto frames=encoded_frames.exchange(0),bytes=encoded_bytes.exchange(0),us=encode_time_us.exchange(0);
+            auto delivered=app_deliveries.exchange(0);
+            auto fresh=fresh_projections.exchange(0),reused=reused_projections.exchange(0);
+            auto phone=pocketxr_take_preview_statistics();
+            bool active=!token.stop_requested() && backend->connected();
+            if(active || sent) {
+                if(jni->PushLocalFrame(32)!=JNI_OK) break;
+                auto data=jni->NewObject(bundle,ctor);
+                auto write=[&](const char *key,int value){jni->CallVoidMethod(data,put,jni->NewStringUTF(key),value);};
+                if(active && ns>0) {
+                    auto p=pocketxr_current_profile();
+                    write("width",p.eye_width);write("height",p.eye_height);write("hz",p.refresh_hz);
+                    write("fps",std::lround(frames*1.0e9/ns));write("kbps",std::lround(bytes*8.0e6/ns));
+                    write("encode_us",frames?us/frames:0);
+                    write("app_fps",std::lround(delivered*1.0e9/ns));
+                    write("fresh_fps",std::lround(fresh*1.0e9/ns));
+                    write("reuse_fps",std::lround(reused*1.0e9/ns));
+                    write("encoder_target",encoder_target.load());
+                    write("rejected_target",rejected_target.load());
+                    write("preview_mode",phone.mode);
+                    write("preview_fps",std::lround(phone.frames*1.0e9/ns));
+                    write("preview_limit",phone.limit);
+                    write("video_drops",std::min<uint64_t>(backend->video_drops(),INT32_MAX));
+                }
+                auto reply=jni->CallObjectMethod(resolver,call,uri,method,jni->NewStringUTF(active?backend->name().c_str():""),data);
+                if(active && reply && !jni->ExceptionCheck()) {
+                    int target=jni->CallIntMethod(reply,get,bitrate,0);
+                    if(!jni->ExceptionCheck()) {
+                        pocketxr_set_target_bitrate(target);
+                        mode=jni->CallIntMethod(reply,get,preview,mode);
+                    }
+                }
+                if(jni->ExceptionCheck()) jni->ExceptionClear();
+                jni->PopLocalFrame(nullptr);
+                sent=active;
+            }
+            if(token.stop_requested()) break;
+            refresh_panel(active?mode:-1);
+        }
+        if(jni->ExceptionCheck()) jni->ExceptionClear();
+        pocketxr_update_panel(jni,panel,0);
+        if(panel) jni->DeleteGlobalRef(panel);
+        jni->DeleteGlobalRef(context);
+        vm->DetachCurrentThread();
+    });
+}
+xrt_pose pose(const XrPosef &p) {
+    return {{p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w},
+            {p.position.x,p.position.y,p.position.z}};
+}
+XrPosef pose(const xrt_pose &p) {
+    return {{p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w},
+            {p.position.x,p.position.y,p.position.z}};
+}
+xrt_space_relation relation(const PocketXRPose &p) {
+    xrt_space_relation result{}; result.pose=pose(p.pose);
+    result.linear_velocity={p.linear_velocity.x,p.linear_velocity.y,p.linear_velocity.z};
+    result.angular_velocity={p.angular_velocity.x,p.angular_velocity.y,p.angular_velocity.z};
+    uint32_t flags=0;
+    if(p.flags&(1u<<0)) flags|=XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
+    if(p.flags&(1u<<1)) flags|=XRT_SPACE_RELATION_POSITION_VALID_BIT;
+    if(p.flags&(1u<<2)) flags|=XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT;
+    if(p.flags&(1u<<3)) flags|=XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+    if(p.flags&(1u<<4)) flags|=XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
+    if(p.flags&(1u<<5)) flags|=XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
+    result.relation_flags=static_cast<xrt_space_relation_flags>(flags); return result;
+}
+void tracking(const PocketXRTracking &packet) {
+    std::lock_guard lock(sample_mutex);
+    pocketxr_tracking state{}; pocketxr_get_tracking(&state);
+    state.timestamp_ns=packet.timestamp_ns; state.source_timestamp_ns=packet.source_timestamp_ns;
+    state.head=relation(packet.head);
+    for(int eye=0;eye<2;++eye) {
+        state.grip[eye]=relation(packet.grip[eye]); state.aim[eye]=relation(packet.aim[eye]);
+        state.eyes[eye]=pose(packet.eyes[eye]);
+        const auto &f=packet.fov[eye]; state.fov[eye]={f.angleLeft,f.angleRight,f.angleUp,f.angleDown};
+    }
+    state.connected=(state.head.relation_flags&XRT_SPACE_RELATION_ORIENTATION_VALID_BIT)!=0;
+    pocketxr_update_tracking(&state);
+}
+void inputs(std::span<const PocketXRInput> packet,float deadzone) {
+    std::lock_guard lock(sample_mutex);
+    pocketxr_tracking state{}; pocketxr_get_tracking(&state);
+    for(const auto &v:packet) {
+        if(!std::isfinite(v.value)) continue;
+        state.input_timestamp_ns=std::max(state.input_timestamp_ns,v.timestamp_ns);
+        const float analog=std::clamp(v.value,0.f,1.f);
+        const float axis=std::copysign(std::clamp((std::abs(v.value)-deadzone)/(1.f-deadzone),0.f,1.f),v.value);
+        const bool button=v.value>0.5f;
+        switch(v.id) {
+        case PocketXRInputId::LeftTrigger: state.trigger[0]=analog; break;
+        case PocketXRInputId::RightTrigger: state.trigger[1]=analog; break;
+        case PocketXRInputId::LeftSqueeze: state.squeeze[0]=analog; break;
+        case PocketXRInputId::RightSqueeze: state.squeeze[1]=analog; break;
+        case PocketXRInputId::LeftStickX: state.stick[0].x=axis; break;
+        case PocketXRInputId::LeftStickY: state.stick[0].y=axis; break;
+        case PocketXRInputId::RightStickX: state.stick[1].x=axis; break;
+        case PocketXRInputId::RightStickY: state.stick[1].y=axis; break;
+        case PocketXRInputId::LeftStickClick: state.stick_click[0]=button; break;
+        case PocketXRInputId::RightStickClick: state.stick_click[1]=button; break;
+        case PocketXRInputId::A: state.a=button; break;
+        case PocketXRInputId::B: state.b=button; break;
+        case PocketXRInputId::X: state.x=button; break;
+        case PocketXRInputId::Y: state.y=button; break;
+        case PocketXRInputId::Menu: state.menu=button; break;
+        default: break;
+        }
+    }
+    pocketxr_update_tracking(&state);
+}
+std::string files_directory(const xrt_instance_info *info) {
+    if(!info || !info->platform_info.vm || !info->platform_info.context) throw std::runtime_error("No Android context for stream state");
+    auto *vm=reinterpret_cast<JavaVM*>(info->platform_info.vm);
+    auto context=reinterpret_cast<jobject>(info->platform_info.context);
+    JNIEnv *env=nullptr;
+    if(vm->GetEnv(reinterpret_cast<void**>(&env),JNI_VERSION_1_6)!=JNI_OK) throw std::runtime_error("Runtime thread is not attached to Java");
+    jclass clazz=env->GetObjectClass(context);
+    jmethodID get_files=env->GetMethodID(clazz,"getFilesDir","()Ljava/io/File;");
+    jobject file=get_files ? env->CallObjectMethod(context,get_files) : nullptr;
+    env->DeleteLocalRef(clazz);
+    if(env->ExceptionCheck() || !file) { env->ExceptionClear(); throw std::runtime_error("Cannot get Android files directory"); }
+    clazz=env->GetObjectClass(file);
+    jmethodID get_path=env->GetMethodID(clazz,"getAbsolutePath","()Ljava/lang/String;");
+    auto path=get_path ? static_cast<jstring>(env->CallObjectMethod(file,get_path)) : nullptr;
+    env->DeleteLocalRef(clazz); env->DeleteLocalRef(file);
+    if(env->ExceptionCheck() || !path) { env->ExceptionClear(); throw std::runtime_error("Cannot get stream state path"); }
+    const char *chars=env->GetStringUTFChars(path,nullptr);
+    if(!chars) { env->DeleteLocalRef(path); throw std::runtime_error("Cannot read stream state path"); }
+    std::string result=chars; env->ReleaseStringUTFChars(path,chars); env->DeleteLocalRef(path); return result;
+}
+}
+
+void pocketxr_encoder_bitrate(int active,int rejected) {
+    encoder_target=active;
+    rejected_target=rejected;
+}
+void pocketxr_start_stream(const xrt_instance_info *info) {
+    PocketXRBackendCallbacks callbacks;
+    auto profile=pocketxr_current_profile();
+    callbacks.configure_video=[](uint16_t &width,uint16_t &height,float &hz,const auto &info) {
+        pocketxr_stream_profile resolved{};
+        if(!pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),&resolved))
+            throw std::runtime_error("Unsupported headset resolution/profile");
+        width=resolved.eye_width; height=resolved.eye_height; hz=resolved.refresh_hz;
+    };
+    callbacks.commit_video=[](const auto &info) {
+        pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),nullptr);
+    };
+    callbacks.tracking=tracking;
+    callbacks.inputs=[zone=profile.stick_deadzone/100.f](auto packet){inputs(packet,zone);};
+    callbacks.recenter=pocketxr_recenter_spaces;
+    callbacks.connection=[](bool connected) {
+        if(!connected) { std::lock_guard lock(sample_mutex); pocketxr_tracking state{}; pocketxr_update_tracking(&state); }
+        pocketxr_notify_connection(connected);
+        pocketxr_audio_connection(connected);
+    };
+    callbacks.microphone=pocketxr_audio_microphone;
+    const char *pin=std::getenv("POCKETXR_PAIRING_PIN");
+    std::shared_ptr<PocketXRStreamBackend> created;
+    PocketXRBackendConfig config;
+    config.state_directory=files_directory(info)+"/pocketxr-stream-state";
+    config.journal_directory=pocketxr_capture_directory();
+    config.headset_address=profile.headset_address;
+    config.headset_model=profile.headset_model;
+    config.video_queue=profile.video_queue;config.transport_tcp=profile.transport_tcp;
+    config.game_audio=profile.game_audio;config.headset_mic=profile.headset_mic;
+    config.eye_width=profile.eye_width;config.eye_height=profile.eye_height;config.refresh_hz=profile.refresh_hz;
+    config.total_bitrate_mbps=profile.total_bitrate_mbps;config.pairing_pin=pin?pin:"";
+    created=pocketxr_create_backend(static_cast<PocketXRProtocol>(profile.backend),config,std::move(callbacks));
+    pocketxr_start_audio(info,created);
+    start_telemetry(info,created);
+    auto directory=pocketxr_capture_directory();
+    if (directory.empty()) {
+        if (auto path=std::getenv("POCKETXR_SCENE_INFO_DIR")) directory=path;
+    }
+    if(!directory.empty()) {
+        std::filesystem::create_directories(directory);
+        std::ofstream record(directory+"/stream-info.json");
+        const char *requested[]={"wivrn","alvr","alxr","auto"};
+        record<<"{\"requested_backend\":"<<std::quoted(requested[profile.backend])
+            <<",\"wivrn_port\":9757,\"alvr_control_port\":9943,\"alvr_stream_port\":9944,\"pairing_pin\":"
+            <<std::quoted(created->pin())<<",\"headset_address\":"<<std::quoted(config.headset_address)
+            <<",\"automatic_discovery\":"<<(profile.backend!=0 && config.headset_address.empty()?"true":"false")<<"}\n";
+    }
+    std::lock_guard lock(stream_mutex); stream=std::move(created);
+}
+void pocketxr_stop_stream() {
+    if(telemetry.joinable()) {telemetry.request_stop();telemetry.join();}
+    std::shared_ptr<PocketXRStreamBackend> old;
+    { std::lock_guard lock(stream_mutex); old=std::move(stream); }
+    if(old) old->stop();
+    pocketxr_stop_audio();
+    auto directory=pocketxr_capture_directory();
+    if(!directory.empty()) {
+        if(old) { std::ofstream summary(directory+"/transport-summary.json"); summary<<old->statistics()<<'\n'; }
+        std::ofstream audio(directory+"/audio-summary.json"); audio<<pocketxr_audio_statistics()<<'\n';
+        std::ofstream spaces(directory+"/space-summary.json"); spaces<<pocketxr_space_statistics()<<'\n';
+    }
+}
+bool pocketxr_stream_frame(int index,const comp_layer_accum &layers) {
+    auto transport=current_stream(); if(!transport) return false;
+    PocketXRFrameViews views{}; views.display_time_ns=layers.data.display_time_ns;
+    const comp_layer *projection=nullptr;
+    for(uint32_t i=0;i<layers.layer_count;++i)
+        if(layers.layers[i].data.type==XRT_LAYER_PROJECTION || layers.layers[i].data.type==XRT_LAYER_PROJECTION_DEPTH) { projection=&layers.layers[i]; break; }
+    pocketxr_tracking state{}; pocketxr_get_tracking(&state);
+    const auto profile=pocketxr_current_profile();
+    views.eye_width=profile.eye_width;views.eye_height=profile.eye_height;
+    for(int eye=0;eye<2;++eye) {
+        xrt_pose p{}; xrt_fov f{};
+        if(projection) {
+            auto &v=projection->data.type==XRT_LAYER_PROJECTION ? projection->data.proj.v[eye] : projection->data.depth.v[eye];
+            p=v.pose; f=v.fov; views.display_time_ns=projection->data.timestamp;
+        } else { math_pose_transform(&state.head.pose,&state.eyes[eye],&p); f=state.fov[eye]; }
+        views.pose[eye]=pose(p); views.fov[eye]={f.angle_left,f.angle_right,f.angle_up,f.angle_down};
+    }
+    views.source_timestamp_ns=pocketxr_tracking_source_for_time(views.display_time_ns);
+    return transport->begin_frame(index,views);
+}
+extern "C" void pocketxr_note_app_delivery() {
+    app_deliveries.fetch_add(1,std::memory_order_relaxed);
+}
+void pocketxr_note_projection(bool fresh) {
+    (fresh ? fresh_projections : reused_projections).fetch_add(1, std::memory_order_relaxed);
+}
+void pocketxr_stream_encoded(const PocketXRCodecPacket &packet) {
+    if(auto transport=current_stream()) {
+        if(packet.frame>=0 && !(packet.flags&2)) {
+            encoded_bytes.fetch_add(packet.bytes,std::memory_order_relaxed);
+            if(packet.eye==0) {
+                encoded_frames.fetch_add(1,std::memory_order_relaxed);
+                encode_time_us.fetch_add(std::max<int64_t>(0,packet.encode_end_ns-packet.encode_begin_ns)/1000,std::memory_order_relaxed);
+            }
+        }
+        transport->encoded(packet);
+    }
+}
+uint64_t pocketxr_stream_generation() { auto transport=current_stream(); return transport ? transport->generation() : 0; }
+xrt_result_t pocketxr_stream_haptic(int hand,int64_t duration,float frequency,float amplitude) {
+    auto gain=pocketxr_current_profile().haptic_percent;
+    if(!gain) return XRT_SUCCESS;
+    amplitude*=gain/100.f;
+    auto transport=current_stream();
+    return transport && transport->haptic(hand,duration,frequency,amplitude) ? XRT_SUCCESS : XRT_ERROR_INPUT_UNSUPPORTED;
+}
+
+bool pocketxr_stream_connected() {auto value=current_stream();return value && value->connected();}
+PocketXRVideoLayout pocketxr_stream_layout() {auto value=current_stream();return value?value->video_layout():PocketXRVideoLayout::IndependentEyes;}
+std::string pocketxr_stream_name() {auto value=current_stream();return value?value->name():"offline";}
+bool pocketxr_stream_keyframe_requested() {auto value=current_stream();return value && value->take_keyframe_request();}

@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A phone-only WiVRn loopback diagnostic; this does not emulate real tracking
+// or validate a headset's microphone, speakers, decoder or display.
+#include "stream_transport.h"
+#include "protocol_version.h"
+#include "wivrn_sockets.h"
+#include "secrets.h"
+#include "smp.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <poll.h>
+#include <thread>
+#include <sys/socket.h>
+#include <unistd.h>
+
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+using Incoming = wivrn::to_headset::packets;
+using Control = wivrn::typed_socket<wivrn::TCP, Incoming, wivrn::from_headset::packets>;
+static int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+}
+static void require(bool value, const char *message) {
+    if (!value) throw std::runtime_error(message);
+}
+template<class Predicate> static void until(Predicate predicate, const char *message) {
+    const auto deadline = Clock::now() + 5s;
+    while (!predicate()) {
+        require(Clock::now() < deadline, message);
+        std::this_thread::sleep_for(10ms);
+    }
+}
+static std::vector<uint8_t> pcm(std::size_t samples) {
+    std::vector<uint8_t> bytes(samples * sizeof(int16_t));
+    for (std::size_t i = 0; i < samples; ++i) {
+        const auto value = static_cast<int16_t>((i * 31 + 5000) % 32768);
+        std::memcpy(bytes.data() + i * sizeof(value), &value, sizeof(value));
+    }
+    return bytes;
+}
+struct StateDirectory {
+    std::filesystem::path path;
+    explicit StateDirectory(const std::filesystem::path &parent) {
+        std::filesystem::create_directories(parent);
+        path = parent / ("loopback-state-" + std::to_string(getpid()) + "-" + std::to_string(now_ns()));
+        require(std::filesystem::create_directory(path), "Cannot create isolated pairing state");
+    }
+    ~StateDirectory() { std::error_code error; std::filesystem::remove_all(path, error); }
+};
+
+class Client {
+    Control control;
+    Incoming receive(std::chrono::milliseconds timeout = 5000ms) {
+        const auto deadline = Clock::now() + timeout;
+        while (Clock::now() < deadline) {
+            if (auto packet = control.receive_pending()) return std::move(*packet);
+            pollfd descriptor{control.get_fd(), POLLIN, 0};
+            const auto status = ::poll(&descriptor, 1, 20);
+            if (status < 0) {
+                if (errno == EINTR) continue;
+                throw std::system_error(errno, std::generic_category());
+            }
+            require(!(descriptor.revents & (POLLERR | POLLHUP)), "Loopback control disconnected");
+            if (descriptor.revents & POLLIN)
+                if (auto packet = control.receive()) return std::move(*packet);
+        }
+        throw std::runtime_error("Loopback packet timeout");
+    }
+    template<class T> T handshake_packet() {
+        auto packet = receive();
+        require(std::holds_alternative<T>(packet), "Unexpected loopback handshake packet");
+        return std::get<T>(std::move(packet));
+    }
+    void tracking(int64_t recenter_id=0,bool valid=true) {
+        wivrn::from_headset::tracking packet{};
+        packet.production_timestamp = packet.timestamp = now_ns();
+        if(recenter_id>0) {
+            packet.production_timestamp=recenter_id;
+            packet.state_flags=wivrn::from_headset::tracking::recentered;
+        }
+        packet.view_flags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        if(!valid) packet.view_flags=0;
+        for (auto &view : packet.views) {
+            view.pose.orientation.w = 1;
+            view.fov = {-0.85f, 0.85f, 0.85f, -0.85f};
+        }
+        packet.views[0].pose.position.x = -0.0315f;
+        packet.views[1].pose.position.x = 0.0315f;
+        wivrn::from_headset::tracking::pose head{};
+        head.device = wivrn::device_id::HEAD;
+        head.pose.orientation.w = 1;
+        head.pose.position.y = 1.6f;
+        head.flags = wivrn::from_headset::orientation_valid | wivrn::from_headset::position_valid;
+        packet.device_poses.push_back(head);
+        control.send(std::move(packet));
+    }
+    bool service(Incoming &packet) {
+        if (auto *sync = std::get_if<wivrn::to_headset::timesync_query>(&packet)) {
+            control.send(wivrn::from_headset::timesync_response{sync->query, now_ns()});
+            tracking();
+            return true;
+        }
+        return false;
+    }
+public:
+    static sockaddr_in6 address() {
+        sockaddr_in6 value{};
+        value.sin6_family = AF_INET6;
+        value.sin6_addr = in6addr_loopback;
+        value.sin6_port = htons(9757);
+        return value;
+    }
+    Client(crypto::key &key, const std::string &pin, bool paired) : control(address()) {
+        control.send(wivrn::from_headset::crypto_handshake{
+            .protocol_version = wivrn::protocol_version,
+            .public_key = key.public_key(), .name = "PocketXR explicit loopback probe"});
+        auto greeting = handshake_packet<wivrn::to_headset::crypto_handshake>();
+        using Status = wivrn::to_headset::crypto_handshake::crypto_state;
+        require(greeting.state == (paired ? Status::client_already_paired : Status::pin_needed),
+                "Unexpected pairing state");
+        if (!paired) {
+            crypto::smp check;
+            control.send(wivrn::from_headset::pin_check_1{check.step1(pin)});
+            auto second = handshake_packet<wivrn::to_headset::pin_check_2>();
+            control.send(wivrn::from_headset::pin_check_3{check.step3(second.message)});
+            require(check.step5(handshake_packet<wivrn::to_headset::pin_check_4>().message),
+                    "Loopback PIN verification failed");
+        }
+        auto server_key = crypto::key::from_public_key(greeting.public_key);
+        secrets keys{key, server_key, paired ? "000000" : pin};
+        control.set_aes_key_and_ivs(keys.control_key, keys.control_iv_to_headset, keys.control_iv_from_headset);
+        control.send(wivrn::from_headset::crypto_handshake{});
+        handshake_packet<wivrn::to_headset::handshake>();
+        control.send(wivrn::from_headset::handshake{}); // Explicit TCP-only loopback.
+        handshake_packet<wivrn::to_headset::handshake>();
+        wivrn::from_headset::headset_info_packet info{};
+        info.render_eye_width = info.stream_eye_width = 1280;
+        info.render_eye_height = info.stream_eye_height = 1280;
+        info.available_refresh_rates = {72};
+        info.speaker = wivrn::from_headset::headset_info_packet::audio_description{2, 48000};
+        info.microphone = wivrn::from_headset::headset_info_packet::audio_description{1, 48000};
+        info.system_name = "phone-only synthetic loopback";
+        control.send(std::move(info));
+    }
+    template<class T> T take() {
+        const auto deadline = Clock::now() + 5s;
+        while (Clock::now() < deadline) {
+            auto packet = receive();
+            if (service(packet)) continue;
+            if (auto *value = std::get_if<T>(&packet)) return std::move(*value);
+        }
+        throw std::runtime_error("Expected loopback packet not received");
+    }
+    template<class Server> void synchronize(Server &server) {
+        auto audio = take<wivrn::to_headset::audio_stream_description>();
+        require(audio.speaker && audio.microphone && audio.speaker->sample_rate == 48000 &&
+                audio.speaker->num_channels == 2 && audio.microphone->sample_rate == 48000 &&
+                audio.microphone->num_channels == 1, "PCM format negotiation did not match the devices");
+        take<wivrn::to_headset::tracking_control>();
+        auto packet = receive();
+        while (!service(packet)) packet = receive();
+        until([&] { return server.connected(); }, "Server did not accept synchronized loopback tracking");
+    }
+    void microphone(std::span<uint8_t> data, int64_t timestamp) {
+        // WiVRn encrypts spans in place; keep the comparison reference intact.
+        std::vector<uint8_t> bytes(data.begin(), data.end());
+        control.send(wivrn::audio_data{.timestamp = timestamp, .payload = bytes});
+    }
+    void microphone_burst(std::span<uint8_t> data, std::size_t count) {
+        std::vector<std::vector<uint8_t>> bytes(count, std::vector<uint8_t>(data.begin(), data.end()));
+        std::vector<wivrn::serialization_packet> packets(count);
+        auto timestamp = now_ns();
+        for (std::size_t i = 0; i < count; ++i)
+            Control::serialize(packets[i], wivrn::audio_data{
+                .timestamp = timestamp + static_cast<int64_t>(i), .payload = bytes[i]});
+        control.send_many_raw(packets);
+    }
+    void barrier() {
+        take<wivrn::to_headset::application_list>();
+    }
+    void request_barrier() { control.send(wivrn::from_headset::get_application_list{}); }
+    void close() { ::shutdown(control.get_fd(), SHUT_RDWR); }
+    void recenter(int64_t id,bool valid=true) { tracking(id,valid); }
+    void tracking_update() { tracking(); }
+};
+
+#ifdef POCKETXR_AUTO_PROBE
+#include "stream_backend.h"
+int main(int argc,char **argv) {
+    try {
+        require(argc==2,"Usage: pocketxr_auto_probe output-directory");
+        StateDirectory state{argv[1]};
+        PocketXRBackendConfig config{};
+        config.state_directory=state.path.string();config.headset_address="127.0.0.1";
+        config.headset_model="Meta Quest 3";
+        std::atomic<int> connected=0,configured=0,committed=0,button=0,mics=0,centers=0;
+        std::atomic<uint64_t> tracking=0;
+        std::atomic<bool> valid=true;
+        PocketXRBackendCallbacks cb{};
+        cb.configure_video=[&](auto &,auto &,auto &,const auto &) {++configured;};
+        cb.commit_video=[&](const auto &){++committed;};
+        cb.connection=[&](bool value) {if(value) ++connected;};
+        cb.tracking=[&](const auto &pose) {
+            if(pose.source_timestamp_ns==123456789 || pose.source_timestamp_ns==234567890) {
+                if(pose.head.pose.position.y!=1.5f || !pose.grip[0].flags || !pose.grip[1].flags) valid=false;
+                tracking=pose.source_timestamp_ns;
+            }
+        };
+        cb.inputs=[&](auto inputs) {
+            for(auto &entry:inputs) if(entry.id==PocketXRInputId::A && entry.value==1.f) ++button;
+        };
+        cb.microphone=[&](auto bytes,int64_t time) {
+            if(time<=0 || bytes.size()!=960 || !std::all_of(bytes.begin(),bytes.end(),[](auto b){return b==0x55;})) valid=false;
+            ++mics;
+        };
+        cb.recenter=[&](int64_t id) {
+            if(id<=0 || !tracking.load()) return false;
+            ++centers;return true;
+        };
+        auto server=pocketxr_create_backend(PocketXRProtocol::Auto,config,std::move(cb));
+        auto speaker=pcm(960);
+        const std::vector<uint8_t> codec{0,0,0,1,64,1,8};
+        std::vector<uint8_t> payload(39997);
+        for(size_t i=0;i<payload.size();++i) payload[i]=i%251;
+        auto check_drop=[&] {
+            require(server->video_drops()==0,"Drops leaked across connections");
+            // Submit an encoded picture without a corresponding pose. Never send it to the peer.
+            server->encoded({0,9999,0,0,0,0,payload.data(),payload.size()});
+            require(server->video_drops()==1 && server->take_keyframe_request(),"Dropped reference did not request an IDR");
+            PocketXRFrameViews dependent{};dependent.source_timestamp_ns=123456789;
+            require(server->begin_frame(10000,dependent),"Dependent frame has no view");
+            server->encoded({0,10000,0,0,0,0,payload.data(),payload.size()});
+            require(server->video_drops()==2,"Dependent HEVC picture escaped before IDR");
+        };
+        for(int round=1;round<=2;++round) {
+            const uint64_t stamp=round==1?123456789:234567890;
+            until([&]{return server->connected() && connected==round;},"No protocol selection");
+            require(server->name()==(round==1?"alvr":"alxr") && server->generation()==static_cast<uint64_t>(round),
+                    "Wrong protocol or epoch after aborted handshake");
+            require(server->video_layout()==PocketXRVideoLayout::SideBySide,"Stereo layout mismatch");
+            require(server->microphone(true),"Microphone enable failed");
+            until([&]{return tracking==stamp && button>=round && mics>=round && centers>=round;},"Missing incoming media or input");
+            require(valid && server->take_keyframe_request(),"Invalid tracking, microphone or IDR");
+            check_drop();
+            require(server->speaker(speaker,now_ns()) && server->haptic(0,10000000,80,.25f)
+                    && server->haptic(1,20000000,100,.5f),"Outgoing media rejected");
+            PocketXRFrameViews frame{};frame.source_timestamp_ns=stamp;
+            require(server->begin_frame(round,frame),"Frame rejected");
+            server->encoded({0,-1,0,0,0,2,codec.data(),codec.size()});
+            server->encoded({0,round,0,0,0,1,payload.data(),payload.size()});
+            until([&]{return !server->connected();},"Peer did not disconnect");
+            tracking=0;
+        }
+        auto key=crypto::key::generate_x448_keypair();
+        until([&]{return server->name()=="auto";},"Discovery did not resume");
+        std::this_thread::sleep_for(150ms);
+        Client client{key,server->pin(),false};
+        client.synchronize(*server);
+        require(server->name()=="wivrn" && server->generation()==3 && server->video_layout()==PocketXRVideoLayout::IndependentEyes,
+                "WiVRn did not resume after ALXR");
+        require(configured==4 && committed==3 && connected==3 && valid,"Candidate leaked or overlapped");
+        check_drop();
+        // Loss on the left must not suppress the intact right stream.
+        server->encoded({1,10000,0,0,0,0,payload.data(),32});
+        auto right=client.take<wivrn::to_headset::video_stream_data_shard>();
+        require(right.stream_item_idx==1 && right.frame_idx==10000,"Intact eye suppressed");
+        require(server->begin_frame(10001,{}),"Recovery frame has no view");
+        server->encoded({0,10001,0,0,0,1,payload.data(),32});
+        auto left=client.take<wivrn::to_headset::video_stream_data_shard>();
+        require(left.stream_item_idx==0 && left.frame_idx==10001,"WiVRn did not recover on IDR");
+        require(server->haptic(1,20000000,100,.5f),"WiVRn haptic failed");
+        require(client.take<wivrn::to_headset::haptics>().amplitude==.5f,"Wrong WiVRn haptic");
+        // Observe a real connection attempt rather than using the selector's name as proof.
+        int listener=::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+        int reuse=1;
+        sockaddr_in local{};
+        local.sin_family=AF_INET;local.sin_port=htons(9943);local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        require(listener>=0 && setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse))==0 &&
+                ::bind(listener,reinterpret_cast<sockaddr *>(&local),sizeof(local))==0 && ::listen(listener,1)==0,
+                "Cannot observe ALVR rediscovery");
+        pollfd event{listener,POLLIN,0};
+        require(::poll(&event,1,750)==0,"ALVR still probing while WiVRn owns the stream");
+        client.close();
+        until([&]{return !server->connected() && server->name()=="auto";},"Discovery did not resume after WiVRn");
+        require(::poll(&event,1,2000)==1 && (event.revents&POLLIN),"ALVR did not resume after WiVRn");
+        ::close(listener);
+        server->stop();
+        std::cout<<"{\"success\":true,\"mode\":\"local_auto_loopback\",\"aborted_handshake_recovered\":true,"
+            "\"exclusive_and_resumed_both_directions\":true,\"drop_counter_and_idr_checked\":true,"
+            "\"dependent_images_suppressed\":true,\"independent_eye_recovery\":true,"
+            "\"order\":[\"alvr\",\"alxr\",\"wivrn\"],\"microphone_packets\":"<<mics<<",\"recenter_requests\":"<<centers
+            <<",\"transport\":"<<server->statistics()<<"}\n";
+        return 0;
+    } catch(const std::exception &error) {
+        std::cerr<<"Auto probe: "<<error.what()<<'\n';return 1;
+    }
+}
+#else
+int main(int argc, char **argv) {
+    try {
+        require(argc == 2, "Usage: pocketxr_transport_probe output-directory");
+        StateDirectory state{argv[1]};
+        auto expected_microphone = pcm(480);
+        auto expected_speaker = pcm(960);
+        std::atomic<uint64_t> microphone_samples{0}, connects{0}, disconnects{0};
+        std::atomic<bool> microphone_matches{true};
+        std::atomic<uint64_t> recenter_attempts{0},recenter_requests{0};
+        std::atomic<bool> accept_recenter{false};
+        PocketXRRemoteCallbacks callbacks{};
+        callbacks.speaker = true;
+        callbacks.connection = [&](bool connected) { if (connected) ++connects; else ++disconnects; };
+        callbacks.recenter = [&](int64_t id) {
+            require(id>0,"Invalid recenter request ID");
+            ++recenter_attempts;
+            if(!accept_recenter) return false;
+            ++recenter_requests; return true;
+        };
+        callbacks.microphone = [&](const wivrn::audio_data &packet, int64_t) {
+            if (packet.payload.size() != expected_microphone.size() ||
+                !std::equal(packet.payload.begin(), packet.payload.end(), expected_microphone.begin()))
+                microphone_matches = false;
+            microphone_samples += packet.payload.size() / 2;
+        };
+        PocketXRStream server{state.path.string(), callbacks, "594061"};
+        auto key = crypto::key::generate_x448_keypair();
+        uint64_t speaker_frames = 0, haptics = 0;
+        for (int round = 0; round < 2; ++round) {
+            Client client{key, server.pin(), round != 0};
+            client.synchronize(server);
+            accept_recenter=false;
+            const auto recenter_id=now_ns();
+            client.recenter(recenter_id,false);
+            client.request_barrier(); client.barrier();
+            require(recenter_requests==static_cast<uint64_t>(round),"Recenter used invalid tracking");
+            const auto attempts=recenter_attempts.load();
+            client.tracking_update(); client.request_barrier(); client.barrier();
+            require(recenter_attempts>attempts && recenter_requests==static_cast<uint64_t>(round),
+                    "Pending recenter did not retry after valid tracking");
+            accept_recenter=true;
+            client.tracking_update(); client.request_barrier(); client.barrier();
+            require(recenter_requests==static_cast<uint64_t>(round+1),"Deferred recenter did not reach the runtime");
+            client.recenter(recenter_id); client.recenter(recenter_id-1);
+            client.request_barrier(); client.barrier();
+            require(recenter_requests==static_cast<uint64_t>(round+1),"Duplicate or reordered recenter was delivered twice");
+            require(server.generation() == static_cast<uint64_t>(round + 1), "Reconnect generation did not advance");
+            require(!server.speaker(std::span<const uint8_t>(expected_speaker).first(1), now_ns()),
+                    "Malformed speaker PCM was accepted");
+            require(server.speaker(expected_speaker, now_ns()), "Speaker PCM was rejected");
+            auto speaker = client.take<wivrn::audio_data>();
+            require(speaker.timestamp > 0 && speaker.payload.size() == expected_speaker.size() &&
+                    std::equal(speaker.payload.begin(), speaker.payload.end(), expected_speaker.begin()),
+                    "Encrypted speaker PCM did not survive the wire roundtrip");
+            speaker_frames += speaker.payload.size() / 4;
+            require(server.microphone(true), "Microphone could not be enabled");
+            auto enabled = client.take<wivrn::to_headset::feature_control>();
+            require(enabled.f == wivrn::to_headset::feature_control::microphone && enabled.state,
+                    "Microphone enable was not delivered");
+            // A single send holds many framed messages, exercising the TCP
+            // receiver's buffered-message drain rather than one packet/read.
+            client.microphone_burst(expected_microphone, 32);
+            client.request_barrier(); client.barrier();
+            require(microphone_samples == static_cast<uint64_t>((round + 1) * 32 * 480) && microphone_matches,
+                    "Microphone PCM did not survive the encrypted roundtrip");
+            client.microphone(std::span<uint8_t>(expected_microphone).first(1), now_ns());
+            std::vector<uint8_t> oversized(9602);
+            client.microphone(oversized, now_ns());
+            client.microphone(expected_microphone, 0);
+            client.request_barrier(); client.barrier();
+            require(microphone_samples == static_cast<uint64_t>((round + 1) * 32 * 480),
+                    "Malformed microphone PCM reached the enabled consumer");
+            require(server.microphone(false), "Microphone could not be disabled");
+            auto disabled = client.take<wivrn::to_headset::feature_control>();
+            require(!disabled.state, "Microphone disable was not delivered");
+            client.microphone(expected_microphone, now_ns());
+            client.request_barrier(); client.barrier();
+            require(microphone_samples == static_cast<uint64_t>((round + 1) * 32 * 480),
+                    "Malformed or disabled microphone PCM reached the consumer");
+            require(!server.haptic(2, 20'000'000, 100, 0.5f), "Invalid haptic hand was accepted");
+            require(server.haptic(1, 20'000'000, 100, 0.5f), "Haptic command was rejected");
+            auto haptic = client.take<wivrn::to_headset::haptics>();
+            require(haptic.id == wivrn::device_id::RIGHT_CONTROLLER_HAPTIC && haptic.amplitude == 0.5f,
+                    "Haptic command changed on the wire");
+            ++haptics;
+            client.close();
+            until([&] { return !server.connected(); }, "Disconnected peer did not release the server");
+        }
+        server.stop();
+        require(connects == 2 && disconnects >= 2, "Connection callbacks did not complete");
+        std::cout << "{\"success\":true,\"diagnostic_only\":true,\"mode\":\"phone_tcp_loopback\","
+            "\"real_headset_verified\":false,\"encrypted_pairing\":true,\"paired_reconnect\":true,"
+            "\"tcp_coalesced_audio_verified\":true,"
+            "\"recenter_flag_and_retry_verified\":true,\"recenter_requests\":"<<recenter_requests<<","
+            "\"speaker_frames\":" << speaker_frames << ",\"microphone_samples\":" << microphone_samples
+            << ",\"microphone_disable_and_bounds_verified\":true,\"haptic_commands\":" << haptics
+            << ",\"transport\":" << server.statistics() << "}\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << "Transport probe: " << error.what() << '\n';
+        return 1;
+    }
+}
+#endif

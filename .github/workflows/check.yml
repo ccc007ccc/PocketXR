@@ -1,0 +1,23 @@
+name: Host checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-numpy python3-pil
+      - name: Check sources, translations and host tests
+        env:
+          PYTHON: /usr/bin/python3
+        run: sh tools/check.sh

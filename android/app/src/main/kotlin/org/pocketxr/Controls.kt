@@ -1,0 +1,323 @@
+package org.pocketxr
+
+import androidx.compose.ui.res.stringResource
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.*
+import org.pocketxr.ui.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.KeyboardType
+import kotlin.math.roundToInt
+import java.util.Locale
+
+@Composable
+internal fun Choices(labels:List<String>, selected:Int, name:String, choose:(Int)->Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        val columns=if (maxWidth.value / LocalDensity.current.fontScale < 59*labels.size && labels.size>2) (labels.size+1)/2 else labels.size
+        Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            labels.indices.chunked(columns).forEach { group ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                    group.forEach { i ->
+                        val on = i==selected
+                        val bg by animateColorAsState(if(on) Iris else Raised,tween(160),label="choice")
+                        val fg by animateColorAsState(if(on) Ink else TextMain,tween(160),label="choice text")
+                        Box(Modifier.weight(1f).heightIn(min=Hit).focusLine().clip(Edge)
+                            .background(bg)
+                            .selectable(on,role=Role.RadioButton,onClick={choose(i)})
+                            .semantics { contentDescription="$name · ${labels[i]}" }.padding(5.dp),contentAlignment=Alignment.Center) {
+                            Text(labels[i],color=fg,fontWeight=FontWeight.SemiBold,
+                                fontSize=if(LocalRoomy.current) 17.sp else 15.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Tune(title:String, value:Int, unit:String, range:IntRange, step:Int=1, change:(Int)->Unit) {
+    Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
+        Label(title,Modifier.weight(1f))
+        Text("$value$unit",color=Aqua,fontSize=18.sp,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Monospace)
+    }
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Tool(Lucide.Minus,stringResource(R.string.lower,title),value>range.first){change((value-step).coerceAtLeast(range.first))}
+        Slider(value.toFloat(),{change(it.roundToInt().coerceIn(range))},
+            Modifier.weight(1f).focusLine().semantics{contentDescription=title},
+            valueRange=range.first.toFloat()..range.last.toFloat(),
+            steps=if(range.last-range.first<=10) range.last-range.first-1 else 0,
+            colors=SliderDefaults.colors(inactiveTrackColor=Rule))
+        Tool(Lucide.Plus,stringResource(R.string.raise,title),value<range.last){change((value+step).coerceAtMost(range.last))}
+    }
+}
+
+@Composable
+internal fun Toggle(title:String, hint:String, checked:Boolean, change:(Boolean)->Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min=Hit).focusLine().toggleable(checked,role=Role.Switch,onValueChange=change)
+        .padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) { Label(title); if(hint.isNotEmpty()) Caption(hint) }
+        Switch(checked,null)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun Link(title:String, detail:String, icon:ImageVector, click:()->Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min=Hit).focusLine().clickable(onClick=click).padding(vertical=11.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Icon(icon,null,Modifier.size(21.dp),tint=Muted)
+        Column(Modifier.weight(1f)) { Label(title);Caption(detail) }
+        Icon(Lucide.ChevronRight,null,Modifier.size(18.dp),tint=Muted)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+internal fun Readout(panel:Panel,p:GameProfile,live:Session?) {
+    val active=live!=null
+    val accent by animateColorAsState(if(active) Aqua else Iris,tween(320),label="connection")
+    val sweep by animateFloatAsState(if(active) 1f else 0f,tween(480),label="signal")
+    Column(Modifier.fillMaxWidth().clip(Edge)
+        .background(Brush.linearGradient(listOf(Color(0xff282e59),Color(0xff17233d),Color(0xff163445))))
+        .drawWithCache {
+            val w=size.width
+            val h=size.height
+            val curve=Brush.horizontalGradient(listOf(Color.Transparent,Iris,accent,Aqua),startX=w*.45f)
+            val paths=List(14) { i ->
+                val v=i/13f
+                Path().apply {
+                    moveTo(w*.42f,h*(.47f+v*.07f))
+                    cubicTo(w*.65f,h*(.13f+v*.63f), w*.74f,h*(.84f-v*.55f-sweep*.14f),
+                        w*1.05f,h*(.22f+v*.24f))
+                }
+            }
+            onDrawBehind {
+                paths.forEachIndexed { i,path -> drawPath(path,curve,alpha=.32f+i*.029f,style=Stroke(1.dp.toPx())) }
+            }
+        }.border(1.dp, Iris.copy(alpha=.18f),Edge).padding(16.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+            Icon(Lucide.Glasses,null,Modifier.size(23.dp),tint=accent)
+            Label(panel.model,Modifier.weight(1f))
+            Row(Modifier.background(Ink.copy(alpha=.38f),Edge).padding(horizontal=9.dp,vertical=3.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(6.dp).background(if(active)Aqua else Muted,Edge))
+                Caption(if(active) stringResource(R.string.online_status,live.name) else stringResource(R.string.disconnected),tint=if(active)Aqua else Muted)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Caption(if(active) stringResource(R.string.eye_stream,live.hz) else stringResource(R.string.eye_target,p.scale))
+        Text(if(active)"${live.width} × ${live.height}" else panel.resolution(p),
+            color=TextMain,fontWeight=FontWeight.Bold,fontSize=if(LocalRoomy.current) 28.sp else 26.sp,lineHeight=34.sp)
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(12.dp))
+        val metrics=if(active) listOf(stringResource(R.string.encoder_fps) to "${live.fps} fps",stringResource(R.string.encoder_rate) to "%.1f Mbps".format(Locale.ROOT,live.kbps/1000f),
+            stringResource(R.string.encoder_time) to if(live.timeUs>0)"%.1f ms".format(Locale.ROOT,live.timeUs/1000f) else "—")
+            else listOf(stringResource(R.string.target_hz) to "${p.hz} Hz",stringResource(R.string.total_rate) to "${p.mbps} Mbps",stringResource(R.string.protocol) to p.protocol)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+            metrics.forEachIndexed { index, (title,value) ->
+                Column(Modifier.weight(if(index==1) 1.35f else 1f)) {
+                    Caption(title);Spacer(Modifier.height(3.dp))
+                    Text(value,fontSize=if(LocalRoomy.current) 17.sp else 16.sp,color=accent,
+                        fontWeight=FontWeight.SemiBold,lineHeight=22.sp)
+                }
+            }
+        }
+        if(live!=null) {
+            if(live.appFps>=0)
+                Caption(stringResource(R.string.application_fps,live.appFps),Modifier.padding(top=9.dp))
+            if(live.freshFps>=0 && live.reuseFps>=0)
+                Caption(stringResource(R.string.compositor_fps,live.freshFps,live.reuseFps),Modifier.padding(top=9.dp))
+            Caption(stringResource(R.string.drops,live.drops),Modifier.padding(top=9.dp),
+                tint=if(live.drops>0) Gold else Muted)
+            PreviewStatus(live)
+        }
+    }
+}
+
+@Composable
+private fun PreviewStatus(live:Session) {
+    val label=when(live.previewMode) { 1 -> stringResource(R.string.right); 2 -> stringResource(R.string.stereo); else -> return }
+    val reduced=live.previewLimit in 1..23
+    val state=if(reduced) stringResource(R.string.reduced,live.previewLimit) else ""
+    Caption(stringResource(R.string.preview_status,label,live.previewFps,state),Modifier.padding(top=5.dp),tint=if(reduced) Gold else Aqua)
+}
+
+@Composable
+internal fun Presets(p:GameProfile,edit:(GameProfile)->Unit) {
+    Section(stringResource(R.string.presets),Lucide.Gauge,if(presets.any{it.apply(p)==p})"" else stringResource(R.string.custom))
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        val n=if(maxWidth.value/LocalDensity.current.fontScale<278) 2 else 3
+        Column(verticalArrangement=Arrangement.spacedBy(7.dp)) {
+            presets.chunked(n).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                    row.forEach { mode ->
+                        val on=mode.apply(p)==p
+                        val bg by animateColorAsState(if(on)Color(0xff303561) else Sheet,tween(210),label="preset")
+                        val stroke by animateColorAsState(if(on)Iris else Rule,tween(210),label="preset ring")
+                        val scale by animateFloatAsState(if(on)1f else .977f,spring(dampingRatio=.52f),label="preset size")
+                        Column(Modifier.weight(1f).graphicsLayer { scaleX=scale;scaleY=scale }
+                            .focusLine().clip(Edge).background(bg)
+                            .border(1.dp,stroke,Edge).selectable(on,role=Role.RadioButton,onClick={edit(mode.apply(p))})
+                            .padding(horizontal=10.dp,vertical=9.dp)) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Label(stringResource(mode.label),Modifier.weight(1f),color=if(on)Iris else TextMain)
+                                if(on) Icon(Lucide.Check,null,Modifier.size(15.dp),tint=Aqua)
+                            }
+                            Caption("${mode.scale}% · ${mode.hz} Hz")
+                            Caption("${mode.bitrate} Mbps",tint=if(on)Iris else Muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Overview(panel:Panel,p:GameProfile,live:Session?,wide:Boolean,edit:(GameProfile)->Unit,go:(Int)->Unit,entry:@Composable ()->Unit) {
+    val mic=stringResource(if(p.mic) R.string.on_state else R.string.off_state)
+    val summary:@Composable ()->Unit = {
+        Readout(panel,p,live)
+        entry()
+        Section(stringResource(R.string.parameters),Lucide.SlidersHorizontal)
+        Link(stringResource(R.string.display_settings),"${panel.resolution(p)}  ·  ${p.hz} Hz",Lucide.Monitor){go(1)}
+        Link(stringResource(R.string.network),stringResource(R.string.network_summary,p.protocol,p.mbps,p.queue),Lucide.RadioTower){go(2)}
+        val audio=stringResource(if(p.audio) R.string.on_state else R.string.off_state)
+        Link(stringResource(R.string.input_settings),stringResource(R.string.audio_summary,audio,mic,p.haptic),Lucide.Gamepad2){go(3)}
+    }
+    if(wide) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
+        Column(Modifier.weight(1f)){summary()}
+        Column(Modifier.weight(1f)){Presets(p,edit);QuickProtocol(p,edit)}
+    } else {
+        Readout(panel,p,live)
+        entry()
+        Presets(p,edit)
+        QuickProtocol(p,edit)
+        Link(stringResource(R.string.display_settings),"${p.scale}%  ·  ${p.hz} Hz",Lucide.Monitor){go(1)}
+        Link(stringResource(R.string.input_settings),stringResource(R.string.mic_summary,mic,p.haptic),Lucide.Gamepad2){go(3)}
+    }
+}
+
+@Composable
+private fun QuickProtocol(p:GameProfile,edit:(GameProfile)->Unit) {
+    Section(stringResource(R.string.stream_protocol),Lucide.RadioTower)
+    val order=listOf(3,0,1,2)
+    Choices(listOf(stringResource(R.string.automatic),"WiVRn","ALVR","ALXR"),order.indexOf(p.backend),stringResource(R.string.stream_protocol)) {
+        val backend = order[it]
+        // A partially typed IPv4 field is hidden in WiVRn mode and must not prevent saving.
+        edit(p.copy(backend=backend, address=if (backend==0 && !validAddress(p.address)) "" else p.address))
+    }
+    Spacer(Modifier.height(10.dp))
+}
+
+@Composable
+internal fun Picture(panel:Panel,p:GameProfile,showPresets:Boolean,edit:(GameProfile)->Unit,live:Session?) {
+    val video=panel.video(p)
+    Caption("${panel.model}  ·  ${if(panel.panel) stringResource(R.string.panel) else stringResource(R.string.reported)}  ${panel.width} × ${panel.height}")
+    Row(Modifier.fillMaxWidth().padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
+        Text(panel.resolution(p),Modifier.weight(1f),fontWeight=FontWeight.Bold,color=TextMain,fontSize=24.sp)
+        Caption(stringResource(R.string.eye_mp,"%.2f".format(Locale.ROOT,panel.w(p)*panel.h(p)/1e6)),tint=Aqua)
+    }
+    if(video==null) Caption(stringResource(R.string.size_error),tint=ErrorInk)
+    else if(video.width!=panel.w(p) || video.height!=panel.h(p)) {
+        Caption(stringResource(R.string.eye_size,video.width,video.height,p.hz),tint=Aqua)
+        Caption(stringResource(R.string.scale_hint),Modifier.padding(vertical=6.dp),tint=Gold)
+    }
+    HorizontalDivider()
+    Tune(stringResource(R.string.scale),p.scale,"%",StreamProfiles.MIN_SCALE..StreamProfiles.MAX_SCALE){edit(p.copy(scale=it))}
+    val scales=listOf(50,75,100,120,150,175,200,250)
+    Choices(scales.map { "$it%" },scales.indexOf(p.scale),stringResource(R.string.scale)){edit(p.copy(scale=scales[it]))}
+    Section(stringResource(R.string.target_refresh),Lucide.Activity,"Hz")
+    val rates=listOf(72,80,90,120)
+    Choices(rates.map(Int::toString),rates.indexOf(p.hz),stringResource(R.string.refresh)){edit(p.copy(hz=rates[it]))}
+    Bitrate(p,live,edit)
+    if(video!=null) Caption(stringResource(R.string.pixel_rate,video.width*video.height*2L*p.hz/1_000_000))
+    Section(stringResource(R.string.preview),Lucide.Monitor,stringResource(R.string.preview_max))
+    Choices(listOf(stringResource(R.string.preview_disabled),stringResource(R.string.right),stringResource(R.string.side_by_side)),p.preview,stringResource(R.string.preview)){edit(p.copy(preview=it))}
+    Caption(when(p.preview) {
+        0 -> stringResource(R.string.preview_off)
+        1 -> stringResource(R.string.preview_right)
+        else -> stringResource(R.string.preview_both)
+    },Modifier.padding(top=6.dp),tint=if(p.preview==2) Gold else Muted)
+    if(p.preview!=0) {
+        Caption(stringResource(R.string.preview_auto))
+        if(live!=null && showPresets) PreviewStatus(live)
+    }
+    if(showPresets) Presets(p,edit)
+}
+
+@Composable
+private fun Bitrate(p:GameProfile,live:Session?,edit:(GameProfile)->Unit) {
+    Tune(stringResource(R.string.total_bitrate),p.mbps," Mbps",10..200){edit(p.copy(mbps=it))}
+    val failed=live!=null && live.rejected==p.mbps
+    Caption(when {
+        failed -> stringResource(R.string.bitrate_rejected)
+        live!=null && live.encoderTarget>0 -> stringResource(R.string.active_bitrate,live.encoderTarget,"%.1f".format(Locale.ROOT,live.kbps/1000f))
+        else -> stringResource(R.string.bitrate_live)
+    },tint=if(failed) Gold else Aqua)
+}
+
+private fun validAddress(address:String) = address.isBlank() ||
+    (android.net.InetAddresses.isNumericAddress(address.trim()) && !address.contains(':'))
+
+@Composable
+internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,live:Session?) {
+    QuickProtocol(p,edit)
+    if(p.backend!=0) {
+        val valid=validAddress(p.address)
+        OutlinedTextField(p.address,{edit(p.copy(address=it.filter{c->c.isDigit()||c=='.'}.take(15)))},
+            label={Text(stringResource(R.string.address))},placeholder={Text(stringResource(R.string.discovery))},singleLine=true,
+            supportingText={Caption(if(valid) stringResource(R.string.address_hint) else stringResource(R.string.invalid_address),tint=if(valid) Muted else ErrorInk)},
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),isError=!valid,
+            modifier=Modifier.fillMaxWidth(),trailingIcon={if(p.address.isNotEmpty()) Tool(Lucide.X,stringResource(R.string.clear_address)){edit(p.copy(address=""))}})
+        Section(stringResource(R.string.transport),Lucide.Network)
+        Choices(listOf(stringResource(R.string.udp),stringResource(R.string.tcp)),if(p.tcp)1 else 0,stringResource(R.string.transport_mode)){edit(p.copy(tcp=it==1))}
+    }
+    Section(stringResource(R.string.buffering),Lucide.Layers,"HEVC · SDR")
+    Bitrate(p,live,edit)
+    Tune(stringResource(R.string.queue),p.queue,stringResource(R.string.frames),1..4){edit(p.copy(queue=it))}
+    Caption(stringResource(R.string.queue_time,p.hz,(1000f*p.queue/p.hz).roundToInt()))
+    Tune(stringResource(R.string.interval),p.interval,stringResource(R.string.seconds),1..5){edit(p.copy(interval=it))}
+    HorizontalDivider()
+    val video=panel.video(p) ?: return
+    if(p.backend in listOf(3,0)) Caption(stringResource(R.string.wivrn_size,video.width,video.height),Modifier.padding(top=12.dp))
+    if(p.backend!=0) Caption(stringResource(R.string.alvr_size,video.width*2,video.height),Modifier.padding(top=6.dp))
+}
+
+@Composable
+internal fun ControllerSettings(p:GameProfile,edit:(GameProfile)->Unit) {
+    Section(stringResource(R.string.audio),Lucide.AudioLines)
+    Toggle(stringResource(R.string.stream_sound),stringResource(R.string.stereo_sound),p.audio){edit(p.copy(audio=it))}
+    Toggle(stringResource(R.string.mic),stringResource(R.string.mono),p.mic){edit(p.copy(mic=it))}
+    Section(stringResource(R.string.touch),Lucide.Gamepad2)
+    Tune(stringResource(R.string.haptics),p.haptic,"%",0..100,5){edit(p.copy(haptic=it))}
+    Tune(stringResource(R.string.deadzone),p.deadzone,"%",0..30){edit(p.copy(deadzone=it))}
+    Caption(stringResource(R.string.travel,100-p.deadzone))
+}

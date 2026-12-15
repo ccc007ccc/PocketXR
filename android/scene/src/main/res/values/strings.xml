@@ -1,0 +1,26 @@
+<resources>
+    <string name="scene_pass">Scene test passed</string>
+    <string name="scene_failed">Scene incomplete</string>
+    <string name="rendering">Rendering both eyes</string>
+    <string name="waiting">Waiting for headset</string>
+    <string name="offline">Offline scene</string>
+    <string name="online">Streaming scene</string>
+    <string name="unknown">Unknown</string>
+    <string name="result_failed">Could not save results</string>
+    <string name="offline_hint">Testing rendering, compositing and encoding with simulated tracking.</string>
+    <string name="starting">Starting stream…</string>
+    <string name="stop">Stop and return</string>
+    <string name="init_error">Scene setup or result loading</string>
+    <string name="phone_ip">Phone LAN address</string>
+    <string name="connected">%1$s connected</string>
+    <string name="scene_time">"%1$s  ·  %2$d s"</string>
+    <string name="render_summary">"Frames rendered: %1$d  ·  %2$s fps"</string>
+    <string name="tracking">"Tracked frames: %1$d  ·  Input changes: %2$d"</string>
+    <string name="stage">"Stopped at  ·  %1$s"</string>
+    <string name="per_eye">"Per eye  ·  %1$s"</string>
+    <string name="encoding">"Encoder  ·  %1$s"</string>
+    <string name="average_time">"Average %1$s ms  ·  "</string>
+    <string name="scene_drops">Dropped images: %1$d</string>
+    <string name="pin">"Pairing code  %1$s"</string>
+    <string name="wait_hint">Open the headset client on the same network within %1$d s.</string>
+</resources>

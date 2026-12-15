@@ -1,0 +1,74 @@
+{
+  "alvr20": {
+    "kind": "git",
+    "url": "https://github.com/alvr-org/ALVR.git",
+    "revision": "a9f6542fa507a841f40ab4f3fcb531427cd02550",
+    "tag": "v20.14.1",
+    "license": "MIT"
+  },
+  "alxr18": {
+    "kind": "git",
+    "url": "https://github.com/korejan/ALVR.git",
+    "revision": "e5180484df8c04b03b26f5aff59a6bce255706f0",
+    "tag": null,
+    "license": "MIT"
+  },
+  "wivrn": {
+    "kind": "git",
+    "url": "https://github.com/WiVRn/WiVRn.git",
+    "revision": "b0c05813fec30edaca338ece79ab9910999dff87",
+    "tag": "v26.11",
+    "local_reference": ".cache/upstream/wivrn",
+    "license": "GPL-3.0-or-later"
+  },
+  "monado": {
+    "kind": "git",
+    "url": "https://gitlab.freedesktop.org/monado/monado.git",
+    "revision": "8b259763fdd23c46592fd4cdd30b4eea997d4b70",
+    "tag": null,
+    "license": "BSL-1.0"
+  },
+  "boost-pfr": {
+    "kind": "git",
+    "url": "https://github.com/boostorg/pfr.git",
+    "revision": "5034bf55fb6bd1efa7a14955bbb7171c2b3491fc",
+    "tag": "boost-1.89.0",
+    "license": "BSL-1.0"
+  },
+  "openxr-sdk": {
+    "kind": "archive",
+    "url": "https://github.com/KhronosGroup/OpenXR-SDK/archive/f2448a8797c85814aa892efc1ab8707900fbcc78.tar.gz",
+    "sha256": "1681e0f6c9633c73117c2fc376d1fe71cbd6fdd2aeb896ed5854ff022aa82eaa",
+    "revision": "f2448a8797c85814aa892efc1ab8707900fbcc78",
+    "license": "Apache-2.0"
+  },
+  "venture": {
+    "kind": "git",
+    "url": "https://github.com/Villagers654/Venture.git",
+    "revision": "9928231e820867da00e519be05248b2c07a9f813",
+    "tag": null,
+    "local_reference": ".cache/upstream/venture",
+    "license": "GPL-3.0-or-later"
+  },
+  "nlohmann-json": {
+    "kind": "archive",
+    "url": "https://github.com/nlohmann/json/archive/55f93686c01528224f448c19128836e7df245f72.tar.gz",
+    "sha256": "67f4cdd9ca930c9c1e130af4a437c7fc98fab77a2846fc2d2a14b4943831f8ef",
+    "revision": "55f93686c01528224f448c19128836e7df245f72",
+    "license": "MIT"
+  },
+  "curl": {
+    "kind": "archive",
+    "url": "https://github.com/curl/curl/archive/fdb8a789d2b446b77bd7cdd2eff95f6cbc814cf4.tar.gz",
+    "sha256": "64205466b2b9c1fd6fc44a8b765842edd67ed1a3a7df554d68efcf117eca8925",
+    "revision": "fdb8a789d2b446b77bd7cdd2eff95f6cbc814cf4",
+    "license": "curl"
+  },
+  "openssl": {
+    "kind": "archive",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.6.0/openssl-3.6.0.tar.gz",
+    "sha256": "b6a5f44b7eb69e3fa35dbf15524405b44837a481d43d81daddde3ff21fcbb8e9",
+    "revision": "openssl-3.6.0",
+    "license": "Apache-2.0"
+  }
+}

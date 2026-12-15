@@ -1,0 +1,237 @@
+# Android 评估工具
+
+[使用教程](../../docs/usage.zh-CN.md) · [构建环境](../../docs/build.zh-CN.md) · [English](../../docs/build.md)
+
+以下是开发者测试，会在设备上安装调试包或运行诊断程序。仅在自己的测试设备空闲时运行。日常使用不需要这些脚本。
+
+这些工具检查本地自有 APK、编码、手机运行时与实际场景图像。依赖安装、编译、离线审计和脚本检查在真实 root Ubuntu chroot 中执行；Android 目标程序在手机上执行。
+
+## 控制台与原生场景离屏检查
+
+在真实 Ubuntu chroot 内从项目根目录执行 `sh tools/build/build_android.sh`，再到 `android/` 运行 `gradle --no-daemon :app:assembleDebugAndroidTest :scene:assembleDebugAndroidTest :app:lintDebug :scene:lintDebug`。
+
+在 Termux 项目根目录运行 `sh tools/android/test_control_ui.sh`。脚本保留应用数据，更新安装两个应用和对应测试包，后台查询 Khronos broker，运行 Compose、OpenXR 和 VrApi 测试。它不会切换前台。回到 Ubuntu 项目根目录运行 `python3 tools/android/verify_control_ui.py`，校验 APK、原生库和双眼视频。结果见 `artifacts/control-scene-ui/verification.json` 和[复现说明](../../docs/control-center.md)。
+
+## 手机预览的端到端回环
+
+先按上节构建四个 APK，在 Ubuntu 内执行 `sh tools/build/build_streaming_probes.sh` 生成本机 ALVR 接收端。回到 Android / Termux，依次执行以下命令。和普通控制台测试一样，每次运行都会更新安装本项目的 debug 包，保留用户数据。
+
+```sh
+sh tools/android/test_control_ui.sh --preview-loopback openxr
+sh tools/android/test_control_ui.sh --preview-loopback vrapi
+```
+
+两次测试分别输出到 `artifacts/preview-loopback/` 和 `artifacts/preview-loopback-vrapi/`。测试使用隔离的内存配置和模拟追踪。接收端仅在本机接收并确认，离线解码在 Ubuntu 里进行。除 FFmpeg 外需要 Python 3.11 或更高、NumPy 和 Pillow。在 Ubuntu 项目根目录执行以下命令。
+
+```sh
+python3 tools/android/test_verify_preview_loopback.py
+python3 tools/android/verify_preview_loopback.py
+```
+
+只跑一种接口时，第二条命令增加 `--api openxr` 或 `--api vrapi`。默认核对每个发送包、丢弃计数和关键帧恢复。加 `--require-no-drops` 可要求接收码流与编码文件完全一致。两种模式都要求完整解码每个接收帧、双眼标记与应用日志一致、全部手机截图与接收画面对齐。检查结果写入各自目录的 `verification.json`。[测试结果和适用范围](../../docs/control-center.md)
+
+## 三协议离屏检查
+
+先在已有 Ubuntu chroot 内构建：
+
+```sh
+sh tools/build/build_android.sh
+sh tools/build/build_streaming_probes.sh
+```
+
+在 Android / Termux 中运行 `sh tools/android/test_streaming_offscreen.sh`。两个模拟客户端使用与原版相同的包和网络库。脚本只运行本机命令行程序，有测试锁和超时，不启动 Activity、游戏或 ADB。结果在 `artifacts/streaming-loopback/`：`auto.json` 记录失败握手、三协议独占和恢复，`peer.log` 记录收发核对，`wivrn.json` 记录加密重连与音频，`recenter.json` 记录参考空间重置。
+
+原版客户端的版本、设置与已验证范围见[多协议接入](../../docs/streaming-backends.md)。后面的 `test_runtime.sh` 和 `test_vrchat_native.sh` 会占用手机前台；用户游戏期间不运行，也不切换 Quest 应用。
+
+## 手机运行时与场景
+
+在已运行的 Ubuntu chroot 内构建：
+
+```sh
+sh tools/build/build_android.sh
+```
+
+两个测试 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk` 和 `android/scene/build/outputs/apk/debug/scene-debug.apk`。先安装并打开 PocketXR 运行时包，再运行独立场景，让 Android 能发现 broker provider。自有 APK 的手机端测试可从 Termux 执行：
+
+```sh
+sh tools/android/test_runtime.sh 6 true
+sh tools/android/test_runtime.sh 6 false
+```
+
+第二个参数选择一个双层数组 swapchain 或左右眼各一个 2D swapchain。每次测试都有互斥锁、明确时限和退出清理；保存应用帧、合成器帧、双眼 HEVC、原图和统计。测试结束后在 Ubuntu 中对输出目录执行：
+
+```sh
+python3 tools/android/verify_runtime_capture.py artifacts/runtime-时间-array-true
+```
+
+验证器检查正常完成、有效姿态、图像提交、PTS/帧号、EOS、完整解码，以及至少三个原图样本与对应编码帧的 RGB PSNR。应用帧时间与合成器保存的源时间直接对应，不能把不同帧的相似画面作为通过结果。
+
+远端测试用第三个参数 `false`；第四个参数为等待用户连接的秒数（1–90，默认 90）：
+
+```sh
+sh tools/android/test_runtime.sh 600 true false 90
+```
+
+这个命令启动手机场景并监听连接。十分钟测试属于后续持续验收；当前原型可使用短测。如已授权自己的 Quest 使用 ADB，Ubuntu 中可用 `python3 tools/android/connect_quest.py 手机地址 六位配对码 --serial 设备序列号` 连接。用户中途退出或切换应用时保留实际时长与结果。
+
+VrApi 库位于 `.cache/build/compat-android/libvrapi.so` 与 `libvrintegrationloader.so`。最小 VrApi 场景已完成两轮 6 秒同进程重入及原图比对，可从 Termux 用 `sh tools/android/test_runtime.sh 6 false true 90 vrapi true` 复现。完整游戏语义仍待验证。WiVRn 协议与 X448 本地检查程序为 `.cache/build/native-android/pocketxr_protocol_check`，它是 Android/ARM64 程序，在 Android 环境运行。
+
+## VRChat 手机诊断与账号
+
+此节需要先按[直启版说明](../../docs/build.zh-CN.md)准备私有输入并运行 `sh tools/build/build_android.sh --direct`。
+
+日常使用请按[桌面直启说明](../../docs/how-it-works.md)操作。已启用直启时，临时替换库的旧脚本会退出。只检查已启用版本能否启动监听时可用 `sh tools/android/test_direct_start.sh`。它会短暂打开并关闭游戏，占用手机前台，只适合游戏已退出、自动协议且允许前台测试的场合。监听成功不能证明已经连上真实头显。
+
+在 Ubuntu 中使用自有 APK 构建 Unity XR 代理并准备恢复校验元数据：
+
+```sh
+sh tools/build/build_unity_proxy_android.sh private/quest/vrchat/base.apk
+python3 tools/build/prepare_platform_android.py private/quest/vrchat/base.apk
+```
+
+手机安装当前 PocketXR APK 后，打开「Quest 游戏账号」并通过浏览器登录 Meta。凭据由应用私有的 Android Keystore 加密存储保存；游戏服务核对已登记的包版本与签名，向游戏返回真实账号、授权和用户证明结果。账号入口未完成登录时，SDK 返回明确错误。
+
+从 Termux 运行有时限的手机诊断：
+
+```sh
+sh tools/android/test_platform.sh
+sh tools/android/test_vrchat_native.sh 60 true false true true
+```
+
+VRChat 脚本的参数依次为观察秒数、显式离线姿态、是否收集线程堆栈、是否启用 Unity XR 代理、是否启用平台适配、是否采样渲染线程帧时间、是否启用离线手柄输入、是否启用直接 AAudio 适配。后三项默认关闭，离线手柄仅能用于离线诊断。脚本占用同一手机测试锁，临时替换适配库，正常结束、失败或中断后恢复并核对哈希，保留原包与游戏数据。直接音频模式还替换 Unity 引擎库并创建临时 AAudio 适配库，结束时一并恢复和删除。
+
+在 Ubuntu 中核验返回的私有输出目录：
+
+```sh
+python3 tools/android/verify_game_capture.py private/quest/vrchat/native-时间 --minimum-seconds 60
+```
+
+工具核对进程观察、库恢复、应用图层、双眼完整解码并保存预览，期望尺寸从 `runtime/stream-profile.json` 读取。`--require-quest-microphone` 另外要求实际非零头显 PCM 已进入游戏输入。游戏可玩性由用户确认与实际场景证据单独记录。诊断的强制停止可能留下最后一条不完整帧日志，工具明确记录这一情况。
+
+在原库状态下复现历史开发短测可执行 `sh tools/android/test_vrchat_native.sh 180 false false true true false false true`，配对码由脚本输出，使用上述 ADB 连接工具。观察达到目的后创建输出目录中的 `stop-observation` 可提前结束并恢复原库。VRChat 已由用户确认进入游戏、操作和声音正常，真实账号登录保留。
+
+## 双向音频
+
+当前 VRChat 首选直接 AAudio 适配：游戏输出进入私有 PCM 队列，再通过运行时和 WiVRn 发送 48 kHz 双声道 PCM16 到 Quest，不需要 MediaProjection。AAudio 输入使用静音输出流提供时钟，实际回调或阻塞读取来自 Quest 的 48 kHz 单声道 PCM，不打开手机麦克风。用户已确认游戏声音正常，最新游戏捕获验证了非零 Quest 麦克风进入输入接口。
+
+可选的「工具 → 备用音频 → 共享游戏声音」通过 Android 的媒体共享确认，只采集开始共享时所选游戏的 UID，并送入私有音频管道。结束后点击「停止共享」或通知中的停止按钮。
+
+游戏的 VrApi 麦克风接口也读取实际 Quest 的 48 kHz 单声道 PCM。需接受头显麦克风权限；消费缓慢时丢弃过旧数据，断线后清空缓冲。统计分别记录收到、读取、非零和丢弃样本，不能用手机录音替代头显输入。
+
+## 百分比分辨率与重置
+
+PocketXR →「游戏配置」→「画面」按包名保存 50%–250% 比例、目标刷新率和总码率。Quest 3 的 100% 为每眼 2064×2208，250% 为每眼 5160×5520。游戏渲染与 HEVC 编码尺寸分开记录，详见[串流设置](../../docs/streaming-settings.md)。用 `sh tools/android/test_control_ui.sh --scale-250` 可在 Android 上运行隔离的双接口 250% 离屏测试，解码与比对步骤见[控制台说明](../../docs/control-center.md)。
+
+构建运行时同时生成 `.cache/build/runtime-android/pocketxr_recenter_probe`。在 Android/Termux 中运行，它用实际 Monado 空间图检查头部与双手、眼高、地板、参考空间事件及退出；加密回环还检查 WiVRn 重置标记的延后和去重。此项不直接测试 Quest 重置。
+
+当前手机端探针：
+
+```sh
+.cache/build/native-android/pocketxr_audio_probe
+.cache/build/compat-android/pocketxr_platform_probe "$PWD/.cache/build/compat-android/libovrplatformloader.so"
+```
+
+前者检查 PCM 转换、有界队列和并发读写，后者检查实际 SDK 异步错误、消息释放与没有头显时的麦克风生命周期；`test_platform.sh` 另外核对 Android Keystore、音频管道回读和调用者边界。
+
+## 性能记录
+
+手机本机的加密 TCP 音频与重连检查（Android/Termux 中执行，无需头显）：
+
+```sh
+mkdir -p artifacts/transport-loopback
+flock -n .cache/runtime-phone.lock .cache/build/native-android/pocketxr_transport_probe \
+  artifacts/transport-loopback > artifacts/transport-loopback/result.json
+```
+
+探针使用独立临时配对状态，检查双向 PCM、32 条合并消息的批量接收、麦克风边界和开关、触觉指令及已配对重连。结果只证明本机 TCP 传输，不替代真实 Quest 的声音、输入、UDP 视频或持续连接验收。
+
+构建生成 `.cache/build/native-android/pocketxr_phone_metrics`，手机诊断自动保存每秒频率、温度与电池原始数据。整段 WiVRn 视频反馈也写入每个测试的私有输出目录，避免把末尾窗口作为整段结果。
+
+显式采样渲染线程的 CPU 与 GPU 时间区间：
+
+```sh
+sh tools/android/test_vrchat_native.sh 20 true false true true true
+```
+
+CPU 指标为渲染线程的 `CLOCK_THREAD_CPUTIME_ID`，GPU 指标为 SDK `BeginFrame → SubmitFrame` 的 GL 时间戳区间。读取前先检查 GPU 查询是否完成，采样默认关闭。它们不等于整应用的 CPU/GPU 忙碌时间；20 秒欢迎界面的探针不能代替 20 分钟同世界、同 avatar 负载的性能对照。
+
+在 Ubuntu 中生成整段汇总：
+
+```sh
+python3 tools/android/report_benchmark.py private/quest/vrchat/native-时间 --minimum-seconds 1200
+```
+
+汇总区分实际解码、预测显示时间、持续时长、重连、渲染线程样本、功耗校准和 Quest 本地对照。客户端预测显示时间不能作为光学延迟；未提供真实远端时长与可比负载时不会标为基准完成。
+
+## APK 静态审计
+
+在 Ubuntu 的项目目录运行：
+
+```sh
+python3 tools/android/audit_apk.py private/quest/vrchat/base.apk \
+  --output private/quest/vrchat/audit
+```
+
+如有 split APK，把全部 APK 作为位置参数传入。工具使用已有 SDK 的原生 ARM64 `aapt2` 与 NDK 的 `llvm-readelf`，不需要额外 Python 包。输出包含包哈希、Manifest、ABI、原生库、动态依赖与 XR/平台导入；静态字符串只是候选，不证明实际调用。
+
+APK 签名检查也在 Ubuntu 中进行：
+
+```sh
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify private/quest/vrchat/base.apk
+```
+
+当前样本的 58 个 VrApi 导入名称比较：
+
+```sh
+python3 tools/android/compare_vrapi.py \
+  private/quest/vrchat/audit/apk-audit.json \
+  .cache/deps/venture/src/android_game/vrapi/exports.map \
+  --output artifacts/vrchat-vrapi-names.json
+```
+
+上游 Venture 快照需与 [评估报告](../../docs/feasibility.md) 的固定提交一致。比较结果仅覆盖符号名称，未检查 ABI、符号版本或行为。空导入集合、缺失审计或原生符号检查失败会报错。
+
+## 编码探针构建
+
+在 Ubuntu 的项目目录运行；已有会话时在其中继续：
+
+```sh
+mkdir -p .cache
+"$NDK_LLVM_HOME/bin/aarch64-linux-android28-clang++" \
+  -std=c++17 -O2 -Wall -Wextra -Werror -static-libstdc++ \
+  tools/android/codec_probe.cpp \
+  -lmediandk -lEGL -lGLESv2 -landroid -llog \
+  -o .cache/codec-probe-android
+```
+
+如果没有其他 Ubuntu 会话，可从 Termux 用 `ubuntu bash -lc '…'` 执行上述构建。不要在 Termux 安装编译依赖，也不要用 Ubuntu 的 glibc 编译器替代 Android NDK 编译器。
+
+## 在 Android/Termux 执行
+
+单路小分辨率诊断：
+
+```sh
+sh tools/android/run_codec_probe.sh \
+  .cache/codec-probe-android artifacts/codec-avc-640 \
+  video/avc 640 640 72 2 1
+```
+
+双眼 HEVC 诊断：
+
+```sh
+sh tools/android/run_codec_probe.sh \
+  .cache/codec-probe-android artifacts/codec-hevc-1280-dual \
+  video/hevc 1280 1280 72 6 2
+```
+
+包装脚本按实验时长设置额外 10 秒超时宽限，必要时再等 2 秒后强制结束；记录命令参数、设备/API/UID、统计、stderr、可取得的本 UID Android 日志和退出码。仅管理自己启动的日志进程，不占用手机前台。日志权限或 OEM 限制可能使 Android logcat 文件为空。
+
+成功要求每路 `submitted == output`、`unmatched_pts == 0`、`eos == true`，且返回 0。返回 124 表示超时；有统计输出但返回 124 也不算通过。空样本延迟的 `-1` 表示未获得测量值。
+
+该探针只从 GLES 合成简单图案到 MediaCodec Surface，统计提交时间到编码输出的间隔。它不测试游戏负载、AHardwareBuffer 跨进程共享、码流解码、WiVRn 协议或端到端显示；本轮也没有保存码流用于解码验证。完整 M1 需使用标准 Android 测试 APK 并增加内容解码验证。
+
+## 初期 CLI 探针结果（历史）
+
+2026-12-13：NDK 构建与实际 APK 名称比较通过。旧 CLI 编码探针阻塞；修订版在单路 AVC 640×640、72 Hz、2 秒下提交 144 帧，但输出为 0、无 EOS，清理阶段超时；root 对照同样失败。硬件编码基线未通过。
+
+原包手机启动日志在 `private/quest/vrchat/phone-smoke/`：安装和 Activity 启动返回成功，进程随后信号 11 退出，无函数级 backtrace。重新进行前台测试时应使用有超时、退出清理的脚本，保留前一次结果；本次没有成功运行兼容层或完成游戏串流。

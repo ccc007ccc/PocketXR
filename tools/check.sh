@@ -1,0 +1,15 @@
+#!/bin/sh
+# Offline host checks. No Android SDK, headset or private files required.
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for script in tools/check.sh tools/android/*.sh tools/build/*.sh; do
+    sh -n "$script"
+done
+"${PYTHON:-python3}" -B tools/check_project.py
+"${PYTHON:-python3}" -B tools/android/test_verify_preview_loopback.py
+for test in resolution wake_margin; do
+    "${CXX:-c++}" -std=c++23 -Wall -Wextra -Werror "tools/android/test_$test.cpp" -o "$tmp/$test"
+    "$tmp/$test"
+done
