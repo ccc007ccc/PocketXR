@@ -66,6 +66,7 @@ def check_private_inputs():
         for name in ('build_android.sh', 'stage_game_adapters.sh', 'prepare_audio_proxy.py'):
             shutil.copyfile(Path('tools/build') / name, scripts / name)
         for command in (['sh', 'tools/build/build_android.sh', '--direct'],
+                        ['sh', 'tools/build/build_android.sh', '--release'],
                         [sys.executable, 'tools/build/prepare_audio_proxy.py']):
             run = subprocess.run(command, cwd=root, capture_output=True, text=True)
             if not run.returncode or 'docs/build.md' not in run.stderr or (root / '.cache').exists():

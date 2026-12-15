@@ -28,13 +28,16 @@ internal object GameSetup {
     internal fun hasAdapters(context: Context) =
         File(context.applicationInfo.nativeLibraryDir, "libpxaud0.so").isFile
 
+    fun hasScene(context: Context) =
+        context.packageManager.checkSignatures(SCENE, context.packageName) == PackageManager.SIGNATURE_MATCH
+
     private fun stockState(context: Context) = if (hasAdapters(context)) State.Original else State.SceneOnly
 
     fun inspect(context:Context, game:String):State {
         val installed=try { context.packageManager.getPackageInfo(game,0) }
             catch(_:PackageManager.NameNotFoundException) { return State.Absent }
         val info=installed.applicationInfo ?: return State.Absent
-        if(game==SCENE && context.packageManager.checkSignatures(SCENE,context.packageName)==PackageManager.SIGNATURE_MATCH)
+        if(game==SCENE && hasScene(context))
             return State.Direct
         if(game!=VRCHAT) return State.Unverified
         if(installed.longVersionCode!=1016070L) return State.Unsupported

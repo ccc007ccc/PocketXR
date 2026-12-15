@@ -1,33 +1,26 @@
 # PocketXR
 
-English · [简体中文](README.zh-CN.md) · [User guide](docs/usage.md) · [Build](docs/build.md)
+English · [简体中文](README.zh-CN.md)
 
-PocketXR is an experimental Android ARM64 XR runtime. A **phone** runs the app, renders both eyes and encodes HEVC. A **Quest headset** supplies tracking and input, decodes video and plays audio. No PC is needed during streaming.
+Run the Quest version of VRChat on an Android phone and play in your headset. No PC needed.
 
-## Try it
+**Requirements:** a rooted ARM64 phone running Android 10+ with your own copy of Quest VRChat `2026.4.2p3` (`1016070`) installed. Tested on a Snapdragon 8 Elite phone and Quest 3. The game and phone audio library must match the tested builds.
 
-1. [Build both APKs](docs/build.md) with `sh tools/build/build_android.sh`. The default build needs no game files. Install **PocketXR** and **PocketXR Scene** on the phone, then open PocketXR first.
-2. Select **PocketXR Scene → Tools → OpenXR → Offline 6 s**. Expect **Scene test passed**. Repeat with **VrApi**. No root, account or headset is needed for these checks.
-3. For a live test, put both devices on the same trusted LAN. Select **Stream 60 s**, open a compatible headset client and [connect](docs/usage.md#connect-a-headset).
+## Get started
 
-## Scope
+1. **Install** [PocketXR.apk](https://github.com/ccc007ccc/PocketXR/releases/latest/download/PocketXR.apk) on the phone and [WiVRn](https://github.com/WiVRn/WiVRn/releases/download/v26.11/WiVRn-release.apk) on the headset. Join the same Wi-Fi network.
+2. **Enable**: back up your data and close the game. Open PocketXR → VRChat → Home → **Enable direct launch**. Grant root access.
+3. **Connect**: tap **Launch**. In WiVRn, connect to the address on your phone and enter the pairing code on first use.
 
-| Path | Requirements | Evidence |
-| --- | --- | --- |
-| Scene | ARM64 Android 10+, compatible graphics and HEVC hardware | OpenXR and VrApi stereo checks; Quest 3 streaming tests |
-| Direct launch | Optional `--direct` build, root, matching system audio library and your own supported game | Quest VRChat `2026.4.2p3` (`1016070`) with WiVRn; **not** arbitrary APKs |
+Next time, tap the VRChat icon on your phone. **Before updating the game or uninstalling PocketXR, close the game and tap Home → Restore.**
 
-Tested clients: WiVRn `v26.11`, ALVR `v20.14.1`, ALXR `v0.85.0+nightly.2026.12.13`. Short runs on a Snapdragon 8 Elite phone are not a compatibility or sustained performance guarantee. English and Simplified Chinese are available in both Android apps.
+[Help](docs/usage.md) · [Releases](https://github.com/ccc007ccc/PocketXR/releases) · [How it works (Chinese)](docs/how-it-works.md)
 
-**Before uninstalling PocketXR or updating an adapted game, close the game and use Restore.** Direct launch switches installed native libraries. Read the [limitations and recovery steps](docs/usage.md#optional-direct-launch) first. This repository contains source, not games, account data or signed releases.
+<details>
+<summary>Development and licensing</summary>
 
-## Development
+[Build](docs/build.md) · [Validation (Chinese)](docs/validation.zh-CN.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-party notices](third_party/README.md) · [GPL-3.0-or-later](LICENSE)
 
-| Directory | Contents |
-| --- | --- |
-| `android/app`, `scene`, `shared` | Runtime broker and console, test application, shared theme and test harness |
-| `native/runtime`, `compat`, `platform`, `alvr` | OpenXR compositor, VrApi adapters, platform bridge, Rust transports |
-| `tools/build`, `android`, `quest` | Dependency preparation, builds, device checks and headset utilities |
-| `third_party`, `docs` | [Pinned sources](third_party/sources.json), [notices](third_party/README.md), guides and [historical validation (Chinese)](docs/validation.zh-CN.md) |
+PocketXR is an independent experimental project, unaffiliated with Meta, VRChat or the upstream projects. No games or accounts are included.
 
-[Contributing](CONTRIBUTING.md) · [Security and privacy](SECURITY.md) · [GPL-3.0-or-later](LICENSE). Third-party files retain their own licenses. PocketXR is independent of Meta, VRChat and the upstream projects.
+</details>

@@ -2,7 +2,7 @@
 
 PocketXR is experimental. Prefer the default [Scene build](docs/build.md) for evaluation. Use only trusted devices on a private LAN. Do not forward streaming ports. Video, tracking, controller input and optional audio may pass between the phone and headset. Stop audio sharing and sign out when using a shared phone.
 
-Direct launch is optional and requires root. It changes installed native libraries. Back up your data, use only your own supported installation and [restore](docs/usage.md#optional-direct-launch) before updating the game or removing PocketXR. If verification fails, keep the backups and stop. Do not publish APKs, keys, account details, pairing codes, device addresses, private captures or raw diagnostics.
+Direct launch requires root. It changes installed native libraries. Back up your data, use only your own supported installation and [restore](docs/usage.md) before updating the game or removing PocketXR. If verification fails, keep the backups and stop. Do not publish game APKs, keys, account details, pairing codes, device addresses, private captures or raw diagnostics.
 
 For sensitive issues, use **Security → Report a vulnerability** on GitHub if available. Otherwise open an issue requesting a private contact channel without disclosing details. Include the affected commit and environment in the private report.
 

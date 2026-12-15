@@ -70,7 +70,7 @@ open class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         lifecycleScope.launch(Dispatchers.IO) { PlatformProvider.registerInstalledGame(this@MainActivity) }
         val privateEntry=this is ProfileActivity
-        val initial=if(GameSetup.hasAdapters(this)) VRCHAT else SCENE
+        val initial=if(GameSetup.hasAdapters(this) || !GameSetup.hasScene(this)) VRCHAT else SCENE
         val game=if(privateEntry) intent.getStringExtra("game")?:VRCHAT
             else getSharedPreferences("console",MODE_PRIVATE).getString("selected",initial)?:initial
         if (privateEntry && intent.getBooleanExtra("apply",false) && savedInstanceState==null) {

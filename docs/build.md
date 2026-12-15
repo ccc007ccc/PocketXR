@@ -2,6 +2,8 @@
 
 [简体中文](build.zh-CN.md) · [User guide](usage.md)
 
+For normal use, [download the single phone APK](https://github.com/ccc007ccc/PocketXR/releases/latest/download/PocketXR.apk). Scene is a developer test app, not a game dependency.
+
 ## Environment
 
 The reference host is Ubuntu ARM64/glibc in a real rooted Android chroot. This is the **build host**; the Scene app does not require root. Run Linux commands in Ubuntu, not Termux/Bionic. Reuse an existing chroot session. Run Android binaries only under Android. Other Linux hosts are not yet validated.
@@ -32,7 +34,7 @@ adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
 ```
 
-Alternatively install both APKs through Android. [Open PocketXR first](usage.md). Do not uninstall a previous build to solve signing errors while direct launch is enabled.
+Alternatively install both debug APKs through Android. Open PocketXR first. Select PocketXR Scene → Tools → OpenXR → Offline 6 s. Expect **Scene test passed**. Repeat with VrApi. Scene tools are visible only when the matching signed test app is installed. Do not uninstall an older build to solve signing errors while direct launch is enabled.
 
 ## Direct launch
 
@@ -44,6 +46,10 @@ cp /system/lib64/libaaudio.so private/device/libaaudio.so
 ```
 
 Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAUDIO` can select another readable path to the same library. Older workspaces can reuse `.cache/audio-api-audit/libaaudio-system.so`. The runtime still verifies the actual device and game at activation. The default build excludes all four game adapters, even after a direct build. Both modes write to the same APK paths. For subsequent direct Gradle commands include `-Ppocketxr.direct=true`.
+
+## Release build
+
+With the direct inputs above, `sh tools/build/build_android.sh --release` builds and lints just the phone app. Sign `android/app/build/outputs/apk/release/app-release-unsigned.apk` with your own release key using `apksigner`. Do not distribute debug builds or private inputs. The official APK certificate SHA-256 is `45423ccc6e7abf8698aa98f9141ebe538716d82fadb2fb3bcad42ee593f87703`.
 
 ## Checks and recovery
 

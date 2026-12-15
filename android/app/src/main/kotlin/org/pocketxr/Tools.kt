@@ -46,7 +46,7 @@ internal fun probeResult(context: Context, run: String): ProbeResult {
 }
 
 @Composable
-internal fun Tools(action: (Command) -> Unit, large: Boolean, dirty: Boolean, game: String,
+internal fun Tools(action: (Command) -> Unit, large: Boolean, dirty: Boolean, game: String, hasScene: Boolean,
                    changeSize: (Boolean) -> Unit, reset: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("console", Context.MODE_PRIVATE) }
@@ -70,21 +70,23 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, dirty: Boolean, ga
         }
     }
     Toggle(stringResource(R.string.large_ui), stringResource(R.string.large_hint), large, changeSize)
-    var api by rememberSaveable { mutableIntStateOf(0) }
-    Section(stringResource(R.string.scene_test), Lucide.Glasses)
-    Choices(listOf("OpenXR", "VrApi"), api, stringResource(R.string.scene_api)) { api = it }
-    Spacer(Modifier.height(10.dp))
-    val sceneDirty = dirty && game == SCENE
-    val scene = remember(game, dirty) { GameProfile.from(StreamProfiles.read(context, SCENE)) }
-    Caption(if (sceneDirty) stringResource(R.string.scene_dirty) else
-        stringResource(R.string.scene_profile,scene.protocol,scene.scale,scene.hz),
-        tint = if (sceneDirty) Gold else Muted)
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Action(stringResource(R.string.offline_test), Lucide.Play, Modifier.weight(1f), enabled = !sceneDirty && !probe.pending) {
-            action(Command.Scene(offline = true, vrapi = api == 1))
+    if (hasScene) {
+        var api by rememberSaveable { mutableIntStateOf(0) }
+        Section(stringResource(R.string.scene_test), Lucide.Glasses)
+        Choices(listOf("OpenXR", "VrApi"), api, stringResource(R.string.scene_api)) { api = it }
+        Spacer(Modifier.height(10.dp))
+        val sceneDirty = dirty && game == SCENE
+        val scene = remember(game, dirty) { GameProfile.from(StreamProfiles.read(context, SCENE)) }
+        Caption(if (sceneDirty) stringResource(R.string.scene_dirty) else
+            stringResource(R.string.scene_profile,scene.protocol,scene.scale,scene.hz),
+            tint = if (sceneDirty) Gold else Muted)
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action(stringResource(R.string.offline_test), Lucide.Play, Modifier.weight(1f), enabled = !sceneDirty && !probe.pending) {
+                action(Command.Scene(offline = true, vrapi = api == 1))
+            }
+            Action(stringResource(R.string.online_test), Lucide.RadioTower, Modifier.weight(1f), primary = true,
+                enabled = !sceneDirty && !probe.pending) { action(Command.Scene(offline = false, vrapi = api == 1)) }
         }
-        Action(stringResource(R.string.online_test), Lucide.RadioTower, Modifier.weight(1f), primary = true,
-            enabled = !sceneDirty && !probe.pending) { action(Command.Scene(offline = false, vrapi = api == 1)) }
     }
     HorizontalDivider()
     Section(stringResource(R.string.codec), Lucide.Cpu, "HEVC")

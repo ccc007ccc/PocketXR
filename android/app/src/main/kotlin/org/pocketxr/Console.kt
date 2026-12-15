@@ -32,6 +32,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
@@ -44,7 +45,15 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
     val context=LocalContext.current
     val ui=remember { context.getSharedPreferences("console",Context.MODE_PRIVATE) }
     var game by rememberSaveable { mutableStateOf(initialGame) }
-    var previousGame by rememberSaveable { mutableStateOf(initialGame.takeUnless { it==GLOBAL } ?: SCENE) }
+    var previousGame by rememberSaveable { mutableStateOf(initialGame.takeUnless { it==GLOBAL } ?: VRCHAT) }
+    var hasScene by remember { mutableStateOf(GameSetup.hasScene(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasScene=GameSetup.hasScene(context)
+        if (!hasScene) {
+            if (game==SCENE) game=VRCHAT
+            if (previousGame==SCENE) previousGame=VRCHAT
+        }
+    }
     val global=game==GLOBAL
     val defaults=remember(game) { GameProfile.from(StreamProfiles.read(context,GLOBAL)) }
     var page by rememberSaveable { mutableIntStateOf(initialPage) }
@@ -220,7 +229,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                                                 Action(stringResource(R.string.reset_video),Lucide.RotateCcw,Modifier.fillMaxWidth()){dialog="reset"}
                                             }
                                             3 -> ControllerSettings(draft,edit)
-                                            4 -> Tools(action,large,dirty,game,{large=it;ui.edit { putBoolean("roomy",it) }}){dialog="reset"}
+                                            4 -> Tools(action,large,dirty,game,hasScene,{large=it;ui.edit { putBoolean("roomy",it) }}){dialog="reset"}
                                         }
                                     }
                                 }
@@ -236,7 +245,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                 }
                 SnackbarHost(messages,Modifier.align(Alignment.BottomCenter).padding(bottom=if(wide) 8.dp else 76.dp))
                 when(dialog) {
-                    "games" -> GamePicker(game,{dialog=""},::select)
+                    "games" -> GamePicker(game,hasScene,{dialog=""},::select)
                     "discard","reset" -> {
                         val reset=dialog=="reset"
                         AlertDialog(onDismissRequest={dialog=""},shape=Edge,
@@ -272,14 +281,15 @@ private fun PageLink(index:Int,current:Int,horizontal:Boolean,modifier:Modifier,
 }
 
 @Composable
-private fun GamePicker(game:String,close:()->Unit,select:(String)->Unit) {
+private fun GamePicker(game:String,hasScene:Boolean,close:()->Unit,select:(String)->Unit) {
     val context=LocalContext.current
-    val options=remember {
+    val options=remember(hasScene) {
         listOf(GLOBAL,VRCHAT,SCENE,game).plus(context.getSharedPreferences("stream_profiles",0).all.keys
             .map{it.substringBefore(':')}.distinct().sorted()).distinct()
+            .filter { it!=SCENE || hasScene }
     }
     var custom by rememberSaveable { mutableStateOf("") }
-    val valid=custom.trim().matches(Regex("[a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)+"))
+    val valid=(hasScene || custom.trim()!=SCENE) && custom.trim().matches(Regex("[a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)+"))
     AlertDialog(onDismissRequest=close,shape=Edge,title={Label(stringResource(R.string.profiles))},text={
         Column(Modifier.verticalScroll(rememberScrollState())) {
             options.forEach { pkg ->

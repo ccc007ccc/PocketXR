@@ -2,6 +2,8 @@
 
 [English](build.md) · [使用教程](usage.zh-CN.md)
 
+日常使用请直接[下载手机安装包](https://github.com/ccc007ccc/PocketXR/releases/latest/download/PocketXR.apk)。Scene 仅用于开发测试，游戏不依赖它。
+
 ## 环境
 
 验证环境是手机上的真实 root Ubuntu ARM64/glibc chroot。构建宿主需要 root 不代表运行 Scene 需要 root。依赖安装、编译和离线检查都在 Ubuntu 内完成，不在 Termux 的 Bionic 环境编译。复用已运行的 chroot，Android 目标程序只在 Android 下执行。其他 Linux 宿主尚未验证。
@@ -37,7 +39,7 @@ adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
 ```
 
-安装后[先打开 PocketXR](usage.zh-CN.md)。若签名不匹配，且已启用直启，不要直接卸载旧版。
+安装后先打开 PocketXR，选择 PocketXR Scene → 工具 → OpenXR → 离线 6 秒。看到「场景测试通过」后换 VrApi 再测。只有安装签名一致的测试应用才会显示场景工具。若签名不匹配，且已启用直启，不要直接卸载旧版。
 
 ## 直启版
 
@@ -49,6 +51,10 @@ cp /system/lib64/libaaudio.so private/device/libaaudio.so
 ```
 
 回到 **Ubuntu**，执行 `sh tools/build/build_android.sh --direct`。也可用 `POCKETXR_AAUDIO` 指定同一系统库的可读路径，旧工作区兼容 `.cache/audio-api-audit/libaaudio-system.so`。启用时还会校验实际设备和游戏。两种构建写入相同 APK 路径；切回默认版不会打包此前生成的四个游戏适配库。后续单独运行 Gradle 构建直启版需加 `-Ppocketxr.direct=true`。
+
+## 发布构建
+
+准备好上面的直启输入后执行 `sh tools/build/build_android.sh --release`。脚本仅构建手机端并运行 Lint。使用 `apksigner` 和自己的发布密钥签署 `android/app/build/outputs/apk/release/app-release-unsigned.apk`。不要分发调试包和私有输入。官方 APK 签名证书 SHA-256 为 `45423ccc6e7abf8698aa98f9141ebe538716d82fadb2fb3bcad42ee593f87703`。
 
 ## 验证与排错
 
