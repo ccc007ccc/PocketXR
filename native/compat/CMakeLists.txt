@@ -49,6 +49,8 @@ add_library(venture_vrapi SHARED
     "${rt}/xr/display_memory.cpp" "${rt}/xr/eye_scale.cpp" "${POCKETXR_ROOT}/.cache/stage/compat-src/xr_clock.cpp"
     "${rt}/core/device_identity.cpp" "${rt}/core/stall_watch.cpp" "${rt}/core/thread_lifetime.cpp")
 set_target_properties(venture_vrapi PROPERTIES OUTPUT_NAME vrapi)
+set_property(SOURCE "${V}/src/android_game/vrapi/swapchains.cpp" APPEND PROPERTY OBJECT_DEPENDS
+    "${POCKETXR_ROOT}/.cache/stage/compat-src/include/hle/vrapi/submit.h")
 target_include_directories(venture_vrapi PRIVATE "${POCKETXR_ROOT}/.cache/stage/compat-src/include"
     "${CMAKE_CURRENT_SOURCE_DIR}" "${V}/src" "${rt}")
 target_link_libraries(venture_vrapi PRIVATE venture_common openxr_loader OpenXR::headers GLESv3 EGL log dl)

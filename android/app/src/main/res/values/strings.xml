@@ -47,6 +47,7 @@
     <string name="setup_timeout">Timed out. Close the game and check again.</string>
     <string name="busy">Fully close the game first.</string>
     <string name="locked">Another direct launch operation is running.</string>
+    <string name="update_deferred">Direct launch update pending. PocketXR will retry after the game and other operations finish. Tap Launch to retry now.</string>
     <string name="version_mismatch">This installed version does not match the supported build.</string>
     <string name="conflict">Library or backup verification failed. Keep the current installation and data.</string>
     <string name="audio_mismatch">The system audio library does not match the tested version.</string>
@@ -79,7 +80,7 @@
     <string name="enable_direct">Enable direct launch</string>
     <string name="root_check">Check with root</string>
     <string name="restore_title">Restore original game libraries?</string>
-    <string name="enable_warning">Close the game first. PocketXR uses root to back up and switch XR, platform and audio libraries. The APK, signature and saves are preserved. Restore before uninstalling PocketXR.</string>
+    <string name="enable_warning">Close the game first. PocketXR uses root to back up and switch XR, platform and audio libraries. PocketXR updates will automatically refresh these libraries. The APK, signature and saves are preserved. Restore before uninstalling PocketXR.</string>
     <string name="restore_warning">Close the game first. The game icon will use the original Quest libraries and stop streaming through PocketXR.</string>
     <string name="enable">Enable</string>
     <string name="confirm_restore">Restore</string>
@@ -181,9 +182,16 @@
     <string name="preview_right">Shows a scaled right-eye view. Save to apply live.</string>
     <string name="preview_both">Shows both eyes. Uses more GPU power and battery. Save to apply live.</string>
     <string name="preview_auto">Preview slows down during compositor timeouts and recovers automatically. Headset refresh rate stays unchanged.</string>
-    <string name="total_bitrate">Total bitrate</string>
+    <string name="video_codec">Video codec</string>
+    <string name="codec_connect">Connect with WiVRn once to see the formats supported by both devices.</string>
+    <string name="codec_hint">Options reflect the last headset and current resolution. Auto prefers H.265. Save and restart the game to apply.</string>
+    <string name="codec_packed">ALVR and ALXR use H.265 only.</string>
+    <string name="codec_active">Using %1$s</string>
+    <string name="codec_fallback">%1$s is unavailable. A compatible format will be selected on connection.</string>
+    <string name="codec_size_error">No compatible hardware encoder at this size. Lower the render scale or check headset decoder settings.</string>
+    <string name="total_bitrate">Stereo bitrate</string>
     <string name="bitrate_rejected">Encoder rejected the bitrate. Retry on the next connection.</string>
-    <string name="bitrate_live">Save during streaming to change bitrate without restarting.</string>
+    <string name="bitrate_live">Save to update the target during play. Actual bitrate varies with the scene.</string>
     <string name="address">ALVR / ALXR headset IPv4</string>
     <string name="discovery">Auto-discover</string>
     <string name="address_hint">Leave blank for local discovery</string>
@@ -225,6 +233,12 @@
     <string name="raise">Increase %1$s</string>
     <string name="eye_stream">Live stream per eye · %1$d Hz</string>
     <string name="eye_target">Render target per eye · %1$d%%</string>
+    <string name="client_metrics">"Headset %1$s  ·  Network %2$s  ·  Decode %3$s"</string>
+    <string name="stream_metrics">Live stream</string>
+    <string name="queue_metrics">"Queue %1$d  ·  Wait %2$s  ·  Send %3$s"</string>
+    <string name="client_timing">"RTT %1$s  ·  Decode queue %2$s  ·  Pipeline %3$s"</string>
+    <string name="input_timing">"Peak swap %1$s  ·  Peak GPU wait %2$s"</string>
+    <string name="loss_metrics">"Skipped last second %1$d  ·  Loss events this session %2$d"</string>
     <string name="application_fps">App submissions %1$d fps</string>
     <string name="compositor_fps">"New %1$d fps  ·  Reused %2$d fps"</string>
     <string name="drops">Encoded images dropped this session: %1$d</string>
@@ -235,7 +249,7 @@
     <string name="mic_summary">"Mic %1$s  ·  Haptics %2$d%%"</string>
     <string name="eye_mp">"Per eye  ·  %1$s MP"</string>
     <string name="eye_size">"Stream per eye  ·  %1$d × %2$d  ·  %3$d Hz"</string>
-    <string name="pixel_rate">"Stereo target  ·  %1$d MP/s  ·  HEVC"</string>
+    <string name="pixel_rate">"Stereo target  ·  %1$d MP/s"</string>
     <string name="active_bitrate">"Target %1$d Mbps  ·  Actual %2$s Mbps"</string>
     <string name="queue_time">Full queue at %1$d Hz: about %2$d ms</string>
     <string name="wivrn_size">"WiVRn  ·  %1$d × %2$d × 2 streams"</string>

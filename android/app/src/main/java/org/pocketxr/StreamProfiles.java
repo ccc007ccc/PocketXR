@@ -58,7 +58,12 @@ final class StreamProfiles {
         result.putInt("refresh_hz",hz);
         result.putInt("total_bitrate_mbps",bitrate(context,game));
         result.putInt("phone_preview",preview(context,game));
+        // The phone's game frame limiter can also pace MediaCodec windows.
+        if ("com.vrchat.oculus.quest".equals(game) && "OnePlus".equalsIgnoreCase(android.os.Build.MANUFACTURER))
+            result.putInt("surface_producer",1);
         result.putInt("backend_id",prefs.getInt(game+":backend_id",3));
+        result.putInt("video_codec",prefs.getInt(game+":video_codec",0));
+        result.putInt("wivrn_decoders",prefs.getInt(game+":wivrn_decoders",0));
         result.putString("headset_address",prefs.getString(game+":headset_address",""));
         result.putInt("video_queue",prefs.getInt(game+":video_queue",2));
         result.putInt("keyframe_seconds",prefs.getInt(game+":keyframe_seconds",1));
@@ -95,6 +100,9 @@ final class StreamProfiles {
                 deadzone<0 || deadzone>30 || ((sound|mic|tcp)&~1)!=0)
             throw new IllegalArgumentException(context.getString(R.string.input_error));
         int backend=value.getInt("backend_id",previous.getInt("backend_id",3));
+        int codec=value.getInt("video_codec",previous.getInt("video_codec"));
+        if(codec!=0 && codec!=VideoCodecs.HEVC && codec!=VideoCodecs.AVC && codec!=VideoCodecs.AV1)
+            throw new IllegalArgumentException(context.getString(R.string.input_error));
         String address=value.getString("headset_address",previous.getString("headset_address","")).trim();
         if(backend<0 || backend>3) throw new IllegalArgumentException(context.getString(R.string.backend_error));
         if(!address.isEmpty() && (address.contains(":") || !InetAddresses.isNumericAddress(address)))
@@ -110,6 +118,7 @@ final class StreamProfiles {
                 .putInt(game+":haptic_percent",haptic).putInt(game+":stick_deadzone",deadzone)
                 .putInt(game+":game_audio",sound).putInt(game+":headset_mic",mic)
                 .putInt(game+":transport_tcp",tcp)
+                .putInt(game+":video_codec",codec)
                 .putInt(game+":backend_id",backend).putString(game+":headset_address",address);
         }
         if(!editor.commit())
@@ -124,7 +133,13 @@ final class StreamProfiles {
             throw new IllegalArgumentException("Invalid headset geometry");
         if(!"native_panel".equals(basis) && !"client_reported".equals(basis))
             throw new IllegalArgumentException("Invalid resolution basis");
-        context.getSharedPreferences("stream_profiles",Context.MODE_PRIVATE).edit()
+        SharedPreferences prefs=context.getSharedPreferences("stream_profiles",Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor=prefs.edit();
+        if(value.containsKey("wivrn_decoders"))
+            editor.putInt(game+":wivrn_decoders",value.getInt("wivrn_decoders") & VideoCodecs.ALL);
+        else if(!model.equals(prefs.getString(game+":headset_model","")))
+            editor.remove(game+":wivrn_decoders");
+        editor
             .putInt(game+":reference_width",width).putInt(game+":reference_height",height)
             .putString(game+":headset_model",model).putString(game+":reference_basis",basis).apply();
     }

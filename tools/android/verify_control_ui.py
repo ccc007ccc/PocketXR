@@ -88,7 +88,7 @@ def main():
     run = read_json(quiet / 'run-summary.json')
     require(run['success'] and run['runtime_destroyed'] and run['session_stopped'] and
             run['mode'] == 'offline_test' and run['rendered'] > 0 and
-            not any(p.suffix in {'.jsonl', '.hevc', '.h264', '.ppm'} for p in quiet.rglob('*')),
+            not any(p.suffix in {'.jsonl', '.hevc', '.h264', '.obu', '.ppm'} for p in quiet.rglob('*')),
             'Unexpected output from the default scene')
     result = {'packages': packages(), 'profiles_unchanged': True,
               'default_capture_disabled': True, 'codec_checks': codec_checks(), 'scenes': {}}

@@ -29,6 +29,16 @@ def main():
     state_output = OUTPUT / 'include/hle/vrapi/state.h'
     state_output.parent.mkdir(parents=True, exist_ok=True)
     write_if_changed(state_output, state)
+    # The game advances its own ring on every submission, including the
+    # initial non-visible OpenXR frame. Skipping image handoff for that frame
+    # leaves the adapter one slot behind and the next draw overwrites a
+    # submitted image. Rotate the ring but submit zero layers while hidden.
+    submit = (vrapi_root / 'submit.h').read_text()
+    submit = replace_once(submit, 'i < frame->layer_count && session().frame.shouldRender;',
+                          'i < frame->layer_count;')
+    submit = replace_once(submit, 'end.layerCount = std::uint32_t(layers.size());',
+                          'end.layerCount = session().frame.shouldRender ? std::uint32_t(layers.size()) : 0;')
+    write_if_changed(OUTPUT / 'include/hle/vrapi/submit.h', submit)
     vrapi = (vrapi_root / 'vrapi.cpp').read_text()
     vrapi = replace_once(vrapi, '#include "xr/reference_spaces.h"\n',
                         '#include "xr/reference_spaces.h"\n#include "recenter.h"\n')

@@ -6,6 +6,7 @@
 #include "profile.h"
 #include "spaces.h"
 #include "stream_backend.h"
+#include "encoder_selection.h"
 #include "xrt/xrt_instance.h"
 #include "util/comp_layer_accum.h"
 #include "math/m_api.h"
@@ -30,11 +31,25 @@ std::mutex stream_mutex;
 std::mutex sample_mutex;
 std::atomic<uint64_t> encoded_frames{},encoded_bytes{},encode_time_us{};
 std::atomic<uint64_t> app_deliveries{},fresh_projections{},reused_projections{};
+std::atomic<uint64_t> swap_peak_ns{},fence_peak_ns{},skipped_frames{};
+std::atomic<uint64_t> broker_replies{};
 std::atomic<int> encoder_target{},rejected_target{};
 std::jthread telemetry;
 std::condition_variable_any telemetry_wake;
 std::mutex telemetry_mutex;
 std::shared_ptr<PocketXRStreamBackend> stream;
+// Unity probes VrApi, destroys its no-frame instance, and immediately
+// initializes again. Hand off only a ready, unused WiVRn connection. The
+// Activity, preview, audio and telemetry remain instance-scoped.
+std::shared_ptr<PocketXRStreamBackend> probe;
+struct ProbeConfig {
+    PocketXRBackendConfig backend;
+    int protocol, deadzone, scale, video_codec;
+    bool operator==(const ProbeConfig &) const = default;
+};
+ProbeConfig probe_config{};
+std::jthread probe_timeout;
+std::atomic<bool> submitted_video{};
 std::shared_ptr<PocketXRStreamBackend> current_stream() { std::lock_guard lock(stream_mutex); return stream; }
 // Publish only aggregate counters. No Binder or JSON work on the codec or tracking threads.
 void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketXRStreamBackend>& backend) {
@@ -47,6 +62,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
     auto panel=pocketxr_create_panel(env,context,backend->pin(),initial.backend);
     encoded_frames=0;encoded_bytes=0;encode_time_us=0;
     app_deliveries=0;fresh_projections=0;reused_projections=0;
+    skipped_frames=0;swap_peak_ns=0;fence_peak_ns=0;
     telemetry=std::jthread([vm,context,backend,panel,mode=initial.phone_preview](std::stop_token token) mutable {
         using namespace std::chrono;
         JNIEnv *jni=nullptr;
@@ -80,6 +96,8 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
         };
         refresh_panel(backend->connected()?mode:-1);
         bool sent=false;
+        uint64_t generation=0;
+        PocketXRStreamMetrics previous{};
         while(!jni->ExceptionCheck() && call && ctor && put && get) {
             std::unique_lock lock(telemetry_mutex);
             telemetry_wake.wait_until(lock,token,last+seconds(1),[]{return false;});
@@ -89,10 +107,11 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
             auto frames=encoded_frames.exchange(0),bytes=encoded_bytes.exchange(0),us=encode_time_us.exchange(0);
             auto delivered=app_deliveries.exchange(0);
             auto fresh=fresh_projections.exchange(0),reused=reused_projections.exchange(0);
+            auto swap=swap_peak_ns.exchange(0),fence=fence_peak_ns.exchange(0),skipped=skipped_frames.exchange(0);
             auto phone=pocketxr_take_preview_statistics();
             bool active=!token.stop_requested() && backend->connected();
             if(active || sent) {
-                if(jni->PushLocalFrame(32)!=JNI_OK) break;
+                if(jni->PushLocalFrame(48)!=JNI_OK) break;
                 auto data=jni->NewObject(bundle,ctor);
                 auto write=[&](const char *key,int value){jni->CallVoidMethod(data,put,jni->NewStringUTF(key),value);};
                 if(active && ns>0) {
@@ -103,15 +122,50 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     write("app_fps",std::lround(delivered*1.0e9/ns));
                     write("fresh_fps",std::lround(fresh*1.0e9/ns));
                     write("reuse_fps",std::lround(reused*1.0e9/ns));
+                    write("active_codec",bit(backend->video_encoder().codec));
                     write("encoder_target",encoder_target.load());
                     write("rejected_target",rejected_target.load());
                     write("preview_mode",phone.mode);
                     write("preview_fps",std::lround(phone.frames*1.0e9/ns));
                     write("preview_limit",phone.limit);
-                    write("video_drops",std::min<uint64_t>(backend->video_drops(),INT32_MAX));
+                    const auto current=backend->generation();
+                    auto m=backend->metrics();
+                    const bool same=sent && generation==current;
+                    if(!same) previous={};
+                    const bool feedback=m.feedback_packets>previous.feedback_packets;
+                    int client_fps=-1;
+                    if(feedback && backend->video_layout()==PocketXRVideoLayout::IndependentEyes) {
+                        if(same && m.stereo_displays && m.stereo_displays>=previous.stereo_displays)
+                            client_fps=std::lround((m.stereo_displays-previous.stereo_displays)*1.0e9/ns);
+                    } else if(feedback && m.frame_interval_ns) {
+                        client_fps=std::lround(1.0e9/m.frame_interval_ns);
+                    }
+                    generation=current;
+                    previous=m;
+                    auto micros=[](uint64_t ns) {
+                        return static_cast<int>(std::min<uint64_t>(ns/1000,INT32_MAX));
+                    };
+                    auto count=[](uint64_t value) {
+                        return static_cast<int>(std::min<uint64_t>(value,INT32_MAX));
+                    };
+                    write("video_drops",count(m.queue_drops));
+                    write("input_skips",count(skipped));
+                    write("swap_peak_us",micros(swap));
+                    write("fence_peak_us",micros(fence));
+                    write("queue_us",micros(m.queue_ns));
+                    write("send_us",micros(m.send_ns));
+                    write("queue_depth",count(m.queue_depth));
+                    write("loss_events",count(m.loss_events));
+                    write("network_us",feedback?micros(m.network_ns):0);
+                    write("decode_us",feedback?micros(m.decode_ns):0);
+                    write("decoder_queue_us",feedback?micros(m.decoder_queue_ns):0);
+                    write("pipeline_us",feedback?micros(m.pipeline_ns):0);
+                    write("client_fps",client_fps);
+                    write("rtt_us",micros(m.rtt_ns));
                 }
                 auto reply=jni->CallObjectMethod(resolver,call,uri,method,jni->NewStringUTF(active?backend->name().c_str():""),data);
                 if(active && reply && !jni->ExceptionCheck()) {
+                    broker_replies.fetch_add(1,std::memory_order_relaxed);
                     int target=jni->CallIntMethod(reply,get,bitrate,0);
                     if(!jni->ExceptionCheck()) {
                         pocketxr_set_target_bitrate(target);
@@ -222,17 +276,36 @@ void pocketxr_encoder_bitrate(int active,int rejected) {
     encoder_target=active;
     rejected_target=rejected;
 }
+void pocketxr_note_skipped_frame() { skipped_frames.fetch_add(1,std::memory_order_relaxed); }
+uint64_t pocketxr_broker_replies() { return broker_replies.load(std::memory_order_relaxed); }
+void pocketxr_finish_probe(bool resume) {
+    if(probe_timeout.joinable()) {
+        probe_timeout.request_stop();
+        probe_timeout.join();
+    }
+    if(!resume && probe) { probe->stop(); probe.reset(); }
+    if(!probe) probe_config={};
+}
+void pocketxr_note_submit(int64_t swap_ns,int64_t fence_wait_ns) {
+    auto peak=[](auto &value,uint64_t ns) {
+        auto old=value.load(std::memory_order_relaxed);
+        while(old<ns && !value.compare_exchange_weak(old,ns,std::memory_order_relaxed)) {}
+    };
+    peak(swap_peak_ns,swap_ns);
+    peak(fence_peak_ns,fence_wait_ns);
+}
 void pocketxr_start_stream(const xrt_instance_info *info) {
     PocketXRBackendCallbacks callbacks;
     auto profile=pocketxr_current_profile();
-    callbacks.configure_video=[](uint16_t &width,uint16_t &height,float &hz,const auto &info) {
+    callbacks.configure_video=[](uint16_t &width,uint16_t &height,float &hz,auto &info) {
         pocketxr_stream_profile resolved{};
-        if(!pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),&resolved))
+        if(!pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),info.wivrn_decoders,&resolved))
             throw std::runtime_error("Unsupported headset resolution/profile");
         width=resolved.eye_width; height=resolved.eye_height; hz=resolved.refresh_hz;
+        info.encoder=pocketxr::select_encoder(width,height,resolved.video_codec,info.wivrn_decoders);
     };
     callbacks.commit_video=[](const auto &info) {
-        pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),nullptr);
+        pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),info.wivrn_decoders,nullptr);
     };
     callbacks.tracking=tracking;
     callbacks.inputs=[zone=profile.stick_deadzone/100.f](auto packet){inputs(packet,zone);};
@@ -254,7 +327,17 @@ void pocketxr_start_stream(const xrt_instance_info *info) {
     config.game_audio=profile.game_audio;config.headset_mic=profile.headset_mic;
     config.eye_width=profile.eye_width;config.eye_height=profile.eye_height;config.refresh_hz=profile.refresh_hz;
     config.total_bitrate_mbps=profile.total_bitrate_mbps;config.pairing_pin=pin?pin:"";
-    created=pocketxr_create_backend(static_cast<PocketXRProtocol>(profile.backend),config,std::move(callbacks));
+    ProbeConfig current_config{config,profile.backend,profile.stick_deadzone,profile.render_scale_percent,profile.video_codec};
+    if(probe && probe->connected() && probe->name()=="wivrn" && current_config==probe_config) {
+        created=std::move(probe);
+        __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","Reused initial VrApi probe connection");
+    } else {
+        pocketxr_finish_probe(false);
+        created=pocketxr_create_backend(static_cast<PocketXRProtocol>(profile.backend),config,std::move(callbacks));
+    }
+    submitted_video=false;
+    // A custom diagnostic PIN is never retained for handoff.
+    probe_config=config.pairing_pin.empty() ? std::move(current_config) : ProbeConfig{};
     pocketxr_start_audio(info,created);
     start_telemetry(info,created);
     auto directory=pocketxr_capture_directory();
@@ -272,12 +355,28 @@ void pocketxr_start_stream(const xrt_instance_info *info) {
     }
     std::lock_guard lock(stream_mutex); stream=std::move(created);
 }
-void pocketxr_stop_stream() {
+void pocketxr_stop_stream(bool allow_probe_handoff) {
     if(telemetry.joinable()) {telemetry.request_stop();telemetry.join();}
     std::shared_ptr<PocketXRStreamBackend> old;
     { std::lock_guard lock(stream_mutex); old=std::move(stream); }
-    if(old) old->stop();
     pocketxr_stop_audio();
+    if(allow_probe_handoff && old && !submitted_video && !probe_config.backend.state_directory.empty() &&
+       old->connected() && old->name()=="wivrn") {
+        probe=std::move(old);
+        try {
+            probe_timeout=std::jthread([](std::stop_token token) {
+                std::mutex mutex;
+                std::condition_variable_any wake;
+                std::unique_lock lock(mutex);
+                wake.wait_for(lock,token,std::chrono::milliseconds(500),[]{return false;});
+                // The next instance joins this thread before inspecting probe.
+                if(!token.stop_requested()) {probe->stop();probe.reset();probe_config={};}
+            });
+            return;
+        } catch(...) { old=std::move(probe); }
+    }
+    probe_config={};
+    if(old) old->stop();
     auto directory=pocketxr_capture_directory();
     if(!directory.empty()) {
         if(old) { std::ofstream summary(directory+"/transport-summary.json"); summary<<old->statistics()<<'\n'; }
@@ -303,6 +402,10 @@ bool pocketxr_stream_frame(int index,const comp_layer_accum &layers) {
         views.pose[eye]=pose(p); views.fov[eye]={f.angle_left,f.angle_right,f.angle_up,f.angle_down};
     }
     views.source_timestamp_ns=pocketxr_tracking_source_for_time(views.display_time_ns);
+    // WiVRn schedules the composited pair, including any quad updates or
+    // heartbeat. Keep the original projection's tracking key for ALVR.
+    views.display_time_ns=layers.data.display_time_ns;
+    submitted_video=true;
     return transport->begin_frame(index,views);
 }
 extern "C" void pocketxr_note_app_delivery() {
@@ -334,5 +437,9 @@ xrt_result_t pocketxr_stream_haptic(int hand,int64_t duration,float frequency,fl
 
 bool pocketxr_stream_connected() {auto value=current_stream();return value && value->connected();}
 PocketXRVideoLayout pocketxr_stream_layout() {auto value=current_stream();return value?value->video_layout():PocketXRVideoLayout::IndependentEyes;}
+pocketxr::VideoEncoder pocketxr_video_encoder() {
+    auto transport=current_stream();
+    return transport ? transport->video_encoder() : pocketxr::VideoEncoder{};
+}
 std::string pocketxr_stream_name() {auto value=current_stream();return value?value->name():"offline";}
 bool pocketxr_stream_keyframe_requested() {auto value=current_stream();return value && value->take_keyframe_request();}

@@ -19,6 +19,7 @@
 .env.*
 *.hevc
 *.h264
+*.obu
 
 # Generated files. tools/build is source code.
 __pycache__/

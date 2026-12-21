@@ -52,7 +52,10 @@ final class PreviewTrial {
                 .put("backend", backend).put("saved", saved).put("next", next);
             for (String key : new String[]{"width", "height", "hz", "encoder_target", "rejected_target",
                     "app_fps", "fresh_fps", "reuse_fps", "fps", "kbps", "encode_us", "video_drops",
-                    "preview_mode", "preview_fps", "preview_limit"}) row.put(key, metrics.getInt(key, -1));
+                    "preview_mode", "preview_fps", "preview_limit", "input_skips", "swap_peak_us",
+                    "fence_peak_us", "queue_us", "send_us", "queue_depth", "loss_events", "network_us",
+                    "decode_us", "decoder_queue_us", "pipeline_us", "client_fps", "rtt_us"})
+                row.put(key, metrics.getInt(key, -1));
             Intent battery = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (battery != null && battery.hasExtra(BatteryManager.EXTRA_TEMPERATURE)) {
                 row.put("battery_deci_c", battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0));

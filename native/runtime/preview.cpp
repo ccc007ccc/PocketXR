@@ -45,6 +45,7 @@ struct PhonePreview::Impl {
     EGLConfig config{};
     EGLContext source=EGL_NO_CONTEXT;
     GLuint texture=0,fbo=0;
+    GLsync ready=nullptr, read_done=nullptr;
     int w=0,h=0,limit=24;
     bool fault=false,copying=false;
     Clock::time_point next{};
@@ -73,6 +74,8 @@ struct PhonePreview::Impl {
         { std::lock_guard lock(mutex); stop=true; }
         changed.notify_one();
         if(thread.joinable()) thread.join();
+        if(ready) glDeleteSync(ready);
+        if(read_done) glDeleteSync(read_done);
         if(fbo) glDeleteFramebuffers(1,&fbo);
         if(texture) glDeleteTextures(1,&texture);
     }
@@ -114,13 +117,16 @@ struct PhonePreview::Impl {
                 }
             }
             if(window) {
+                if(ready) glWaitSync(ready,0,GL_TIMEOUT_IGNORED);
                 EGLint width=0,height=0;
                 eglQuerySurface(display,surface,EGL_WIDTH,&width);
                 eglQuerySurface(display,surface,EGL_HEIGHT,&height);
                 glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
                 glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
                 glBlitFramebuffer(0,0,w,h,0,0,width,height,GL_COLOR_BUFFER_BIT,GL_LINEAR);
-                glFinish(); // the producer may reuse this texture only after this read
+                read_done=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+                if(read_done) glFlush();
+                else glFinish(); // Driver failed to allocate a fence.
                 if(glGetError()==GL_NO_ERROR && eglSwapBuffers(display,surface)) {
                     ++shown;
                     last_mode=target.mode; last_limit=limit; ++swaps;
@@ -141,6 +147,20 @@ bool PhonePreview::begin(const PhoneOutput& output,int fps) {
     if(p.fault || !output.window || p.busy.load(std::memory_order_acquire)) return false;
     auto now=Clock::now();
     if(now<p.next) return false;
+    if(p.read_done) {
+        // Skip a preview if the phone GPU is still reading the shared texture.
+        auto status=glClientWaitSync(p.read_done,0,0);
+        if(status==GL_TIMEOUT_EXPIRED) return false;
+        if(status==GL_WAIT_FAILED) {
+            glGetError();
+            p.fault=true;
+            warn("Preview fence unavailable");
+            return false;
+        }
+        glDeleteSync(p.read_done);
+        p.read_done=nullptr;
+    }
+    if(p.ready) { glDeleteSync(p.ready); p.ready=nullptr; }
     p.limit=std::clamp(fps,1,24);
     const auto interval=std::chrono::nanoseconds(1000000000/p.limit);
     p.next=(now-p.next>=interval?now:p.next)+interval;
@@ -181,6 +201,9 @@ void PhonePreview::publish() {
     auto &p=*impl;
     if(!p.copying) return;
     p.copying=false;
+    p.ready=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+    if(p.ready) glFlush();
+    else { glGetError(); glFinish(); }
     p.busy.store(true,std::memory_order_release);
     { std::lock_guard lock(p.mutex); p.queued=true; }
     p.changed.notify_one();

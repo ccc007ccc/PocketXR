@@ -164,7 +164,6 @@ std::string preview_check(JNIEnv *env,bool stereo,jobject right,jobject both) {
             }
         });
         encoder.with_context([&]{
-            glFinish();
             if(copy) preview->publish();
             if(preview && (!mode || i%period==period-1)) {
                 if(mode) counts[mode]+=int(preview->presented());

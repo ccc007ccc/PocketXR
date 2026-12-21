@@ -1,6 +1,7 @@
 //! PocketXR adapters for the pinned ALVR and ALXR wire implementations.
 mod discovery;
 mod fec;
+mod metrics;
 mod protocol18;
 mod protocol20;
 
@@ -139,6 +140,7 @@ impl Default for Config {
 }
 pub struct Video {
     frame: i32,
+    queued: i64,
     timestamp: u64,
     flags: u32,
     bytes: Vec<u8>,
@@ -175,9 +177,9 @@ impl Queues {
         self.video.push_back(packet);
         (dropped, false)
     }
-    fn drain_pending(&mut self) -> Self {
-        let waiting_for_idr = self.waiting_for_idr;
-        std::mem::replace(self, Self { waiting_for_idr, ..Self::default() })
+    // Leave queued pictures visible to the limiter while one is in flight.
+    fn take_pending(&mut self) -> (Option<Video>, VecDeque<Vec<u8>>, VecDeque<Haptic>) {
+        (self.video.pop_front(), std::mem::take(&mut self.audio), std::mem::take(&mut self.haptics))
     }
 }
 pub struct Context {
@@ -209,6 +211,7 @@ pub struct Context {
     input_received: AtomicU64,
     queue_drops: AtomicU64,
     drops_at_connect: AtomicU64,
+    timings: Mutex<metrics::Timings>,
     feedback: AtomicU64,
     decoded: AtomicU64,
     idr_requests: AtomicU64,
@@ -281,6 +284,7 @@ impl Context {
     }
     fn connection(&self, value: bool) {
         if value {
+            *self.timings.lock().unwrap() = metrics::Timings::default();
             self.drops_at_connect.store(self.queue_drops.load(Ordering::Relaxed), Ordering::Relaxed);
             self.generation.fetch_add(1, Ordering::Relaxed);
             self.keyframe.store(true, Ordering::Release);
@@ -310,8 +314,12 @@ impl Context {
         self.source_timestamp.store(timestamp, Ordering::Release);
         self.tracking_received.fetch_add(1, Ordering::Relaxed);
         let (eyes, fov) = *self.views.lock().unwrap();
+        let timestamp_ns = now_ns();
+        if self.protocol.load(Ordering::Relaxed) == 20 {
+            self.timings.lock().unwrap().track(timestamp, timestamp_ns);
+        }
         let sample = Tracking {
-            timestamp_ns: now_ns(),
+            timestamp_ns,
             source_timestamp_ns: timestamp,
             head,
             grip,
@@ -368,10 +376,24 @@ impl Context {
             }
         }
     }
-    fn take_queues(&self) -> Queues {
-        self.queues.lock().unwrap().drain_pending()
+    fn sent(&self, packet: &Video, begin: i64) {
+        let end = now_ns();
+        self.timings.lock().unwrap().video(packet.timestamp, packet.queued, begin, end);
+        self.video_sent.fetch_add(1, Ordering::Relaxed);
+    }
+    fn metrics(&self) -> metrics::Metrics {
+        let mut m = self.timings.lock().unwrap().metrics;
+        m.queue_drops = self.queue_drops.load(Ordering::Relaxed)
+            .saturating_sub(self.drops_at_connect.load(Ordering::Relaxed));
+        m.queue_depth = self.queues.lock().unwrap().video.len() as u64;
+        m
     }
     fn request_idr(&self) {
+        let mut timings = self.timings.lock().unwrap();
+        if timings.metrics.video_sent > 0 {
+            timings.metrics.loss_events += 1;
+        }
+        drop(timings);
         self.idr_requests.fetch_add(1, Ordering::Relaxed);
         self.keyframe.store(true, Ordering::Release);
         self.signal();
@@ -390,6 +412,7 @@ impl Context {
         "tracking_packets":self.tracking_received.load(Ordering::Relaxed),"input_values":self.input_received.load(Ordering::Relaxed),
         "queue_drops":self.queue_drops.load(Ordering::Relaxed),"pending_recenter":self.pending_recenter.load(Ordering::Acquire),
         "feedback_packets":self.feedback.load(Ordering::Relaxed),"decode_reports":self.decoded.load(Ordering::Relaxed),
+        "timings":self.metrics(),
         "idr_requests":self.idr_requests.load(Ordering::Relaxed),"haptics_sent":self.haptics_sent.load(Ordering::Relaxed),
         "headset_address":self.peer_address.lock().unwrap().clone(),"last_error":self.last_error.lock().unwrap().clone()}).to_string()
     }
@@ -612,6 +635,7 @@ pub unsafe extern "C" fn pxr_alvr_create(
         input_received: AtomicU64::new(0),
         queue_drops: AtomicU64::new(0),
         drops_at_connect: AtomicU64::new(0),
+        timings: Mutex::new(metrics::Timings::default()),
         feedback: AtomicU64::new(0),
         decoded: AtomicU64::new(0),
         idr_requests: AtomicU64::new(0),
@@ -674,6 +698,12 @@ pub unsafe extern "C" fn pxr_alvr_video_drops(handle: *const Handle) -> u64 {
         ctx.queue_drops.load(Ordering::Relaxed)
             .saturating_sub(ctx.drops_at_connect.load(Ordering::Relaxed))
     })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pxr_alvr_metrics(handle: *const Handle, out: *mut metrics::Metrics) {
+    if let (Some(h), Some(out)) = unsafe { (handle.as_ref(), out.as_mut()) } {
+        *out = h.context.metrics();
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pxr_alvr_protocol(handle: *const Handle) -> u32 {
@@ -757,6 +787,7 @@ pub unsafe extern "C" fn pxr_alvr_encoded(
     let mut queues = ctx.queues.lock().unwrap();
     let (dropped, request) = queues.enqueue_video(ctx.config.video_queue.clamp(1, 4), Video {
         frame,
+        queued: now_ns(),
         timestamp,
         flags,
         bytes,
@@ -870,7 +901,7 @@ pub unsafe extern "C" fn pxr_alvr_statistics(
 mod video_tests {
     use super::*;
     fn packet(frame: i32, key: bool) -> Video {
-        Video { frame, timestamp: frame as u64, flags: u32::from(key), bytes: vec![] }
+        Video { frame, queued: 0, timestamp: frame as u64, flags: u32::from(key), bytes: vec![] }
     }
     #[test]
     fn drop_preserves_prefix_and_waits_across_drains() {
@@ -878,10 +909,11 @@ mod video_tests {
         assert_eq!(q.enqueue_video(2, packet(1, true)), (0, false));
         assert_eq!(q.enqueue_video(2, packet(2, false)), (0, false));
         assert_eq!(q.enqueue_video(2, packet(3, false)), (1, true));
-        let sent = q.drain_pending();
-        assert_eq!(sent.video.iter().map(|v| v.frame).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(q.take_pending().0.unwrap().frame, 1);
+        assert_eq!(q.video.len(), 1);
+        assert_eq!(q.take_pending().0.unwrap().frame, 2);
         assert_eq!(q.enqueue_video(2, packet(4, false)), (1, false));
-        assert!(q.drain_pending().video.is_empty());
+        assert!(q.take_pending().0.is_none());
         assert_eq!(q.enqueue_video(2, packet(5, true)), (0, false));
         assert_eq!(q.enqueue_video(2, packet(6, false)), (0, false));
         assert_eq!(q.enqueue_video(2, packet(7, true)), (2, false));

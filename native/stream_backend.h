@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "codec_probe.h"
+#include "stream_metrics.h"
+#include "video_codec.h"
+#include <mutex>
 #include <openxr/openxr.h>
 #include <array>
 #include <functional>
@@ -36,6 +39,8 @@ struct PocketXRHeadsetInfo {
     std::string model;
     uint32_t eye_width=0,eye_height=0,microphone_rate=0;
     std::vector<float> refresh_rates;
+    int wivrn_decoders=0; // Zero for the packed HEVC backends.
+    pocketxr::VideoEncoder encoder;
 };
 struct PocketXRFrameViews {
     int64_t display_time_ns=0;
@@ -51,7 +56,7 @@ struct PocketXRBackendCallbacks {
     std::function<void(bool)> connection;
     // Timestamp is a monotonically ordered source stamp, used to reject stale PCM.
     std::function<void(std::span<const uint8_t>,int64_t)> microphone;
-    std::function<void(uint16_t &,uint16_t &,float &,const PocketXRHeadsetInfo &)> configure_video;
+    std::function<void(uint16_t &,uint16_t &,float &,PocketXRHeadsetInfo &)> configure_video;
     std::function<void(const PocketXRHeadsetInfo &)> commit_video;
 };
 struct PocketXRBackendConfig {
@@ -61,9 +66,21 @@ struct PocketXRBackendConfig {
     int total_bitrate_mbps=30;
     int video_queue=2;
     bool game_audio=true,headset_mic=true,transport_tcp=false;
+    bool operator==(const PocketXRBackendConfig &) const = default;
 };
 class PocketXRStreamBackend {
+    mutable std::mutex encoder_mutex;
+    pocketxr::VideoEncoder negotiated;
+protected:
+    void set_video_encoder(const pocketxr::VideoEncoder &encoder) {
+        std::lock_guard lock(encoder_mutex);
+        negotiated=encoder;
+    }
 public:
+    virtual pocketxr::VideoEncoder video_encoder() const {
+        std::lock_guard lock(encoder_mutex);
+        return negotiated;
+    }
     virtual ~PocketXRStreamBackend()=default;
     virtual std::string name() const=0;
     virtual std::string pin() const=0;
@@ -78,6 +95,7 @@ public:
     virtual bool take_keyframe_request()=0;
     // Discarded encoded pictures since this connection began (one per eye for WiVRn).
     virtual uint64_t video_drops() const=0;
+    virtual PocketXRStreamMetrics metrics() const=0;
     virtual void set_enabled(bool)=0;
     virtual std::string statistics() const=0;
     virtual void stop()=0;

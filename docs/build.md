@@ -27,14 +27,21 @@ sh tools/build/build_android.sh
 
 The first build requires network access, several GB of storage and enough memory for eight compile jobs. It fetches [pinned sources](../third_party/sources.json), builds Android OpenSSL, sets up Rust, builds the runtime and adapters and runs Gradle. No private input is required. Gradle alone cannot prepare the native dependencies. Debug APKs are signed for development only. Release signing is not configured.
 
-On a host connected to the **phone**, select the intended device with `adb devices` and replace `PHONE_SERIAL`:
+The default build and `--direct` each build one phone app. Install `android/app/build/outputs/apk/debug/app-debug.apk` on the phone. For ADB, use `adb devices` to identify the phone and replace `PHONE_SERIAL` in this command.
 
 ```sh
 adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+### Optional Scene tests
+
+Add `--with-scene` to the build command in Ubuntu to build the independent OpenXR and VrApi test app. For a phone with direct launch enabled, use `sh tools/build/build_android.sh --direct --with-scene` and keep `-Ppocketxr.direct=true` on subsequent Gradle commands. The headset uses its streaming client. Both debug APKs belong on the phone.
+
+```sh
 adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
 ```
 
-Alternatively install both debug APKs through Android. Open PocketXR first. Select PocketXR Scene → Tools → OpenXR → Offline 6 s. Expect **Scene test passed**. Repeat with VrApi. Scene tools are visible only when the matching signed test app is installed. Do not uninstall an older build to solve signing errors while direct launch is enabled.
+Open PocketXR and select PocketXR Scene → Tools → OpenXR → Offline 6 s. Expect **Scene test passed**. Repeat with VrApi. Scene tools are visible only when the matching signed test app is installed. Do not uninstall an older build to solve signing errors while direct launch is enabled.
 
 ## Direct launch
 
@@ -45,7 +52,7 @@ mkdir -p private/device
 cp /system/lib64/libaaudio.so private/device/libaaudio.so
 ```
 
-Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAUDIO` can select another readable path to the same library. Older workspaces can reuse `.cache/audio-api-audit/libaaudio-system.so`. The runtime still verifies the actual device and game at activation. The default build excludes all four game adapters, even after a direct build. Both modes write to the same APK paths. For subsequent direct Gradle commands include `-Ppocketxr.direct=true`.
+Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAUDIO` can select another readable path to the same library. Older workspaces can reuse `.cache/audio-api-audit/libaaudio-system.so`. The runtime still verifies the actual device and game at activation. The default build excludes all four game adapters, even after a direct build. Both modes write to the same main APK path. For subsequent direct Gradle commands include `-Ppocketxr.direct=true`.
 
 ## Release build
 

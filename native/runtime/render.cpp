@@ -3,6 +3,8 @@
 #include "transport.h"
 #include "profile.h"
 #include "preview.h"
+#include "layer_program.h"
+#include "surface_client.h"
 #include "codec_probe.h"
 #include "util/comp_layer_accum.h"
 #include "util/comp_swapchain.h"
@@ -16,74 +18,123 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 namespace {
+using Clock=std::chrono::steady_clock;
+int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+}
 void require(bool valid, const char *message) { if (!valid) throw std::runtime_error(message); }
-GLuint shader(GLenum type, const char *source) {
-    GLuint s = glCreateShader(type); glShaderSource(s, 1, &source, nullptr); glCompileShader(s);
-    GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char log[2048]{}; glGetShaderInfoLog(s, sizeof(log), nullptr, log); glDeleteShader(s); throw std::runtime_error(log); }
-    return s;
-}
-struct LayerProgram {
-    GLuint id;
-    GLint corners, rectangle, flip, slice, gamma, use_alpha, color_scale, color_bias;
-};
-LayerProgram program(bool array) {
-    const char *vertex = R"(#version 300 es
-        uniform vec4 corners[4]; out vec2 uv;
-        void main() {
-            int indices[6] = int[6](0,1,2,2,1,3);
-            int i = indices[gl_VertexID];
-            uv = vec2(float(i & 1), float(i >> 1)); gl_Position = corners[i];
-        })";
-    std::string fragment = R"(#version 300 es
-        precision highp float;
-        in vec2 uv; out vec4 color;
-        uniform vec4 rectangle; uniform float flip, slice, gamma, use_alpha;
-        uniform vec4 color_scale, color_bias;
-        )";
-    fragment += array ? "uniform highp sampler2DArray image;\n" : "uniform sampler2D image;\n";
-    fragment += "void main() { vec2 t = rectangle.xy + vec2(uv.x, mix(uv.y, 1.0-uv.y, flip)) * rectangle.zw;\n";
-    fragment += array ? "vec4 c = texture(image,vec3(t,slice));\n" : "vec4 c = texture(image,t);\n";
-    fragment += "if (gamma > 0.5) c.rgb = mix(12.92*c.rgb, 1.055*pow(max(c.rgb,vec3(0.0)),vec3(1.0/2.4))-0.055, step(vec3(0.0031308),c.rgb));\n"
-                "c.a = mix(1.0,c.a,use_alpha); color = c * color_scale + color_bias; }";
-    GLuint vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment.c_str());
-    GLuint p = glCreateProgram(); glAttachShader(p, vs); glAttachShader(p, fs); glLinkProgram(p);
-    glDeleteShader(vs); glDeleteShader(fs); GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        glDeleteProgram(p);
-        throw std::runtime_error("Compositor shader link failed");
+
+// A swapchain reference keeps the Vulkan allocation alive. Its image-use
+// count also prevents xrWaitSwapchainImage from returning a writable image
+// while the encoder's GLES context is sampling it.
+struct SourceFrame {
+    struct Image {
+        xrt_swapchain *chain=nullptr;
+        uint32_t index=0;
+        ~Image() {
+            if(!chain) return;
+            xrt_swapchain_dec_image_use(chain,index);
+            xrt_swapchain_reference(&chain,nullptr);
+        }
+    };
+    std::array<Image,2*XRT_MAX_LAYERS> images{};
+    comp_layer_accum layers{};
+    uint64_t generation=0;
+    int64_t queued_ns=0;
+    SourceFrame(const SourceFrame &)=delete;
+    SourceFrame &operator=(const SourceFrame &)=delete;
+    explicit SourceFrame(const comp_layer_accum &source) {
+        generation=pocketxr_stream_generation();
+        queued_ns=now_ns();
+        layers.data=source.data;
+        size_t count=0;
+        auto hold=[&](xrt_swapchain *chain,uint32_t index) {
+            require(chain && index<chain->image_count,"Invalid source image");
+            for(size_t i=0;i<count;++i)
+                if(images[i].chain==chain && images[i].index==index) return;
+            auto &image=images[count++];
+            image.index=index;
+            require(xrt_swapchain_inc_image_use(chain,index)==XRT_SUCCESS,"Cannot retain source image");
+            xrt_swapchain_reference(&image.chain,chain);
+        };
+        require(source.layer_count<=XRT_MAX_LAYERS,"Too many layers");
+        for(uint32_t i=0;i<source.layer_count;++i) {
+            const auto &layer=source.layers[i];
+            const auto &d=layer.data;
+            if(d.type==XRT_LAYER_QUAD) hold(layer.sc_array[0],d.quad.sub.image_index);
+            else {
+                require(d.type==XRT_LAYER_PROJECTION || d.type==XRT_LAYER_PROJECTION_DEPTH,
+                        "Unsupported compositor layer type");
+                for(int eye=0;eye<2;++eye) {
+                    auto &v=d.type==XRT_LAYER_PROJECTION ? d.proj.v[eye] : d.depth.v[eye];
+                    hold(layer.sc_array[eye],v.sub.image_index);
+                }
+            }
+            layers.layers[layers.layer_count++]=layer;
+        }
     }
-    // Uniform locations and the sampler binding belong to this linked program.
-    glUseProgram(p);
-    glUniform1i(glGetUniformLocation(p, "image"), 0);
-    glUseProgram(0);
-    return {p, glGetUniformLocation(p, "corners"), glGetUniformLocation(p, "rectangle"),
-            glGetUniformLocation(p, "flip"), glGetUniformLocation(p, "slice"),
-            glGetUniformLocation(p, "gamma"), glGetUniformLocation(p, "use_alpha"),
-            glGetUniformLocation(p, "color_scale"), glGetUniformLocation(p, "color_bias")};
-}
+};
+
+// Place the fence after the last source read, before the final Surface
+// swap. The swap flushes it and often overlaps the entire GPU read.
+struct SourceFence {
+    EGLDisplay display=EGL_NO_DISPLAY;
+    EGLSync sync=EGL_NO_SYNC;
+    int64_t wait_ns=0;
+    void insert() {
+        display=eglGetCurrentDisplay();
+        sync=eglCreateSync(display,EGL_SYNC_FENCE,nullptr);
+        if(sync==EGL_NO_SYNC) {
+            eglGetError();
+            const auto start=now_ns();
+            glFinish();
+            wait_ns=now_ns()-start;
+        }
+    }
+    void wait(PocketXRSurfaceEncoder &encoder) {
+        if(sync==EGL_NO_SYNC) return;
+        const auto start=now_ns();
+        if(eglClientWaitSync(display,sync,0,EGL_FOREVER)!=EGL_CONDITION_SATISFIED)
+            encoder.with_context([]{glFinish();});
+        wait_ns=now_ns()-start;
+    }
+    ~SourceFence() { if(sync!=EGL_NO_SYNC) eglDestroySync(display,sync); }
+};
+using pocketxr::LayerProgram;
+using pocketxr::program;
 struct Texture { GLuint name; EGLImageKHR image; GLenum target; AHardwareBuffer *buffer; uint64_t used; GLint format; };
 
 class Renderer {
     PocketXRCodecHooks hooks;
     std::unique_ptr<PhonePreview> preview;
     PreviewPacing preview_pacing;
+    int64_t keyframe_after=0;
+    bool need_keyframe=false;
     std::unique_ptr<PocketXRSurfaceEncoder> encoder;
-    std::map<AHardwareBuffer *, Texture> textures;
+    std::unique_ptr<pocketxr::SurfaceClient> producer;
+    bool local_only=false;
+    int64_t last_producer_failure_ns=0;
+    uint64_t retry_after_reply=0;
+    std::map<std::pair<uint64_t,uint32_t>, Texture> textures;
     LayerProgram programs[2]{};
     uint64_t frames = 0, projection_frames = 0, fresh_frames = 0, trailing_repeats = 0;
     int64_t previous_source = 0;
+    int64_t last_single_projection=0, last_submission_ns=0;
+    uint64_t coalesced=0, codec_busy=0;
     bool source_regressed = false;
     uint64_t stream_generation = 0;
     std::string directory, summary_directory;
@@ -108,13 +159,16 @@ class Renderer {
     Texture &texture(xrt_swapchain *swapchain, uint32_t index) {
         auto *sc = reinterpret_cast<struct comp_swapchain *>(swapchain);
         require(index < sc->vkic.image_count, "Invalid submitted image index");
+        // Monado assigns process-unique swapchain IDs. Avoid exporting the
+        // same Vulkan allocation again for each eye and repeated projection.
+        auto key=std::pair{sc->base.limited_unique_id.data,index};
+        auto existing=textures.find(key);
+        if(existing!=textures.end()) {existing->second.used=frames;return existing->second;}
         AHardwareBuffer *buffer = nullptr;
         VkMemoryGetAndroidHardwareBufferInfoANDROID info{VK_STRUCTURE_TYPE_MEMORY_GET_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
         info.memory = sc->vkic.images[index].memory;
         require(sc->vk->vkGetMemoryAndroidHardwareBufferANDROID(sc->vk->device, &info, &buffer) == VK_SUCCESS,
                 "Cannot export submitted AHardwareBuffer");
-        auto existing = textures.find(buffer);
-        if (existing != textures.end()) { AHardwareBuffer_release(buffer); existing->second.used = frames; return existing->second; }
         AHardwareBuffer_Desc desc{}; AHardwareBuffer_describe(buffer, &desc);
         GLenum target = desc.layers > 1 ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
         EGLint attributes[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
@@ -130,7 +184,7 @@ class Renderer {
         require(glGetError() == GL_NO_ERROR, "Submitted AHardwareBuffer texture setup failed");
         __android_log_print(ANDROID_LOG_INFO,"PocketXRColor","Imported image: source=%ux%u Vulkan format=%d GLES format=0x%x",
             sc->vkic.info.width,sc->vkic.info.height,sc->vkic.info.format,format);
-        auto [entry, inserted] = textures.emplace(buffer, Texture{name, image, target, buffer, frames,format});
+        auto [entry, inserted] = textures.emplace(key, Texture{name, image, target, buffer, frames,format});
         (void)inserted; return entry->second;
     }
     void draw_image(xrt_swapchain *sc, const xrt_sub_image &sub, const xrt_layer_data &data,
@@ -200,8 +254,10 @@ public:
     void create_encoder() {
         auto profile=pocketxr_current_profile();
         layout=pocketxr_stream_layout();eye_width=profile.eye_width;eye_height=profile.eye_height;
-        refresh_hz=profile.refresh_hz;bitrate_mbps=profile.total_bitrate_mbps;
+        refresh_hz=profile.refresh_hz;
+        bitrate_mbps=profile.total_bitrate_mbps;
         stream_generation=pocketxr_stream_generation();backend_name=pocketxr_stream_name();
+        keyframe_after=0; need_keyframe=false;
         hooks.encoded=[generation=stream_generation,format=layout](const auto &packet) {
             if(pocketxr_stream_connected() && generation==pocketxr_stream_generation() && format==pocketxr_stream_layout())
                 pocketxr_stream_encoded(packet);
@@ -210,12 +266,27 @@ public:
         segment_directory=directory;
         if(!directory.empty() && !segments.empty()) segment_directory+="/segment-"+std::to_string(segments.size());
         if(!segment_directory.empty()) std::filesystem::create_directories(segment_directory);
+        hooks.connect_surfaces={};
+        if(!local_only && !profile.phone_preview && !pocketxr_offline_test() && pocketxr_use_surface_producer()) {
+            hooks.connect_surfaces=[this](ANativeWindow *left,ANativeWindow *right) {
+                auto remote=std::make_unique<pocketxr::SurfaceClient>();
+                if(!remote->connect(left,right)) {
+                    __android_log_print(ANDROID_LOG_WARN,"PocketXRRuntime","Using local video producer");
+                    return false;
+                }
+                __android_log_print(ANDROID_LOG_INFO,"PocketXRRuntime","Codec surfaces connected to PocketXR process");
+                producer=std::move(remote);
+                return true;
+            };
+        }
+        const auto selected=pocketxr_video_encoder();
         encoder = std::make_unique<PocketXRSurfaceEncoder>(profile.eye_width,profile.eye_height,profile.refresh_hz,
-            &hooks,segment_directory.empty()?nullptr:segment_directory.c_str(),profile.total_bitrate_mbps*500000,
-            layout==PocketXRVideoLayout::SideBySide,profile.keyframe_seconds);
+            &hooks,segment_directory.empty()?nullptr:segment_directory.c_str(),bitrate_mbps*500000,
+            layout==PocketXRVideoLayout::SideBySide,profile.keyframe_seconds,selected.mime(),selected.name.c_str());
         rejected_mbps=0;
+        last_single_projection=last_submission_ns=0;
         pocketxr_encoder_bitrate(bitrate_mbps,0);
-        encoder->with_context([&] {
+        if(!producer) encoder->with_context([&] {
             get_buffer = reinterpret_cast<PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC>(eglGetProcAddress("eglGetNativeClientBufferANDROID"));
             create_image = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
             destroy_image = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
@@ -226,16 +297,16 @@ public:
         });
         if(!directory.empty()) {
             std::ofstream metadata(directory+"/active-backend.json");
-            metadata<<"{\"backend\":\""<<backend_name<<"\",\"layout\":\""
+            metadata<<"{\"active_codec\":"<<bit(selected.codec)<<",\"backend\":\""<<backend_name<<"\",\"layout\":\""
                 <<(layout==PocketXRVideoLayout::SideBySide?"side_by_side":"independent_eyes")
                 <<"\",\"eye_width\":"<<eye_width<<",\"eye_height\":"<<eye_height
                 <<",\"refresh_hz\":"<<refresh_hz<<",\"capture_segment\":\""
                 <<(segments.empty()?".":"segment-"+std::to_string(segments.size()))<<"\"}\n";
         }
     }
-    void close_encoder() {
+    void close_encoder(bool disconnected=false) {
         if(!encoder) return;
-        bool success=encoder->finish();auto stats=encoder->statistics();encoders_completed&=success;
+        bool success=encoder->finish(disconnected);auto stats=encoder->statistics();encoders_completed&=success;
         std::ostringstream result;
         result<<"{\"backend\":\""<<backend_name<<"\",\"layout\":\""
             <<(layout==PocketXRVideoLayout::SideBySide?"side_by_side":"independent_eyes")
@@ -247,11 +318,13 @@ public:
         for(int index=0;index<(layout==PocketXRVideoLayout::SideBySide?1:2);++index) {
             if(index) result<<',';
             result<<"{\"submitted\":"<<stats.submitted[index]<<",\"output\":"<<stats.output[index]
+                <<",\"swap_total_ns\":"<<stats.swap_total_ns[index]<<",\"swap_max_ns\":"<<stats.swap_max_ns[index]
                 <<",\"unmatched_pts\":"<<stats.unmatched[index]<<",\"eos\":"<<(stats.eos[index]?"true":"false")<<'}';
         }
         result<<"]}";if (!summary_directory.empty()) segments.push_back(result.str());
         if(!segment_directory.empty()) {std::ofstream output(segment_directory+"/encoder-summary.json");output<<result.str()<<'\n';}
-        encoder->with_context([&] {
+        if(producer) producer.reset();
+        else encoder->with_context([&] {
             preview.reset();
             for(auto &[key,value]:textures) delete_texture(value);
             glUseProgram(0);
@@ -259,30 +332,49 @@ public:
         });
         textures.clear();encoder.reset();pocketxr_encoder_bitrate(0,0);
     }
-    void render(const comp_layer_accum &layers) {
-        if(!pocketxr_offline_test() && !pocketxr_stream_connected()) {close_encoder();return;}
+    void render(const SourceFrame &frame) {
+        const bool offline=pocketxr_offline_test();
+        if(!offline && !pocketxr_stream_connected()) {close_encoder();return;}
+        if(!offline && frame.generation!=pocketxr_stream_generation()) return;
+        const auto &layers=frame.layers;
+        const auto input_ns=now_ns()-frame.queued_ns;
         auto profile=pocketxr_current_profile();
         if(encoder && (layout!=pocketxr_stream_layout() || stream_generation!=pocketxr_stream_generation() ||
             eye_width!=profile.eye_width || eye_height!=profile.eye_height || refresh_hz!=profile.refresh_hz)) close_encoder();
-        const int requested=profile.total_bitrate_mbps;
-        if(encoder && requested!=rejected_mbps && (requested!=bitrate_mbps || rejected_mbps)) {
-            using Update=PocketXRSurfaceEncoder::RateUpdate;
-            auto result=encoder->set_total_bitrate(requested);
-            if(result==Update::Inconsistent) {
-                close_encoder(); // Only a failed rollback requires a fresh encoder pair.
-            } else {
-                if(result==Update::Applied) { bitrate_mbps=requested; rejected_mbps=0; }
-                else rejected_mbps=requested;
-                pocketxr_encoder_bitrate(bitrate_mbps,rejected_mbps);
-                __android_log_print(result==Update::Applied?ANDROID_LOG_INFO:ANDROID_LOG_WARN,
-                    "PocketXRRuntime","HEVC target %d Mbps, rejected %d",bitrate_mbps,rejected_mbps);
+        const auto now=now_ns();
+        // A cold provider can be unavailable immediately after process death.
+        // Keep streaming locally until two successful telemetry replies, then
+        // try once. Never tear down working encoders on a periodic timer.
+        if(retry_after_reply && !local_only && pocketxr_broker_replies()>=retry_after_reply &&
+           !profile.phone_preview && layers.layer_count==1 &&
+           (layers.layers[0].data.type==XRT_LAYER_PROJECTION || layers.layers[0].data.type==XRT_LAYER_PROJECTION_DEPTH)) {
+            retry_after_reply=0;
+            if(encoder && !producer && layout==PocketXRVideoLayout::IndependentEyes) close_encoder();
+        }
+        if(encoder && !offline) {
+            const int requested=profile.total_bitrate_mbps;
+            if(requested!=bitrate_mbps && requested!=rejected_mbps) {
+                using Update=PocketXRSurfaceEncoder::RateUpdate;
+                auto result=encoder->set_total_bitrate(requested);
+                if(result==Update::Inconsistent) {
+                    close_encoder(); // Only a failed rollback requires a fresh encoder pair.
+                } else {
+                    if(result==Update::Applied) { bitrate_mbps=requested; rejected_mbps=0; }
+                    else rejected_mbps=requested;
+                    pocketxr_encoder_bitrate(bitrate_mbps,rejected_mbps);
+                    __android_log_print(result==Update::Applied?ANDROID_LOG_INFO:ANDROID_LOG_WARN,
+                        "PocketXRRuntime","Encoder target %d Mbps, rejected %d",bitrate_mbps,rejected_mbps);
+                }
+            } else if(rejected_mbps && profile.total_bitrate_mbps==bitrate_mbps) {
+                rejected_mbps=0;
+                pocketxr_encoder_bitrate(bitrate_mbps,0);
             }
         }
-        if(!encoder) create_encoder();
-        if (pocketxr_stream_keyframe_requested()) {
-            if (!encoder->request_keyframe()) __android_log_print(ANDROID_LOG_WARN,"PocketXRRuntime","Encoder did not accept keyframe request");
+        if(!encoder) {
+            create_encoder();
+            if(producer) retry_after_reply=0;
         }
-        pocketxr_stream_frame(static_cast<int>(frames),layers);
+        if(!offline && (frame.generation!=stream_generation || !pocketxr_stream_connected())) return;
         const comp_layer *projection = nullptr;
         for (uint32_t i = 0; i < layers.layer_count; ++i) {
             auto type = layers.layers[i].data.type;
@@ -290,12 +382,56 @@ public:
                 if (!projection) projection = &layers.layers[i];
             } else if (type != XRT_LAYER_QUAD) throw std::runtime_error("Unsupported compositor layer type");
         }
-        static constexpr std::array<float,16> fullscreen{-1,-1,0,1, 1,-1,0,1, -1,1,0,1, 1,1,0,1};
+        const auto single=projection && layers.layer_count==1 ? projection->data.timestamp : 0;
         const auto output=pocketxr_phone_output();
-        using Clock=std::chrono::steady_clock;
+        if(producer && (output.window || (layers.layer_count && (!projection || layers.layer_count!=1)))) {
+            local_only=true;
+            close_encoder();
+            create_encoder();
+        }
+        if(!offline) {
+            need_keyframe|=pocketxr_stream_keyframe_requested();
+            // WiVRn can reproject the last decoded pair locally. Retain a 10 Hz
+            // heartbeat, changes to other layers, and explicit recovery requests.
+            if(layout==PocketXRVideoLayout::IndependentEyes && (single>0 || layers.layer_count==0) &&
+               (single>0 ? single : -1)==last_single_projection &&
+               !need_keyframe && now-last_submission_ns<100'000'000) {
+                ++coalesced;
+                return;
+            }
+            if(!encoder->can_submit(static_cast<int>(frames))) {
+                ++codec_busy;
+                pocketxr_note_skipped_frame();
+                return;
+            }
+        }
+        if(!offline && !pocketxr_stream_frame(static_cast<int>(frames),layers)) {
+            pocketxr_note_skipped_frame();
+            return;
+        }
+        if(!offline && need_keyframe && now>=keyframe_after) {
+            keyframe_after=now+100'000'000;
+            need_keyframe=!encoder->request_keyframe();
+        }
+        static constexpr std::array<float,16> fullscreen{-1,-1,0,1, 1,-1,0,1, -1,1,0,1, 1,1,0,1};
         const auto start=output.window?Clock::now():Clock::time_point{};
         bool copy=false;
-        encoder->submit(static_cast<int>(frames), [&](int eye) {
+        SourceFence fence;
+        if(producer) {
+            if(!producer->submit(*encoder,static_cast<int>(frames),projection,fence.wait_ns)) {
+                // Recreate both surfaces together. Try the replacement process
+                // once, then stay local if it also dies in quick succession.
+                local_only=last_producer_failure_ns && now-last_producer_failure_ns<30'000'000'000LL;
+                last_producer_failure_ns=now;
+                retry_after_reply=local_only ? 0 : pocketxr_broker_replies()+2;
+                __android_log_print(ANDROID_LOG_WARN,"PocketXRRuntime","Video producer disconnected, %s",
+                    local_only ? "restarting locally" : "reconnecting");
+                close_encoder(true);
+                ++frames;
+                pocketxr_note_skipped_frame();
+                return;
+            }
+        } else encoder->submit(static_cast<int>(frames), [&](int eye) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST);
             if(layout==PocketXRVideoLayout::SideBySide) {glEnable(GL_SCISSOR_TEST);glScissor(eye*eye_width,0,eye_width,eye_height);}
             glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
@@ -321,11 +457,8 @@ public:
                 }
                 if(copy) preview->copy_eye(eye,eye_width,eye_height,layout==PocketXRVideoLayout::SideBySide);
             }
-        });
-        // The multi-compositor may release and reuse source images on return.
-        // Wait for our GPU reads before allowing that reuse.
-        encoder->with_context([&] {
-            glFinish();
+            if(eye!=1) return;
+            fence.insert();
             if(copy) preview->publish();
             else if(!output.window && preview) preview.reset();
             while (textures.size() > 32) {
@@ -333,6 +466,13 @@ public:
                 delete_texture(old->second); textures.erase(old);
             }
         });
+        fence.wait(*encoder);
+        last_single_projection=layers.layer_count==0 ? -1 : single;
+        last_submission_ns=now;
+        const auto left_swap=encoder->swap_wait_ns(0);
+        const auto right_swap=layout==PocketXRVideoLayout::SideBySide ? 0 : encoder->swap_wait_ns(1);
+        const auto swap_ns=left_swap+right_swap;
+        if(!offline) pocketxr_note_submit(swap_ns,fence.wait_ns);
         int64_t submit_ns=0;
         if(output.window) {
             submit_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
@@ -344,6 +484,11 @@ public:
                     << ",\"source_display_time_ns\":" << (projection ? projection->data.timestamp : 0)
                     << ",\"preview_mode\":" << (copy?output.mode:0)
                     << ",\"preview_submit_ns\":" << submit_ns
+                    << ",\"input_queue_ns\":" << input_ns
+                    << ",\"external_producer\":" << (producer?"true":"false")
+                    << ",\"left_swap_ns\":" << left_swap << ",\"right_swap_ns\":" << right_swap
+                    << ",\"swap_ns\":" << swap_ns << ",\"fence_wait_ns\":" << fence.wait_ns
+                    << ",\"encoder_target\":" << bitrate_mbps
                     << ",\"layer_count\":" << layers.layer_count << "}\n";
             require(static_cast<bool>(journal), "Cannot write compositor frame journal");
         }
@@ -366,6 +511,7 @@ public:
             if (!summary_directory.empty()) {
                 std::ofstream summary(summary_directory + "/compositor-summary.json");
                 summary << "{\"compositor_frames\":" << frames << ",\"projection_frames\":" << projection_frames
+                        << ",\"repeats_avoided\":" << coalesced << ",\"encoder_busy_skips\":" << codec_busy
                         << ",\"fresh_frames\":" << fresh_frames << ",\"trailing_repeats\":" << trailing_repeats
                         << ",\"source_regressed\":" << (source_regressed ? "true" : "false")
                         << ",\"encoder_completed\":" << (encoders_completed && !failed && !segments.empty() ? "true" : "false") << ",\"segments\":[";
@@ -375,12 +521,62 @@ public:
         } catch (const std::exception &error) { __android_log_print(ANDROID_LOG_ERROR, "PocketXRRuntime", "Render shutdown: %s", error.what()); }
     }
 };
-std::unique_ptr<Renderer> renderer;
+// Keep at most one waiting stereo submission. Superseding a frame before
+// encoding cannot break either HEVC reference chain or create a wire ID gap.
+class RenderQueue {
+    Renderer renderer;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::unique_ptr<SourceFrame> pending;
+    bool stopping=false,failed=false;
+    std::thread worker;
+    void run() {
+        pthread_setname_np(pthread_self(),"PocketXR-encode");
+        for(;;) {
+            std::unique_lock lock(mutex);
+            changed.wait(lock,[&]{return stopping || pending;});
+            if(!pending) break;
+            auto frame=std::move(pending);
+            lock.unlock();
+            try {
+                renderer.render(*frame);
+            } catch(const std::exception &error) {
+                renderer.mark_failed();
+                __android_log_print(ANDROID_LOG_ERROR,"PocketXRRuntime","Render: %s",error.what());
+                lock.lock();
+                failed=true;
+                pending.reset();
+                break;
+            }
+        }
+    }
+public:
+    RenderQueue():worker([this]{run();}) {}
+    ~RenderQueue() {
+        { std::lock_guard lock(mutex); stopping=true; }
+        changed.notify_one();
+        worker.join();
+    }
+    xrt_result_t submit(const comp_layer_accum &layers) {
+        auto next=std::make_unique<SourceFrame>(layers);
+        {
+            std::lock_guard lock(mutex);
+            if(failed) return XRT_ERROR_VULKAN;
+            pending.swap(next);
+        }
+        if(next) pocketxr_note_skipped_frame();
+        changed.notify_one();
+        return XRT_SUCCESS;
+    }
+};
+std::unique_ptr<RenderQueue> renderer;
 }
 extern "C" xrt_result_t pocketxr_render_layers(const comp_layer_accum *layers) {
-    try { if (!renderer) renderer = std::make_unique<Renderer>(); renderer->render(*layers); return XRT_SUCCESS; }
+    try {
+        if (!renderer) renderer = std::make_unique<RenderQueue>();
+        return renderer->submit(*layers);
+    }
     catch (const std::exception &error) {
-        if (renderer) renderer->mark_failed();
         __android_log_print(ANDROID_LOG_ERROR, "PocketXRRuntime", "Render: %s", error.what()); return XRT_ERROR_VULKAN;
     }
 }

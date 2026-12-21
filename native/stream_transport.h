@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "codec_probe.h"
+#include "stream_metrics.h"
+#include "video_codec.h"
 #include "wivrn_packets.h"
 #include <functional>
 #include <memory>
@@ -20,7 +22,8 @@ struct PocketXRRemoteCallbacks {
     size_t video_queue=3;
     uint16_t eye_width=1280,eye_height=1280;
     float refresh_hz=72;
-    std::function<void(uint16_t &,uint16_t &,float &,const wivrn::from_headset::headset_info_packet &)> configure_video;
+    std::function<pocketxr::Codec(uint16_t &,uint16_t &,float &,
+        const wivrn::from_headset::headset_info_packet &,int decoders)> configure_video;
     std::string journal_directory;
 };
 
@@ -46,6 +49,7 @@ public:
     bool microphone(bool enabled);
     bool take_keyframe_request();
     uint64_t video_drops() const;
+    PocketXRStreamMetrics metrics() const;
     std::string statistics() const;
     void set_enabled(bool enabled);
     void stop();

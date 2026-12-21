@@ -15,8 +15,19 @@ class OffscreenRunner : OffscreenSuite() {
     private var costRotation: Int? = null
     private var pacingApi: String? = null
     private var highResolution = false
+    private var remote: RemoteVideo? = null
+    private var imageCheck = false
 
     override fun onCreate(arguments: Bundle?) {
+        if (arguments?.getString("stream") == "wivrn") {
+            imageCheck = arguments.getString("image_check") == "true"
+            fun parameter(key: String) = checkNotNull(arguments.getString(key)?.toIntOrNull()) { key }
+            remote = RemoteVideo(parameter("render_scale"), parameter("hz"), parameter("mbps"), parameter("seconds"),
+                arguments.getString("codec", "0").toInt()).also {
+                require(it.scale in 50..250 && it.hz in listOf(72, 80, 90, 120) &&
+                    it.mbps in 10..200 && it.seconds in 3..120 && it.codec in listOf(0,1,2,4))
+            }
+        }
         highResolution = arguments?.getString("render_scale") == "250"
         previewLoopback = arguments?.getString("preview") == "loopback"
         if (arguments?.getString("preview") == "cost") {
@@ -35,9 +46,13 @@ class OffscreenRunner : OffscreenSuite() {
         val uri = android.net.Uri.parse("content://org.khronos.openxr.runtime_broker/openxr/1/abi/arm64-v8a/runtimes/active")
         val provider = targetContext.packageManager.resolveContentProvider(uri.authority!!, 0)
         check(provider?.packageName == "org.pocketxr") { "Runtime provider discovery failed $provider" }
-        if (highResolution) {
+        if (remote != null || highResolution) {
             checkNotNull(targetContext.contentResolver.acquireContentProviderClient(uri)).use {
                 display(320, 240, { PocketTheme { androidx.compose.material3.Text("PocketXR") } }) {
+                    if (remote != null) {
+                        runScene(if (previewVrapi) "vrapi" else "openxr", capture = true)
+                        return@display
+                    }
                     for (api in listOf("openxr", "vrapi")) {
                         val result = runScene(api, capture = true)
                         check(result.getInt("render_width") == 5160 && result.getInt("render_height") == 5520) { result.toString() }
@@ -182,44 +197,73 @@ class OffscreenRunner : OffscreenSuite() {
         }
     }
 
-    // Attach the real Activity in this process only. No startActivity, task or visible window.
     private fun runScene(api: String, capture: Boolean, trial: String? = null): JSONObject {
+        // The standard UI suite verifies pixels. Keep performance trials unpaced.
+        val images = capture && (imageCheck || (remote == null && trial == null && !highResolution))
+        if (images) android.system.Os.setenv("POCKETXR_SCENE_IMAGE_CHECK", "1", true)
+        return try {
+            captureScene(api, capture, trial, images)
+        } finally {
+            if (images) android.system.Os.unsetenv("POCKETXR_SCENE_IMAGE_CHECK")
+        }
+    }
+
+    // Attach the real Activity in this process only. No startActivity, task or visible window.
+    private fun captureScene(api: String, capture: Boolean, trial: String?, images: Boolean): JSONObject {
         val id = "offscreen-$api-" + System.currentTimeMillis()
         val folder = File(targetContext.filesDir, "runs/$id")
-        val seconds = if (capture || trial != null) 6 else 1
+        val video = remote
+        val settings = PreviewProfile(targetContext, null, highResolution, video)
+        val seconds = video?.seconds ?: if (capture || trial != null) 6 else 1
         val request = Intent(targetContext, SceneActivity::class.java)
-            .putExtra("run", id).putExtra("offline", true).putExtra("seconds", seconds)
+            .putExtra("run", id).putExtra("offline", video == null).putExtra("seconds", seconds)
+            .putExtra("connection_seconds", 30)
             .putExtra("vrapi", api == "vrapi")
         if (capture) request.putExtra("capture", true)
         check(!folder.exists())
         val activity = main {
             val app = targetContext.applicationContext as Application
             val details = targetContext.packageManager.getActivityInfo(request.component!!, 0)
-            val type = if (highResolution) PreviewScene::class.java else SceneActivity::class.java
+            val type = if (highResolution || video != null) PreviewScene::class.java else SceneActivity::class.java
             newActivity(type, targetContext, Binder(), app, request, details,
                 "PocketXR offscreen", null, null, null).also {
                 if (it is PreviewScene) {
                     it.host = contentParent
-                    it.settings = android.content.ContentResolver.wrap(PreviewProfile(targetContext, null, highResolution = true))
+                    it.settings = android.content.ContentResolver.wrap(settings)
                 }
                 callActivityOnCreate(it, null)
             }
         }
         try {
             val summary = File(folder, "run-summary.json")
-            repeat(240) {
+            repeat(if (video == null) 240 else (60 + seconds) * 10) {
                 if (summary.isFile) {
                     val result = JSONObject(summary.readText())
                     check(result.optBoolean("success") && result.optString("api") == api) { result.toString() }
-                    check(result.getString("mode") == "offline_test")
+                    check(result.getString("mode") == if (video == null) "offline_test" else "remote")
+                    if (images) summary.writeText(result.put("image_check", true).toString())
+                    if (video != null) {
+                        File(folder, "stream-info.json").delete()
+                        File(folder, "samples.json").writeText(settings.samples.toString())
+                        check(settings.stopped && settings.samples.length() > 0)
+                        val profile = JSONObject(File(folder, "stream-profile.json").readText())
+                        check(profile.getInt("render_scale_percent") == video.scale &&
+                            profile.getInt("refresh_hz") == video.hz && profile.getInt("total_bitrate_mbps") == video.mbps)
+                    }
                     check(result.getBoolean("array_swapchain") == (api == "openxr"))
                     check(result.getInt("rendered") > 0 && result.getInt("valid_pose_frames") > 0)
                     check(result.getBoolean("runtime_destroyed") && result.getBoolean("session_stopped"))
                     if (capture) {
-                        for (eye in 0..1) check(File(folder, "eye-$eye.hevc").length() > 0)
+                        val codec=JSONObject(File(folder,"active-backend.json").readText()).getInt("active_codec")
+                        if(video!=null) {
+                            check(video.codec==0 || codec==video.codec) { "Requested "+video.codec+", negotiated "+codec }
+                            check(settings.targets==listOf(video.mbps)) { "Unexpected bitrate targets "+settings.targets }
+                        }
+                        val suffix=mapOf(1 to "hevc",2 to "h264",4 to "obu").getValue(codec)
+                        for (eye in 0..1) check(File(folder, "eye-$eye.$suffix").length() > 0)
                         val compositor = JSONObject(File(folder, "compositor-summary.json").readText())
                         check(compositor.getBoolean("encoder_completed") && compositor.getInt("projection_frames") > 0)
-                    } else check(folder.walk().none { it.extension in setOf("hevc", "ppm", "jsonl") })
+                    } else check(folder.walk().none { it.extension in setOf("hevc", "h264", "obu", "ppm", "jsonl") })
                     if (trial != null) {
                         val wake = JSONObject(File(folder, "wake-summary.json").readText())
                         check(wake.getBoolean("adaptive") == trial.contains("-adaptive-"))

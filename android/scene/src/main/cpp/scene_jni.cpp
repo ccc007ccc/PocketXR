@@ -62,7 +62,7 @@ struct Resources {
     EGLConfig config{};
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
-    GLuint fbo = 0, depth = 0, program = 0, vao = 0, buffer = 0;
+    GLuint fbo = 0, capture_fbo = 0, depth = 0, program = 0, vao = 0, buffer = 0;
     void destroy_xr() {
         for (auto &hand : hand_spaces) if (hand) { xrDestroySpace(hand); hand = XR_NULL_HANDLE; }
         if (space) { xrDestroySpace(space); space = XR_NULL_HANDLE; }
@@ -76,6 +76,7 @@ struct Resources {
         if (context != EGL_NO_CONTEXT) {
             eglMakeCurrent(display, surface, surface, context);
             for(auto &capture:captures) glDeleteTextures(1,&capture.texture);
+            glDeleteFramebuffers(1,&capture_fbo);
             glDeleteFramebuffers(1, &fbo); glDeleteRenderbuffers(1, &depth); glDeleteProgram(program);
             glDeleteVertexArrays(1, &vao); glDeleteBuffers(1, &buffer);
             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -100,6 +101,7 @@ struct Resources {
         glGenFramebuffers(1,&fbo); glGenRenderbuffers(1,&depth); glBindRenderbuffer(GL_RENDERBUFFER,depth);
         glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,width,height);
         if(capture_enabled) {
+            glGenFramebuffers(1,&capture_fbo);
             // Allocate before the timed loop. A Quest 3 eye at 250% takes 109 MiB.
             this->width=width; this->height=height;
             const size_t budget=(512u*1024*1024)/(size_t(width)*height*4);
@@ -291,9 +293,12 @@ void capture(Resources &r,int frame,int eye) {
     // here can stall the frame long enough for the compositor to skip it.
     auto &sample=r.captures[r.captured++];
     sample.frame=frame; sample.eye=eye;
-    glBindTexture(GL_TEXTURE_2D,sample.texture);
-    glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,r.width,r.height);
-    glBindTexture(GL_TEXTURE_2D,0);
+    // Keep the selected array layer attached to the read framebuffer. Some
+    // mobile drivers copy layer zero when using glCopyTexSubImage2D here.
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,r.capture_fbo);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,sample.texture,0);
+    glBlitFramebuffer(0,0,r.width,r.height,0,0,r.width,r.height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,r.fbo);
     if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("Source snapshot failed");
 }
 void write_captures(Resources &r,const std::string &directory) {
@@ -315,6 +320,14 @@ void write_captures(Resources &r,const std::string &directory) {
         if(!file) throw std::runtime_error("Source capture failed");
     }
     glBindFramebuffer(GL_FRAMEBUFFER,0);
+}
+// For the dedicated image check only. A full-resolution snapshot can miss
+// its display slot. Leave time after *submission* for that exact source to
+// be latched before the next frame replaces it. Never use this run for FPS.
+void hold_sample(const Resources &r,uint64_t frame) {
+    if(r.captured && r.captures[r.captured-1].frame==static_cast<int>(frame) &&
+       std::getenv("POCKETXR_SCENE_IMAGE_CHECK"))
+        std::this_thread::sleep_for(std::chrono::milliseconds(45));
 }
 std::string run(JNIEnv *env,jobject activity,const std::string &directory,int seconds,bool offline,bool array,int connection_seconds) {
     Resources r; std::string stage="loader initialization"; uint64_t frames=0,rendered=0,valid_poses=0;
@@ -442,6 +455,7 @@ std::string run(JNIEnv *env,jobject activity,const std::string &directory,int se
             const XrCompositionLayerBaseHeader *layers[]={reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer)};
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO}; end.displayTime=frame.predictedDisplayTime; end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
             end.layerCount=frame.shouldRender?1:0; end.layers=layers; check(xrEndFrame(r.session,&end),"xrEndFrame");
+            hold_sample(r,frames);
             timespec time{}; check(convert(r.instance,frame.predictedDisplayTime,&time),"convert display time");
             if(capture_enabled) {
                 journal<<"{\"frame\":"<<frames<<",\"display_time_ns\":"<<static_cast<int64_t>(time.tv_sec)*1000000000+time.tv_nsec
@@ -633,6 +647,7 @@ std::string run_vrapi(JNIEnv *env,jobject activity,const std::string &directory,
             glBindFramebuffer(GL_FRAMEBUFFER,0); glFlush();
             const vr::LayerHeader *header=&layer.header; vr::Submit submit{0,1,index,time,0,1,&header};
             vrapi_check(api.SubmitFrame2(session.mobile,&submit),"vrapi_SubmitFrame2");
+            hold_sample(graphics,frames);
             const auto &p=tracking.head.pose;
             // VrApi exposes seconds as a double. Round back to nanoseconds to
             // recover the runtime prediction instead of truncating it by 1 ns.

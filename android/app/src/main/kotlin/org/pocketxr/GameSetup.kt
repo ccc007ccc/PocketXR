@@ -3,6 +3,7 @@ package org.pocketxr
 import androidx.compose.ui.res.stringResource
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.UserManager
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -16,17 +17,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.composables.icons.lucide.*
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.pocketxr.ui.*
 
-/** No su request on launch. Root operations only accept one of the fixed commands. */
+/** Only an already adapted installation can request an unattended root update. */
 internal object GameSetup {
     enum class State { Checking, Absent, Unsupported, Original, Enabled, Changed, Direct, Unverified, SceneOnly }
-    enum class Operation(val verb:String) { Enable("enable"), Restore("restore"), Check("check") }
+    enum class Operation(val verb:String) { Enable("enable"), Restore("restore"), Check("check"), Update("update") }
+    class Busy(message:String):IllegalStateException(message)
+    data class UpdateStatus(val running:Boolean=false, val error:String?=null)
+    val updateStatus=MutableStateFlow(UpdateStatus())
+    private val adapters=listOf("libvrapi.so","libOculusXRPlugin.so","libovrplatformloader.so","libpxaud0.so")
 
     internal fun hasAdapters(context: Context) =
-        File(context.applicationInfo.nativeLibraryDir, "libpxaud0.so").isFile
+        adapters.all { File(context.applicationInfo.nativeLibraryDir,it).isFile }
 
     fun hasScene(context: Context) =
         context.packageManager.checkSignatures(SCENE, context.packageName) == PackageManager.SIGNATURE_MATCH
@@ -49,7 +56,61 @@ internal object GameSetup {
         return stockState(context)
     }
 
-    fun run(context:Context,operation:Operation):State {
+    private fun sha256(file:File):String {
+        val digest=MessageDigest.getInstance("SHA-256")
+        val buffer=ByteArray(65536)
+        file.inputStream().use { input ->
+            while(true) {
+                val count=input.read(buffer)
+                if(count<0) break
+                digest.update(buffer,0,count)
+            }
+        }
+        return digest.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+    }
+
+    // Compare the installed files, including same-version debug reinstalls. This
+    // cheap unprivileged check avoids invoking su on ordinary game launches.
+    private fun refresh(context:Context):State {
+        val state=inspect(context,VRCHAT)
+        if(state!=State.Enabled || !hasAdapters(context) ||
+            !context.getSystemService(UserManager::class.java).isSystemUser) return state
+        val active=File(context.packageManager.getApplicationInfo(VRCHAT,0).nativeLibraryDir)
+        val source=File(context.applicationInfo.nativeLibraryDir)
+        val marker=File(active,".pocketxr-v1")
+        val recorded=if(marker.length() in 1L..512L) marker.readLines() else emptyList()
+        check(recorded.size==adapters.size) { context.getString(R.string.conflict) }
+        var changed=false
+        adapters.forEachIndexed { i,name ->
+            val current=File(active,name)
+            check(current.isFile && sha256(current)==recorded[i]) { context.getString(R.string.conflict) }
+            if(sha256(File(source,name))!=recorded[i]) changed=true
+        }
+        if(!changed) return state
+        updateStatus.value=UpdateStatus(running=true)
+        val result=invokeHelper(context,Operation.Update)
+        if(result==State.Enabled) android.util.Log.i("PocketXRUpdate","Direct launch libraries synchronized")
+        return result
+    }
+
+    // All callers use IO threads. Serialize with manual enable and restore, then
+    // inspect again under the native directory lock before touching any files.
+    @Synchronized fun run(context:Context,operation:Operation):State {
+        try {
+            val state=if(operation==Operation.Update) refresh(context) else invokeHelper(context,operation)
+            if(operation!=Operation.Check) updateStatus.value=UpdateStatus()
+            return state
+        } catch(error:Exception) {
+            if(operation==Operation.Update) updateStatus.value=UpdateStatus(error=when(error) {
+                is Busy -> context.getString(R.string.update_deferred)
+                is java.io.IOException -> context.getString(R.string.conflict)
+                else -> error.message ?: context.getString(R.string.try_again)
+            })
+            throw error
+        }
+    }
+
+    private fun invokeHelper(context:Context,operation:Operation):State {
         val tool=File(context.applicationInfo.nativeLibraryDir,"libpocketxr_setup.so")
         check(tool.isFile && tool.absolutePath.matches(Regex("/data/app/[A-Za-z0-9_./=~+-]+"))) {
             context.getString(R.string.missing_setup)
@@ -72,8 +133,8 @@ internal object GameSetup {
         }
         val code=lines.firstOrNull { it.startsWith("PX_ERROR ") }?.substringAfter("PX_ERROR ")?.substringBefore(' ')
         error(when(code) {
-            "BUSY" -> context.getString(R.string.busy)
-            "LOCK" -> context.getString(R.string.locked)
+            "BUSY" -> throw Busy(context.getString(R.string.busy))
+            "LOCK" -> throw Busy(context.getString(R.string.locked))
             "VERSION","PACKAGE" -> context.getString(R.string.version_mismatch)
             "STOCK","CONFLICT" -> context.getString(R.string.conflict)
             "AUDIO" -> context.getString(R.string.audio_mismatch)
@@ -92,6 +153,7 @@ internal fun GameEntry(game:String, live:Session?, dirty:Boolean, action:(Comman
     var busy by remember(game) { mutableStateOf(false) }
     var confirm by remember(game) { mutableStateOf<GameSetup.Operation?>(null) }
     var refresh by remember(game) { mutableIntStateOf(0) }
+    val update by GameSetup.updateStatus.collectAsState()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
     LaunchedEffect(game,refresh) {
         if(!busy) state=withContext(Dispatchers.IO) { GameSetup.inspect(context,game) }
@@ -101,17 +163,24 @@ internal fun GameEntry(game:String, live:Session?, dirty:Boolean, action:(Comman
         busy=true
         error=null
         scope.launch {
-            val result=withContext(Dispatchers.IO) { runCatching { GameSetup.run(context,op) } }
-            result.onSuccess { state=it }.onFailure { error=it.message }
+            val result=withContext(Dispatchers.IO) {
+                if(op==GameSetup.Operation.Update) AdapterUpdates.refresh(context)
+                else runCatching { GameSetup.run(context,op) }
+            }
+            result.onSuccess {
+                state=it
+                if(op==GameSetup.Operation.Update && it==GameSetup.State.Enabled) action(Command.Launch(game))
+            }.onFailure { if(op!=GameSetup.Operation.Update) error=it.message }
             busy=false
         }
     }
     val enabled=state==GameSetup.State.Enabled
+    val working=busy || (game==VRCHAT && update.running)
     val canSetup=state==GameSetup.State.Original || enabled
     val available=live!=null || enabled || state==GameSetup.State.Direct
     val (title,hint)=when {
         live!=null -> stringResource(R.string.streaming) to stringResource(R.string.connected_hint,live.name)
-        busy -> stringResource(R.string.checking_components) to stringResource(R.string.please_wait)
+        working -> stringResource(R.string.checking_components) to stringResource(R.string.please_wait)
         enabled -> stringResource(R.string.direct_enabled) to stringResource(R.string.launch_hint)
         else -> when(state) {
             GameSetup.State.Original -> stringResource(R.string.direct_disabled) to stringResource(R.string.direct_hint)
@@ -134,13 +203,14 @@ internal fun GameEntry(game:String, live:Session?, dirty:Boolean, action:(Comman
         }
         Caption(if(dirty && available) stringResource(R.string.dirty) else hint,Modifier.padding(top=4.dp))
         error?.let { Caption(it,tint=ErrorInk) }
-        if(busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
+        if(enabled) update.error?.let { Caption(it,tint=ErrorInk) }
+        if(working) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
         else if(live==null && (canSetup || state==GameSetup.State.Direct || state==GameSetup.State.Changed)) {
             Row(Modifier.fillMaxWidth().padding(top=10.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 if(enabled) Action(stringResource(R.string.restore),Lucide.RotateCcw,Modifier.weight(.8f)){confirm=GameSetup.Operation.Restore}
                 if(available) {
                     Action(if(enabled)stringResource(R.string.launch) else stringResource(R.string.stream_test),Lucide.Play,Modifier.weight(1.2f),primary=true,enabled=!dirty) {
-                        action(if(game==SCENE) Command.Scene(false,false) else Command.Launch(game))
+                        if(game==SCENE) action(Command.Scene(false,false)) else execute(GameSetup.Operation.Update)
                     }
                 } else if(canSetup) {
                     Action(stringResource(R.string.enable_direct),Lucide.Power,Modifier.weight(1f),primary=true){confirm=GameSetup.Operation.Enable}

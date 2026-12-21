@@ -32,10 +32,17 @@ sh tools/build/build_android.sh
 
 首次构建需联网，预留数 GB 空间和八路编译所需内存。脚本自动获取[固定版本依赖](../third_party/sources.json)、交叉编译 OpenSSL、准备 Rust、构建运行时与兼容层并运行 Gradle。不依赖游戏文件。不能只运行 Gradle 跳过原生构建。Debug 包仅供开发使用，Release 不预设签名。
 
-用文件管理器在**手机**安装两个 APK；也可以在已连接手机的 ADB 宿主执行以下命令，先用 `adb devices` 确认并替换 `PHONE_SERIAL`：
+默认构建和 `--direct` 都只生成一个手机主包 `android/app/build/outputs/apk/debug/app-debug.apk`。用文件管理器安装，或在 ADB 宿主用 `adb devices` 确认手机序列号，替换以下命令里的 `PHONE_SERIAL`。
 
 ```sh
 adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+### 可选的 Scene 测试
+
+需要独立 OpenXR 和 VrApi 测试场景时，在 Ubuntu 的构建命令加上 `--with-scene`。直启版使用 `sh tools/build/build_android.sh --direct --with-scene`，后续 Gradle 命令也要带上 `-Ppocketxr.direct=true`。两个包都装在手机上。头显使用 WiVRn 等串流客户端。
+
+```sh
 adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
 ```
 

@@ -60,6 +60,10 @@ open class MainActivity : ComponentActivity() {
             }
         }.onFailure { message(if(action is Command.Scene) getString(R.string.no_scene) else getString(R.string.try_again)) }
     }
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch(Dispatchers.IO) { AdapterUpdates.refresh(applicationContext) }
+    }
     override fun onSaveInstanceState(outState:Bundle) {
         outState.putString("sharingGame",sharingGame)
         super.onSaveInstanceState(outState)

@@ -22,13 +22,15 @@ internal data class GameProfile(
     val scale: Int = 75, val hz: Int = 72, val mbps: Int = 30, val backend: Int = 3,
     val address: String = "", val queue: Int = 2, val interval: Int = 1,
     val haptic: Int = 100, val deadzone: Int = 0, val audio: Boolean = true,
-    val mic: Boolean = true, val tcp: Boolean = false, val follow: Boolean = false, val preview: Int = 0
+    val mic: Boolean = true, val tcp: Boolean = false, val follow: Boolean = false, val preview: Int = 0,
+    val codec: Int = 0
 ) {
     fun inherit(defaults:GameProfile) = copy(scale=defaults.scale,hz=defaults.hz,mbps=defaults.mbps,preview=defaults.preview,follow=true)
     fun samePicture(other:GameProfile) = scale==other.scale && hz==other.hz && mbps==other.mbps && preview==other.preview
     fun bundle() = Bundle().apply {
         putBoolean("follow_picture",follow)
         putInt("phone_preview",preview)
+        putInt("video_codec",codec)
         putInt("render_scale_percent",scale); putInt("refresh_hz",hz)
         putInt("total_bitrate_mbps",mbps); putInt("backend_id",backend)
         putString("headset_address",address.trim()); putInt("video_queue",queue)
@@ -48,12 +50,12 @@ internal data class GameProfile(
             b.getInt("total_bitrate_mbps",30), b.getInt("backend_id",3),
             b.getString("headset_address",""), b.getInt("video_queue",2), b.getInt("keyframe_seconds",1),
             b.getInt("haptic_percent",100), b.getInt("stick_deadzone",0),
-            b.getInt("game_audio",1)==1, b.getInt("headset_mic",1)==1, b.getInt("transport_tcp",0)==1,b.getBoolean("follow_picture"),b.getInt("phone_preview"))
+            b.getInt("game_audio",1)==1, b.getInt("headset_mic",1)==1, b.getInt("transport_tcp",0)==1,b.getBoolean("follow_picture"),b.getInt("phone_preview"),b.getInt("video_codec"))
         val saver = Saver<GameProfile,Bundle>(save={it.bundle()},restore={from(it)})
     }
 }
 
-internal data class Panel(val model:String, val width:Int, val height:Int, val panel:Boolean) {
+internal data class Panel(val model:String, val width:Int, val height:Int, val panel:Boolean, val decoders:Int=0) {
     fun w(p:GameProfile) = StreamProfiles.pixels(width,p.scale)
     fun h(p:GameProfile) = StreamProfiles.pixels(height,p.scale)
     fun resolution(p:GameProfile) = "${w(p)} × ${h(p)}"
@@ -66,7 +68,7 @@ internal data class Panel(val model:String, val width:Int, val height:Int, val p
         fun read(context:Context,game:String):Panel {
             val b=StreamProfiles.read(context,game)
             return Panel(b.getString("headset_model","Quest 3"),b.getInt("reference_width"),
-                b.getInt("reference_height"),b.getString("reference_basis")=="native_panel")
+                b.getInt("reference_height"),b.getString("reference_basis")=="native_panel",b.getInt("wivrn_decoders"))
         }
     }
 }
@@ -80,14 +82,22 @@ internal val presets=listOf(Preset(R.string.power,50,72,20),Preset(R.string.bala
 internal data class Session(val name:String,val width:Int,val height:Int,val fps:Int,val kbps:Int,val timeUs:Int,
                             val hz:Int,val drops:Int,val encoderTarget:Int=0,val rejected:Int=0,
                             val previewMode:Int=0,val previewFps:Int=0,val previewLimit:Int=0,
-                            val freshFps:Int=-1,val reuseFps:Int=-1,val appFps:Int=-1) {
+                            val freshFps:Int=-1,val reuseFps:Int=-1,val appFps:Int=-1,
+                            val inputSkips:Int=0,val swapPeakUs:Int=0,val fencePeakUs:Int=0,
+                            val queueUs:Int=0,val sendUs:Int=0,val queueDepth:Int=0,val lossEvents:Int=0,
+                            val networkUs:Int=0,val decodeUs:Int=0,val decoderQueueUs:Int=0,
+                            val pipelineUs:Int=0,val clientFps:Int=-1,val rttUs:Int=0,val codec:Int=0) {
     companion object {
         fun read(game:String):Session? = RuntimeProvider.session(game)?.let {
             Session(when(it.getString("backend")){"alvr"->"ALVR";"alxr"->"ALXR";else->"WiVRn"},
                 it.getInt("width"),it.getInt("height"),it.getInt("fps"),it.getInt("kbps"),it.getInt("encode_us"),
                 it.getInt("hz"),it.getInt("video_drops"),it.getInt("encoder_target"),it.getInt("rejected_target"),
                 it.getInt("preview_mode"),it.getInt("preview_fps"),it.getInt("preview_limit"),
-                it.getInt("fresh_fps",-1),it.getInt("reuse_fps",-1),it.getInt("app_fps",-1))
+                it.getInt("fresh_fps",-1),it.getInt("reuse_fps",-1),it.getInt("app_fps",-1),
+                it.getInt("input_skips"),it.getInt("swap_peak_us"),it.getInt("fence_peak_us"),
+                it.getInt("queue_us"),it.getInt("send_us"),it.getInt("queue_depth"),it.getInt("loss_events"),
+                it.getInt("network_us"),it.getInt("decode_us"),it.getInt("decoder_queue_us"),
+                it.getInt("pipeline_us"),it.getInt("client_fps",-1),it.getInt("rtt_us"),it.getInt("active_codec"))
         }
     }
 }

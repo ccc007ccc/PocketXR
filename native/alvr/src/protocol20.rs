@@ -284,6 +284,7 @@ pub fn session(
                 match statistics.recv(Duration::from_millis(50)) {
                     Ok(data) => {
                         if let Ok(report) = data.get_header() {
+                            ctx.timings.lock().unwrap().report20(&report);
                             ctx.feedback(!report.video_decode.is_zero());
                         }
                     }
@@ -320,8 +321,8 @@ pub fn session(
                         revision = current;
                     }
                 }
-                let queues = ctx.take_queues();
-                for packet in queues.audio {
+                let (picture, sounds, vibrations) = ctx.queues.lock().unwrap().take_pending();
+                for packet in sounds {
                     let mut buffer = audio.get_buffer(&()).map_err(|e| e.to_string())?;
                     buffer
                         .get_range_mut(0, packet.len())
@@ -330,7 +331,7 @@ pub fn session(
                     ctx.speaker_sent
                         .fetch_add((packet.len() / 4) as u64, Ordering::Relaxed);
                 }
-                for packet in queues.haptics {
+                for packet in vibrations {
                     let id = if packet.hand == 0 {
                         *common20::HAND_LEFT_ID
                     } else {
@@ -346,7 +347,8 @@ pub fn session(
                         .map_err(|e| e.to_string())?;
                     ctx.haptics_sent.fetch_add(1, Ordering::Relaxed);
                 }
-                for packet in queues.video {
+                if let Some(packet) = picture {
+                    let begin = now_ns();
                     let _ = packet.frame;
                     let mut buffer = video
                         .get_buffer(&VideoPacketHeader {
@@ -358,7 +360,7 @@ pub fn session(
                         .get_range_mut(0, packet.bytes.len())
                         .copy_from_slice(&packet.bytes);
                     video.send(buffer).map_err(|e| e.to_string())?;
-                    ctx.video_sent.fetch_add(1, Ordering::Relaxed);
+                    ctx.sent(&packet, begin);
                 }
                 let guard = ctx.queues.lock().unwrap();
                 // Match the wake predicate under the queue lock so arriving frames cannot miss a wakeup.

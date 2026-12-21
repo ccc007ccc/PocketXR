@@ -15,11 +15,12 @@
 
 namespace {
 std::mutex mutex;
-constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,3,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656};
+constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,3,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656};
 pocketxr_stream_profile profile=defaults;
 JavaVM *context_vm=nullptr;
 jobject context_ref=nullptr;
 std::string package_name;
+bool use_surface_producer=false;
 bool resolve(pocketxr_stream_profile &p) {
     const int scale=pocketxr::video_scale(p.reference_width,p.reference_height,p.render_scale_percent,p.refresh_hz);
     if(!scale) return false;
@@ -39,7 +40,12 @@ bool resolve(pocketxr_stream_profile &p) {
 extern "C" pocketxr_stream_profile pocketxr_current_profile() {
     std::lock_guard lock(mutex); return profile;
 }
+extern "C" bool pocketxr_use_surface_producer() {
+    std::lock_guard lock(mutex);
+    return use_surface_producer;
+}
 extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
+    bool producer=false;
     auto selected=defaults;
     std::string package;
     JNIEnv *env=nullptr;
@@ -74,14 +80,25 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
             auto get_int=env->GetMethodID(bundle_type,"getInt","(Ljava/lang/String;I)I");
             if(parse && call && get_int) {
                 auto uri=env->CallStaticObjectMethod(uri_type,parse,env->NewStringUTF("content://org.khronos.openxr.runtime_broker"));
-                auto reply=env->CallObjectMethod(resolver,call,uri,env->NewStringUTF("stream_profile"),nullptr,nullptr);
+                // A launcher start may be the first contact after an APK update.
+                // Provide a process lifetime token without polling the game.
+                jobject extras=nullptr;
+                if(package=="com.vrchat.oculus.quest") {
+                    auto binder=env->FindClass("android/os/Binder");
+                    auto token=env->NewObject(binder,env->GetMethodID(binder,"<init>","()V"));
+                    extras=env->NewObject(bundle_type,env->GetMethodID(bundle_type,"<init>","()V"));
+                    auto put=env->GetMethodID(bundle_type,"putBinder","(Ljava/lang/String;Landroid/os/IBinder;)V");
+                    env->CallVoidMethod(extras,put,env->NewStringUTF("game_lifetime"),token);
+                }
+                auto reply=env->CallObjectMethod(resolver,call,uri,env->NewStringUTF("stream_profile"),nullptr,extras);
                 if(reply && !env->ExceptionCheck()) {
                     auto read=[&](const char *key,int fallback) {
                         return env->CallIntMethod(reply,get_int,env->NewStringUTF(key),fallback);
                     };
+                    producer=read("surface_producer",0)==1;
                     int scale=read("render_scale_percent",75),w=read("reference_width",2064),h=read("reference_height",2208);
                     pocketxr_stream_profile p{0,0,read("refresh_hz",72),
-                                             read("total_bitrate_mbps",30),scale,w,h,read("backend_id",3),{},"Quest 3",
+                                             read("total_bitrate_mbps",30),scale,w,h,read("backend_id",3),read("video_codec",0),{},"Quest 3",
                                              read("video_queue",2),read("keyframe_seconds",1),read("haptic_percent",100),
                                              read("stick_deadzone",0),read("game_audio",1),read("headset_mic",1),read("transport_tcp",0),
                                              read("phone_preview",0),0,0};
@@ -112,7 +129,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
         env->PopLocalFrame(nullptr);
     }
     if(attached) vm->DetachCurrentThread();
-    { std::lock_guard lock(mutex); profile=selected; package_name=package; }
+    { std::lock_guard lock(mutex); profile=selected; package_name=package; use_surface_producer=producer; }
     __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","%s: render %dx%d, stream %dx%d per eye, %d Hz, %d Mbps total",
         package.c_str(),selected.render_width,selected.render_height,selected.eye_width,selected.eye_height,
         selected.refresh_hz,selected.total_bitrate_mbps);
@@ -125,11 +142,11 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
               <<",\"render_width\":"<<selected.render_width<<",\"render_height\":"<<selected.render_height
               <<",\"reference_width\":"<<selected.reference_width<<",\"reference_height\":"<<selected.reference_height
               <<",\"render_scale_percent\":"<<selected.render_scale_percent<<",\"basis\":\"cached_geometry\""
-              <<",\"total_bitrate_mbps\":"<<selected.total_bitrate_mbps<<",\"backend_id\":"<<selected.backend
+              <<",\"total_bitrate_mbps\":"<<selected.total_bitrate_mbps<<",\"backend_id\":"<<selected.backend<<",\"video_codec\":"<<selected.video_codec
               <<",\"headset_address\":"<<std::quoted(selected.headset_address)<<"}\n";
     }
 }
-extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,pocketxr_stream_profile *preview) {
+extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,int wivrn_decoders,pocketxr_stream_profile *preview) {
     if(width<640 || height<640 || width>16384 || height>16384) return false;
     std::string name=model?model:"",id;
     for(unsigned char c:name) if(std::isalnum(c)) id+=static_cast<char>(std::tolower(c));
@@ -154,7 +171,8 @@ extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,
               <<",\"render_scale_percent\":"<<profile.render_scale_percent<<",\"eye_width\":"<<profile.eye_width
               <<",\"eye_height\":"<<profile.eye_height<<",\"refresh_hz\":"<<profile.refresh_hz
               <<",\"render_width\":"<<profile.render_width<<",\"render_height\":"<<profile.render_height
-              <<",\"total_bitrate_mbps\":"<<profile.total_bitrate_mbps<<",\"backend_id\":"<<profile.backend
+              <<",\"total_bitrate_mbps\":"<<profile.total_bitrate_mbps<<",\"backend_id\":"<<profile.backend<<",\"video_codec\":"<<profile.video_codec
+              <<",\"wivrn_decoders\":"<<wivrn_decoders
               <<",\"headset_address\":"<<std::quoted(profile.headset_address)<<"}\n";
     }
     __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","%s: %d%% of %dx%d -> render %dx%d, stream %dx%d per eye",id.c_str(),
@@ -180,6 +198,7 @@ extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,
             auto put_string=env->GetMethodID(bundle_type,"putString","(Ljava/lang/String;Ljava/lang/String;)V");
             if(parse && call && ctor && put_int && put_string && !env->ExceptionCheck()) {
                 auto values=env->NewObject(bundle_type,ctor);
+                if(wivrn_decoders) env->CallVoidMethod(values,put_int,env->NewStringUTF("wivrn_decoders"),wivrn_decoders);
                 env->CallVoidMethod(values,put_int,env->NewStringUTF("reference_width"),width);
                 env->CallVoidMethod(values,put_int,env->NewStringUTF("reference_height"),height);
                 env->CallVoidMethod(values,put_string,env->NewStringUTF("headset_model"),env->NewStringUTF(name.substr(0,255).c_str()));

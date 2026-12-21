@@ -217,7 +217,7 @@ struct Instance : xrt_instance {
         };
         destroy = [](xrt_instance *instance) {
             auto *self = static_cast<Instance *>(instance);
-            pocketxr_stop_stream();
+            pocketxr_stop_stream(std::string_view(self->instance_info.app_info.application_name)=="com.vrchat.oculus.quest");
             pocketxr_clear_profile();
             android_instance_base_cleanup(&self->android, self); delete self;
         };
@@ -270,21 +270,22 @@ extern "C" void pocketxr_notify_connection(bool connected) {
 }
 std::string pocketxr_capture_directory() { std::lock_guard lock(state_mutex); return capture; }
 extern "C" xrt_result_t xrt_instance_create(xrt_instance_info *info, xrt_instance **out) {
+    const auto *test=std::getenv("POCKETXR_OFFLINE_TEST");
+    const bool local=test && std::string_view(test)=="1";
+    pocketxr_finish_probe(!local && info && std::string_view(info->app_info.application_name)=="com.vrchat.oculus.quest");
     pocketxr_reset_spaces();
-    if (const char *test = std::getenv("POCKETXR_OFFLINE_TEST"); test && std::string(test) == "1")
-        pocketxr_configure_runtime(1, std::getenv("POCKETXR_CODEC_OUTPUT_DIR"));
-    else pocketxr_configure_runtime(0, std::getenv("POCKETXR_CODEC_OUTPUT_DIR"));
+    pocketxr_configure_runtime(local, std::getenv("POCKETXR_CODEC_OUTPUT_DIR"));
     pocketxr_load_profile(info);
     auto *instance = new (std::nothrow) Instance;
-    if (!instance) { pocketxr_clear_profile(); return XRT_ERROR_ALLOCATION; }
+    if (!instance) { pocketxr_finish_probe(false); pocketxr_clear_profile(); return XRT_ERROR_ALLOCATION; }
     if (info) instance->instance_info = *info;
     auto result = android_instance_base_init(&instance->android, instance, info);
-    if (result != XRT_SUCCESS) { pocketxr_clear_profile(); delete instance; return result; }
+    if (result != XRT_SUCCESS) { pocketxr_finish_probe(false); pocketxr_clear_profile(); delete instance; return result; }
     if (!pocketxr_offline_test()) {
         try { pocketxr_start_stream(info); }
         catch (const std::exception &error) {
             __android_log_print(ANDROID_LOG_ERROR,"PocketXRRuntime","Stream startup: %s",error.what());
-            pocketxr_stop_audio(); pocketxr_clear_profile();
+            pocketxr_finish_probe(false); pocketxr_stop_stream(); pocketxr_clear_profile();
             android_instance_base_cleanup(&instance->android,instance); delete instance; return XRT_ERROR_ANDROID;
         }
     } else if(const char *audio=std::getenv("POCKETXR_AUDIO_TEST"); audio && std::string_view(audio)=="1") {

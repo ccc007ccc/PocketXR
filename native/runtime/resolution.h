@@ -9,7 +9,7 @@ constexpr int eye_pixels(int base, int percent) {
 
 // Shared by the settings preview, cached profile and headset negotiation.
 // Keep the XR view at the requested size. Only the final compositor viewport
-// shrinks to fit both independent HEVC encoders or a single side-by-side one.
+// shrinks to fit both independent encoders or a single side-by-side one.
 constexpr int video_scale(int width, int height, int render_percent, int hz) {
     if (render_percent < 50 || render_percent > 250 ||
         width < 640 || height < 640 || width > 16384 || height > 16384 ||

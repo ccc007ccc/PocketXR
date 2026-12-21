@@ -63,6 +63,12 @@ public final class PlatformProvider extends ContentProvider {
             try { result.putParcelable("audio",AudioBridge.receiver(caller,Binder.getCallingUid())); } catch (Exception ignored) {}
             return result;
         }
+        if ("video_producer".equals(method)) {
+            boolean scene = "org.pocketxr.scene".equals(getCallingPackage()) &&
+                getContext().getPackageManager().checkSignatures(Binder.getCallingUid(), Process.myUid()) == PackageManager.SIGNATURE_MATCH;
+            if (!scene && !allowed()) throw new SecurityException("Unknown video producer client");
+            return VideoProducer.start(extras);
+        }
         if (!allowed()) throw new SecurityException("Unregistered Platform SDK caller");
         if (!"sdk".equals(method) || extras == null) throw new IllegalArgumentException("Unknown Platform request");
         String request = extras.getString("request");

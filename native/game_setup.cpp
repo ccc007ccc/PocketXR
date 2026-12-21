@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Runs once per explicit enable/restore. Only the pinned, extracted ARM64 game
+// One-shot setup and refresh. Only the pinned, extracted ARM64 game
 // installation is accepted. The APK, app data and system libraries are read-only.
 #include <openssl/evp.h>
 #include <sys/file.h>
@@ -114,6 +114,12 @@ void validate_pair(const fs::path &stock,const fs::path &adapted) {
         std::string hash;
         check(bool(record>>hash) && hash==digest(adapted/lib),"CONFLICT");
     }
+    check((record>>std::ws).eof(),"CONFLICT");
+}
+bool matches_source(const fs::path &active,const fs::path &source) {
+    return std::ranges::all_of(adapters,[&](const auto &lib) {
+        return digest(active/lib)==digest(source/lib);
+    });
 }
 void prepare(const fs::path &stock,const fs::path &stage,const fs::path &source) {
     validate_stock(stock);
@@ -154,29 +160,62 @@ void prepare(const fs::path &stock,const fs::path &stage,const fs::path &source)
         validate_pair(stock,stage);
     } catch(...) { fs::remove_all(stage);throw; }
 }
-void exchange(const fs::path &active,const fs::path &other,int fd) {
+void exchange(const fs::path &active,const fs::path &other) {
     // No interval where halves of two different library sets can be loaded.
     check(!syscall(SYS_renameat2,AT_FDCWD,active.c_str(),AT_FDCWD,other.c_str(),2 /* RENAME_EXCHANGE */),"SWAP");
-    check(!fsync(fd),"SYNC");
 }
 void run(const std::string &action) {
     check(geteuid()==0,"ROOT");
-    check(action=="enable" || action=="restore" || action=="check","ACTION");
+    check(action=="enable" || action=="restore" || action=="check" || action=="update","ACTION");
     auto source=package(false).parent_path()/"lib/arm64";
     check(fs::equivalent("/proc/self/exe",source/"libpocketxr_setup.so"),"SOURCE");
     auto apk=package(true),parent=apk.parent_path()/"lib",active=parent/"arm64",other=parent/".pocketxr-v1";
     check(fs::canonical(parent)==parent && fs::canonical(active)==active,"PACKAGE");
     int lock=open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     check(lock>=0 && flock(lock,LOCK_EX|LOCK_NB)==0,"LOCK");
+    // Never hash a large APK on the game's hot path when an update would
+    // have to wait for the same game process to exit anyway.
+    if(action=="update" && fs::exists(active/marker)) idle();
     check(digest(apk)==apk_hash,"VERSION");
     bool enabled=fs::exists(active/marker);
     if(enabled) validate_pair(other,active);
     else validate_stock(active);
-    if(action=="check" || enabled==(action=="enable")) {
+    if(action=="check" || (action=="restore" && !enabled) || (action=="enable" && enabled) ||
+       (action=="update" && (!enabled || matches_source(active,source)))) {
         puts(enabled?"PX_ENABLED":"PX_STOCK");
         return;
     }
     idle();
+    auto stage=parent/(".pocketxr-stage-"+std::to_string(getpid()));
+    auto recheck=[&] {
+        check(package(true)==apk && package(false).parent_path()/"lib/arm64"==source &&
+              fs::equivalent("/proc/self/exe",source/"libpocketxr_setup.so"),"PACKAGE");
+        idle();
+    };
+    if(action=="update") {
+        // Keep the original backup untouched. Until verification succeeds the
+        // old adapted directory is available for rollback under the stage name.
+        prepare(other,stage,source);
+        bool switched=false;
+        try {
+            recheck();
+            exchange(active,stage);
+            switched=true;
+            check(!fsync(lock),"SYNC");
+            validate_pair(other,active);
+            check(matches_source(active,source),"SOURCE");
+        } catch(...) {
+            if(switched) {
+                exchange(active,stage);
+                check(!fsync(lock),"SYNC");
+            }
+            fs::remove_all(stage);
+            throw;
+        }
+        fs::remove_all(stage);
+        puts("PX_ENABLED");
+        return;
+    }
     if(!enabled) {
         if(fs::exists(other)) {
             // Completed restore interrupted after the directory exchange.
@@ -185,14 +224,13 @@ void run(const std::string &action) {
         }
         // Publish only a complete, validated set. A hard kill can at most
         // leave an unused staging directory. Never reuse unknown partial files.
-        auto stage=parent/(".pocketxr-stage-"+std::to_string(getpid()));
         prepare(active,stage,source);
         check(!syscall(SYS_renameat2,AT_FDCWD,stage.c_str(),AT_FDCWD,other.c_str(),1 /* RENAME_NOREPLACE */),"STAGE");
         check(!fsync(lock),"SYNC");
     }
-    check(package(true)==apk && package(false).parent_path()/"lib/arm64"==source,"PACKAGE");
-    idle();
-    exchange(active,other,lock);
+    recheck();
+    exchange(active,other);
+    check(!fsync(lock),"SYNC");
     if(enabled) {
         validate_pair(active,other);
         fs::remove_all(other);

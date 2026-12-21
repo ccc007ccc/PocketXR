@@ -7,6 +7,7 @@
 #include "smp.h"
 #include "codec_probe.h"
 #include "stream_transport.h"
+#include "wivrn_timing.h"
 #include <android/log.h>
 #include <media/NdkMediaCodec.h>
 #include <openssl/rand.h>
@@ -40,6 +41,12 @@ using Incoming = wivrn::from_headset::packets;
 using Control = wivrn::typed_socket<wivrn::TCP, Incoming, wivrn::to_headset::packets>;
 using Stream = wivrn::typed_socket<wivrn::UDP, Incoming, wivrn::to_headset::packets>;
 using Views = wivrn::to_headset::video_stream_data_shard::view_info_t;
+using Shard = wivrn::to_headset::video_stream_data_shard;
+static void sample(uint64_t &average,int64_t start,int64_t end) {
+    if(start<=0 || end<=start || end-start>1'000'000'000) return;
+    const auto ns=static_cast<uint64_t>(end-start);
+    average=average ? (average*7+ns)/8 : ns;
+}
 static int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
 #ifndef POCKETXR_STREAM_LIBRARY
 static std::atomic<bool> interrupted{false};
@@ -66,7 +73,7 @@ static std::string fingerprint(const std::string& key) {
 class PeerSession {
     struct Frame {
         int eye, index;
-        int64_t begin, end;
+        int64_t begin, end, queued;
         Views views;
         std::vector<uint8_t> bytes;
     };
@@ -76,7 +83,8 @@ class PeerSession {
     const std::atomic<bool> &cancellation;
     PocketXRRemoteCallbacks callbacks;
     std::atomic<bool> live{true};
-    std::atomic<bool> time_synced{false}, request_keyframe{false};
+    std::atomic<bool> time_synced{false};
+    std::atomic<bool> request_keyframe{false};
     std::atomic<int64_t> offset{0};
     std::atomic<int64_t> last_rtt{0};
     std::atomic<uint64_t> tracking_count{0}, input_count{0}, feedback_count{0}, displayed_count{0}, sent_count{0}, dropped_count{0};
@@ -91,7 +99,15 @@ class PeerSession {
     std::map<int,Views> frame_views;
     std::array<std::vector<uint8_t>,2> configuration;
     std::array<bool,2> waiting_for_idr{};
+    std::array<int64_t,2> last_keyframe{-1,-1};
+    std::array<size_t,2> queued{};
+    PocketXRStreamMetrics timings{};
+    pocketxr::ClockOffset clock_offset;
+    pocketxr::DisplayTiming display_timing;
+    int64_t last_display=0;
     std::deque<Frame> pending;
+    static constexpr size_t batch_size=16;
+    std::array<wivrn::serialization_packet,batch_size> batch;
     std::map<std::pair<uint8_t,uint64_t>,wivrn::from_headset::feedback> feedbacks;
     std::deque<std::pair<uint8_t,uint64_t>> feedback_order;
     std::deque<int64_t> round_trips;
@@ -140,7 +156,8 @@ class PeerSession {
             }
         } else if (auto* sync=std::get_if<wivrn::from_headset::timesync_response>(&packet)) {
             auto received=now_ns();
-            offset=sync->response-(sync->query+received)/2;
+            if(!clock_offset.update(sync->query,received,sync->response)) return;
+            offset=clock_offset.offset();
             last_rtt=received-sync->query;
             { std::lock_guard lock(mutex); round_trips.push_back(last_rtt); if (round_trips.size()>600) round_trips.pop_front(); }
             time_synced=true; changed.notify_all();
@@ -160,8 +177,44 @@ class PeerSession {
             }
             std::lock_guard lock(mutex);
             auto key=std::pair{feedback->stream_index,feedback->frame_index};
-            if (!feedbacks.contains(key)) feedback_order.push_back(key);
-            feedbacks[key]=*feedback;
+            auto [entry,first]=feedbacks.try_emplace(key);
+            if (first) feedback_order.push_back(key);
+            auto &previous=entry->second;
+            const auto &f=*feedback;
+            if(f.stream_index<2) {
+                // The client sends multiple reports per picture, including
+                // repeat displays. Sample each stage only on its first report.
+                if(first && !f.sent_to_decoder && !f.received_last_packet &&
+                    f.frame_index<=INT32_MAX && int64_t(f.frame_index)>=last_keyframe[f.stream_index]) {
+                    ++timings.loss_events;
+                    request_keyframe=true;
+                }
+                if(!previous.received_last_packet) sample(timings.network_ns,f.send_begin,f.received_last_packet);
+                if(!previous.received_from_decoder)
+                    sample(timings.decode_ns,f.sent_to_decoder,f.received_from_decoder);
+                if(!previous.blitted && f.times_displayed<=1)
+                    sample(timings.decoder_queue_ns,f.received_from_decoder,f.blitted);
+                if(!previous.displayed && f.displayed && f.times_displayed<=1) {
+                    sample(timings.vsync_ns,f.blitted,f.displayed);
+                    sample(timings.pipeline_ns,f.encode_begin,f.displayed);
+                    if(display_timing.observe(f.frame_index,f.stream_index,f.received_from_decoder,
+                                              f.blitted,f.displayed,frame_period()) && f.displayed>last_display) {
+                        sample(timings.frame_interval_ns,last_display,f.displayed);
+                        last_display=f.displayed;
+                        ++timings.stereo_displays;
+                    }
+                }
+            }
+            // Keep the earliest valid stage across reordered reports. Reprojection
+            // of the same frame can arrive tens of milliseconds after first use.
+            auto merge=[](int64_t &old,int64_t value) {
+                if(value>0 && (old<=0 || value<old)) old=value;
+            };
+            merge(previous.encode_begin,f.encode_begin);
+            merge(previous.received_last_packet,f.received_last_packet);
+            merge(previous.received_from_decoder,f.received_from_decoder);
+            merge(previous.blitted,f.blitted);
+            merge(previous.displayed,f.displayed);
             while (feedback_order.size()>4096) { feedbacks.erase(feedback_order.front()); feedback_order.pop_front(); }
         } else if (auto* input=std::get_if<wivrn::from_headset::inputs>(&packet)) {
             input_count+=input->values.size();
@@ -181,21 +234,24 @@ class PeerSession {
     void receive_loop() {
         try {
             auto next_sync=Clock::now();
+            unsigned queries=0;
             while (live && !cancellation) {
-                // One TCP read can contain several complete WiVRn messages.
-                // Drain those before polling: their bytes have already left
-                // the kernel socket, so POLLIN will not announce them again.
+                // A TCP read or recvmmsg can exhaust POLLIN while messages
+                // remain in the wire library's userspace buffers.
                 while (live && !cancellation) {
-                    auto packet=control.receive_pending();
-                    if (!packet) break;
-                    handle(std::move(*packet));
+                    auto tcp=control.receive_pending();
+                    auto udp=stream.receive_pending();
+                    if (!tcp && !udp) break;
+                    if (tcp) handle(std::move(*tcp));
+                    if (udp) handle(std::move(*udp));
                 }
                 if (Clock::now()>=next_sync) {
                     control.send(wivrn::to_headset::timesync_query{now_ns()});
-                    next_sync=Clock::now()+1s;
+                    next_sync=Clock::now()+(++queries<20 ? 15ms : 100ms);
                 }
                 pollfd fds[2]={{control.get_fd(),POLLIN,0},{stream.get_fd(),POLLIN,0}};
-                int result=::poll(fds,2,100);
+                const auto wait=std::chrono::ceil<std::chrono::milliseconds>(next_sync-Clock::now());
+                int result=::poll(fds,2,std::max<int64_t>(0,wait.count()));
                 if (result<0) { if (errno==EINTR) continue; throw std::system_error(errno,std::generic_category()); }
                 for (auto& fd:fds) if (fd.revents&(POLLERR|POLLHUP)) throw std::runtime_error("Peer disconnected");
                 if (fds[0].revents&POLLIN) if (auto packet=control.receive()) handle(std::move(*packet));
@@ -205,19 +261,40 @@ class PeerSession {
         live=false; changed.notify_all();
     }
     void send_frame(Frame& frame) {
-        constexpr size_t payload=1000; // Keep view metadata and encryption inside a normal LAN MTU.
+        const bool udp=stream.get_fd()>=0;
         const auto begin=now_ns();
-        for (size_t position=0,part=0; position<frame.bytes.size(); position+=payload,++part) {
-            auto size=std::min(payload,frame.bytes.size()-position);
-            wivrn::to_headset::video_stream_data_shard shard{};
+        const auto delta=offset.load();
+        // Serialization may borrow view metadata as well as the payload.
+        std::array<Shard,batch_size> shards{};
+        size_t count=0;
+        for (size_t position=0,part=0; position<frame.bytes.size(); ++part) {
+            auto &shard=shards[count];
+            shard.view_info.reset();
+            if(position==0) shard.view_info=frame.views;
             shard.stream_item_idx=frame.eye;
             shard.frame_idx=frame.index;
             shard.shard_idx=part;
-            if (position==0) shard.view_info=frame.views;
-            if (position+size==frame.bytes.size()) shard.timing_info={frame.begin+offset,frame.end+offset,begin+offset,now_ns()+offset};
+            // Budget both optional fields even for a one-shard frame. Leave
+            // room for UDP, IPv6 and the wire header on a 1500 byte LAN.
+            const size_t limit=udp ? Shard::max_payload_size-wivrn::serialized_size(shard.view_info)
+                                       -sizeof(Shard::timing_info_t) : 16*1024;
+            auto size=std::min(limit,frame.bytes.size()-position);
+            if (position+size==frame.bytes.size()) shard.timing_info={frame.begin+delta,frame.end+delta,begin+delta,now_ns()+delta};
             shard.payload={frame.bytes.data()+position,size};
-            if (stream.get_fd()>=0) stream.send(std::move(shard)); else control.send(std::move(shard));
+            // The wire library encrypts disjoint spans of the owned frame in place.
+            Stream::serialize(batch[count++],shard);
+            position+=size;
+            if(count==(udp ? batch.size() : 2) || position==frame.bytes.size()) {
+                auto packets=std::span(batch).first(count);
+                if(udp) stream.send_many_raw(packets);
+                else control.send_many_raw(packets);
+                count=0;
+            }
         }
+        const auto end=now_ns();
+        std::lock_guard lock(mutex);
+        sample(timings.queue_ns,frame.queued,begin);
+        sample(timings.send_ns,begin,end);
         ++sent_count;
     }
     void send_loop() {
@@ -230,6 +307,7 @@ class PeerSession {
                     if (!live) break;
                     if (pending.empty()) continue;
                     frame=std::move(pending.front()); pending.pop_front();
+                    --queued[frame.eye];
                 }
                 send_frame(frame);
                 changed.notify_all();
@@ -285,7 +363,11 @@ public:
         control.send(wivrn::to_headset::handshake{ntohs(local.sin6_port)});
         auto [confirmation,port]=receive(10s,true);
         if (!std::holds_alternative<wivrn::from_headset::handshake>(confirmation)) throw std::runtime_error("Missing stream handshake");
-        if (port>=0) { peer.sin6_port=htons(port); stream.connect(peer); stream.set_send_buffer_size(5*1024*1024); }
+        if (port>=0) {
+            peer.sin6_port=htons(port);
+            stream.connect(peer);
+            stream.set_send_buffer_size(5*1024*1024);
+        }
         else stream=Stream(-1);
         control.send(wivrn::to_headset::handshake{ntohs(local.sin6_port)});
         info=std::get<wivrn::from_headset::headset_info_packet>(receive(10s).first);
@@ -295,16 +377,29 @@ public:
     ~PeerSession() { stop(); }
     void start() {
         width=callbacks.eye_width; height=callbacks.eye_height; refresh_hz=callbacks.refresh_hz;
+        using pocketxr::Codec;
+        int decoders=0;
+        for(const auto &cap:info.supported_codecs) {
+            if(cap.codec==wivrn::h265) decoders|=bit(Codec::HEVC);
+            if(cap.codec==wivrn::h264) decoders|=bit(Codec::AVC);
+            if(cap.codec==wivrn::av1) decoders|=bit(Codec::AV1);
+        }
+        // Older peers may omit capabilities entirely. A raw-only list is explicit.
+        if(info.supported_codecs.empty()) decoders=bit(Codec::HEVC);
+        if(!decoders) throw std::runtime_error("Headset offers no compressed video codec");
+        Codec selected=Codec::HEVC;
         if(callbacks.configure_video) {
             auto w=static_cast<uint16_t>(width),h=static_cast<uint16_t>(height);
-            callbacks.configure_video(w,h,refresh_hz,info); width=w; height=h;
+            selected=callbacks.configure_video(w,h,refresh_hz,info,decoders); width=w; height=h;
         }
-        __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","Headset %s: reported=%ux%u, stream=%dx%d @ %.0f Hz",
-            info.system_name.c_str(),info.render_eye_width,info.render_eye_height,width,height,refresh_hz);
+        if(!(decoders & bit(selected))) throw std::runtime_error("No common video codec");
+        const auto codec=selected==Codec::AVC ? wivrn::h264 : selected==Codec::AV1 ? wivrn::av1 : wivrn::h265;
+        __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","Headset %s: reported=%ux%u, stream=%dx%d @ %.0f Hz, decoders=%d codec=%d",
+            info.system_name.c_str(),info.render_eye_width,info.render_eye_height,width,height,refresh_hz,decoders,bit(selected));
         if(!info.available_refresh_rates.empty() && std::none_of(info.available_refresh_rates.begin(),info.available_refresh_rates.end(),
             [&](float value) { return std::abs(value-refresh_hz)<0.1f; }))
             throw std::runtime_error("Headset does not support the configured refresh rate");
-        control.send(wivrn::to_headset::video_stream_description{uint16_t(width),uint16_t(height),{wivrn::h265,wivrn::h265,wivrn::raw},refresh_hz,refresh_hz});
+        control.send(wivrn::to_headset::video_stream_description{uint16_t(width),uint16_t(height),{codec,codec,wivrn::raw},refresh_hz,refresh_hz});
         wivrn::to_headset::audio_stream_description audio{};
         speaker_available=callbacks.speaker && info.speaker && info.speaker->sample_rate==48000 && info.speaker->num_channels==2;
         microphone_available=callbacks.microphone && info.microphone && info.microphone->sample_rate==48000 && info.microphone->num_channels==1;
@@ -346,11 +441,12 @@ public:
         while (frame_views.size()>128) frame_views.erase(frame_views.begin());
         return true;
     }
+    int64_t frame_period() const { return std::llround(1.0e9/refresh_hz); }
     bool begin_frame(int index, const Views& application_views) {
         if (!live || cancellation || !time_synced) return false;
         std::lock_guard lock(mutex);
         Views views=application_views;
-        views.display_time+=offset.load();
+        views.display_time=display_timing.target(index,views.display_time+offset.load(),frame_period());
         frame_views[index]=std::move(views);
         while (frame_views.size()>128) frame_views.erase(frame_views.begin());
         return true;
@@ -358,6 +454,16 @@ public:
     bool healthy() const { return live && !cancellation; }
     bool take_keyframe_request() { return request_keyframe.exchange(false); }
     uint64_t video_drops() const { return dropped_count.load(std::memory_order_relaxed); }
+    PocketXRStreamMetrics metrics() const {
+        std::lock_guard lock(mutex);
+        auto result=timings;
+        result.queue_drops=dropped_count;
+        result.queue_depth=std::max(queued[0],queued[1]);
+        result.video_sent=sent_count;
+        result.feedback_packets=feedback_count;
+        result.rtt_ns=std::max<int64_t>(0,last_rtt.load());
+        return result;
+    }
     bool speaker(std::span<const uint8_t> pcm,int64_t timestamp) {
         if (!healthy() || !speaker_available || !time_synced || pcm.empty() || pcm.size()%4 || pcm.size()>3840) return false;
         try {
@@ -374,9 +480,6 @@ public:
             control.send(wivrn::to_headset::feature_control{wivrn::to_headset::feature_control::microphone,enabled});
             return true;
         } catch (const std::exception &error) { mic_enabled=false; fail("Microphone",error); return false; }
-    }
-    void codec_configuration(const std::array<std::vector<uint8_t>,2>& values) {
-        std::lock_guard lock(mutex); configuration=values;
     }
     bool haptic(int hand, int64_t duration, float frequency, float amplitude) {
         if (!healthy() || hand<0 || hand>1 || !std::isfinite(frequency) || !std::isfinite(amplitude)) return false;
@@ -400,22 +503,30 @@ public:
         if (view==frame_views.end()) {
             ++dropped_count; waiting=true; request_keyframe=true; return;
         }
-        // The two HEVC streams have independent reference chains. Keep already
+        // The two video streams have independent reference chains. Keep already
         // queued pictures intact and suppress dependent pictures on the lost eye.
         const bool key=packet.flags&1;
         if (waiting && !key) { ++dropped_count; return; }
-        const auto limit=2*std::clamp<size_t>(callbacks.video_queue,1,4);
-        if (pending.size()>=limit && key) {
-            dropped_count+=std::erase_if(pending,[&](const Frame &f){return f.eye==packet.eye;});
+        const auto limit=std::clamp<size_t>(callbacks.video_queue,1,4);
+        auto &depth=queued[packet.eye];
+        if (depth>=limit && key) {
+            auto removed=std::erase_if(pending,[&](const Frame &f){return f.eye==packet.eye;});
+            dropped_count+=removed;
+            depth-=removed;
         }
-        if (pending.size()>=limit) {
+        if (depth>=limit) {
             ++dropped_count; waiting=true; request_keyframe=true; return;
         }
         waiting=false;
-        Frame frame{packet.eye,packet.frame,packet.encode_begin_ns,packet.encode_end_ns,view->second,{}};
-        if (key) frame.bytes=configuration[packet.eye];
+        Frame frame{packet.eye,packet.frame,packet.encode_begin_ns,packet.encode_end_ns,now_ns(),view->second,{}};
+        if (key) {
+            last_keyframe[packet.eye]=packet.frame;
+            frame.bytes.reserve(configuration[packet.eye].size()+packet.bytes);
+            frame.bytes=configuration[packet.eye];
+        }
         frame.bytes.insert(frame.bytes.end(),packet.data,packet.data+packet.bytes);
         pending.push_back(std::move(frame));
+        ++depth;
         changed.notify_all();
     }
     void stop() {
@@ -440,6 +551,12 @@ public:
               <<",\"feedback_packets\":"<<feedback_count<<",\"displayed_feedback\":"<<displayed_count
               <<",\"video_frames_sent\":"<<sent_count<<",\"queue_drops\":"<<dropped_count
               <<",\"pending_video_frames\":"<<pending.size()<<",\"clock_offset_ns\":"<<offset
+              <<",\"queue_ns\":"<<timings.queue_ns<<",\"send_ns\":"<<timings.send_ns
+              <<",\"network_ns\":"<<timings.network_ns<<",\"loss_events\":"<<timings.loss_events
+              <<",\"decode_ns\":"<<timings.decode_ns<<",\"decoder_queue_ns\":"<<timings.decoder_queue_ns
+              <<",\"vsync_ns\":"<<timings.vsync_ns<<",\"pipeline_ns\":"<<timings.pipeline_ns
+              <<",\"frame_interval_ns\":"<<timings.frame_interval_ns
+              <<",\"stereo_displays\":"<<timings.stereo_displays<<",\"display_lead_ns\":"<<display_timing.lead_ns()
               <<",\"last_round_trip_ns\":"<<last_rtt<<",\"round_trip_p95_ns\":"<<p95
               <<",\"speaker_packets\":"<<speaker_packets<<",\"speaker_samples\":"<<speaker_samples
               <<",\"microphone_packets\":"<<microphone_packets<<",\"microphone_samples\":"<<microphone_samples
@@ -483,7 +600,6 @@ struct PocketXRStream::Impl {
     mutable std::mutex mutex;
     std::mutex join_mutex;
     std::shared_ptr<PeerSession> peer;
-    std::array<std::vector<uint8_t>,2> codec_configuration;
     std::string last_statistics="{}";
     std::optional<wivrn::TCPListener> listener;
     std::mutex enable_mutex;
@@ -529,7 +645,7 @@ struct PocketXRStream::Impl {
                 if (stopping || !enabled) { peer_cancelled=true; continue; }
                 auto [socket,address]=listener->accept(); (void)address;
                 auto session=std::make_shared<PeerSession>(std::move(socket),pairing_pin,directory,peer_cancelled,callbacks);
-                { std::lock_guard lock(mutex); session->codec_configuration(codec_configuration); peer=session; }
+                { std::lock_guard lock(mutex); peer=session; }
                 session->start();
                 ++connection_generation;
                 is_connected=true;
@@ -576,18 +692,18 @@ bool PocketXRStream::begin_frame(int frame, const Views& views) {
 }
 void PocketXRStream::encoded(const PocketXRCodecPacket& packet) {
     if (packet.eye<0 || packet.eye>1) return;
-    if (packet.flags&AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) {
-        std::lock_guard lock(impl->mutex);
-        impl->codec_configuration[packet.eye].assign(packet.data,packet.data+packet.bytes);
-    }
-    if (impl->is_connected || (packet.flags&AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG))
-        if (auto peer=impl->current()) peer->encoded(packet);
+    // Codec configuration belongs to this connection only. A reconnect
+    // creates fresh encoders and can negotiate a different bitstream.
+    if (impl->is_connected) if (auto peer=impl->current()) peer->encoded(packet);
 }
 bool PocketXRStream::take_keyframe_request() {
     auto peer=impl->current(); return peer && peer->take_keyframe_request();
 }
 uint64_t PocketXRStream::video_drops() const {
     auto peer=impl->current(); return peer ? peer->video_drops() : 0;
+}
+PocketXRStreamMetrics PocketXRStream::metrics() const {
+    auto peer=impl->current(); return peer ? peer->metrics() : PocketXRStreamMetrics{};
 }
 bool PocketXRStream::haptic(int hand, int64_t duration, float frequency, float amplitude) {
     auto peer=impl->current(); return peer && peer->haptic(hand,duration,frequency,amplitude);

@@ -24,8 +24,11 @@ public final class RuntimeProvider extends ContentProvider {
         data.putString("backend",backend);
         if(sample.containsKey("app_fps")) data.putInt("app_fps",sample.getInt("app_fps"));
         for(String key:new String[]{"width","height","fps","kbps","encode_us","hz","video_drops","encoder_target","rejected_target",
-                "preview_mode","preview_fps","preview_limit"})
+                "preview_mode","preview_fps","preview_limit","input_skips","swap_peak_us","fence_peak_us",
+                "queue_us","send_us","queue_depth","loss_events","network_us","decode_us","decoder_queue_us",
+                "pipeline_us","rtt_us","active_codec"})
             data.putInt(key,sample.getInt(key));
+        if(sample.containsKey("client_fps")) data.putInt("client_fps",sample.getInt("client_fps"));
         if(sample.containsKey("fresh_fps") && sample.containsKey("reuse_fps")) {
             data.putInt("fresh_fps",sample.getInt("fresh_fps"));
             data.putInt("reuse_fps",sample.getInt("reuse_fps"));
@@ -53,6 +56,10 @@ public final class RuntimeProvider extends ContentProvider {
             StreamProfiles.headset(getContext(),caller,extras); return new Bundle();
         }
         if(!"stream_profile".equals(method)) throw new IllegalArgumentException("Unknown runtime request");
+        if("com.vrchat.oculus.quest".equals(caller) && extras!=null) {
+            android.os.IBinder token=extras.getBinder("game_lifetime");
+            if(token!=null) AdapterUpdates.watchGame(getContext(),token);
+        }
         return StreamProfiles.read(getContext(),caller);
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {

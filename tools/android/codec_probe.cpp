@@ -103,11 +103,15 @@ struct Encoder {
     std::map<int64_t, Submission> submissions;
     std::vector<double> latency_ms;
     std::vector<double> steady_latency_ms;
+    std::vector<double> swap_ms;
+    std::atomic<int> completed_frame{-1};
+    int64_t last_submission_ns=0;
+    int64_t last_swap_ns=0, swap_total_ns=0, swap_max_ns=0;
     std::ofstream bitstream, packets;
     uint64_t captured_bytes = 0;
     int stream = 0, requested_fps = 0;
     const PocketXRCodecHooks* hooks = nullptr;
-    bool diagnostic = false;
+    bool diagnostic = false, av1 = false;
     int submitted = 0, output = 0, unmatched_pts = 0;
     int64_t bytes = 0;
 
@@ -127,15 +131,17 @@ struct Encoder {
         }
         if (window) ANativeWindow_release(window);
     }
-    void init(const char* mime, int width, int height, int fps, const char* capture_directory = nullptr, int bitrate = 15000000, bool stereo = false, int keyframe_seconds = 1) {
+    void init(const char* mime, int width, int height, int fps, const char* capture_directory = nullptr, int bitrate = 15000000, bool stereo = false, int keyframe_seconds = 1, const char *component = nullptr) {
         requested_fps = fps;
+        av1 = std::string(mime)=="video/av01";
         if (const char* directory = capture_directory ? capture_directory : std::getenv("POCKETXR_CODEC_OUTPUT_DIR")) {
             const std::string base = std::string(directory) + (stereo?"/stereo":"/eye-" + std::to_string(stream));
-            bitstream.open(base + (std::string(mime) == "video/hevc" ? ".hevc" : ".h264"), std::ios::binary);
+            const std::string format(mime);
+            bitstream.open(base + (format=="video/hevc" ? ".hevc" : format=="video/av01" ? ".obu" : ".h264"), std::ios::binary);
             packets.open(base + "-packets.jsonl");
             if (!bitstream || !packets) throw std::runtime_error("Cannot open codec capture files");
         }
-        codec = AMediaCodec_createEncoderByType(mime);
+        codec = component && *component ? AMediaCodec_createCodecByName(component) : AMediaCodec_createEncoderByType(mime);
         if (!codec) throw std::runtime_error(std::string("No encoder for ") + mime);
         char* codec_name = nullptr;
         media_ok(AMediaCodec_getName(codec, &codec_name), "AMediaCodec_getName");
@@ -162,8 +168,6 @@ struct Encoder {
         media_ok(AMediaCodec_createInputSurface(codec, &window), "createInputSurface");
         media_ok(AMediaCodec_start(codec), "start");
         started = true;
-        surface = eglCreateWindowSurface(graphics.display, graphics.config, window, nullptr);
-        egl_ok(surface != EGL_NO_SURFACE, "eglCreateWindowSurface");
         // Consume output independently: eglSwapBuffers can block when the
         // codec's output queue fills, so draining on the producer thread stalls.
         draining = true;
@@ -178,10 +182,16 @@ struct Encoder {
             }
         });
     }
+    void bind_surface() {
+        surface = eglCreateWindowSurface(graphics.display, graphics.config, window, nullptr);
+        egl_ok(surface != EGL_NO_SURFACE, "eglCreateWindowSurface");
+    }
     void render(int frame, int eye, int width, int height, const std::function<void(int)>& draw = {}, bool stereo = false) {
         if (frame == 0) std::cerr << "eye[" << eye << "]: binding Surface\n";
         egl_ok(eglMakeCurrent(graphics.display, surface, surface, graphics.context), "eglMakeCurrent");
-        egl_ok(eglSwapInterval(graphics.display, 0), "eglSwapInterval");
+        // The synthetic integrity probe requires every input. Leave its
+        // Surface in blocking mode so a scheduler pause cannot drop a buffer.
+        if (!diagnostic) egl_ok(eglSwapInterval(graphics.display, 0), "eglSwapInterval");
         if (frame == 0) std::cerr << "eye[" << eye << "]: drawing GLES\n";
         glViewport(0, 0, width, height);
         glDisable(GL_SCISSOR_TEST);
@@ -204,22 +214,34 @@ struct Encoder {
         glDisable(GL_SCISSOR_TEST);
         }
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("GLES render failed");
+    }
+    void present(int frame,int eye) {
         // Use a microsecond-aligned timestamp so output PTS can be matched exactly.
         const int64_t timestamp = (now_ns() / 1000) * 1000;
-        if (frame == 0) std::cerr << "eye[" << eye << "]: setting PTS\n";
         egl_ok(graphics.presentation_time(graphics.display, surface, timestamp), "presentationTime");
+        register_input(frame,timestamp);
+        if (frame == 0) std::cerr << "eye[" << eye << "]: swapping Surface\n";
+        const auto swap_start=now_ns();
+        egl_ok(eglSwapBuffers(graphics.display, surface), "eglSwapBuffers");
+        record_swap(now_ns()-swap_start);
+    }
+    void register_input(int frame,int64_t timestamp) {
+        last_submission_ns=timestamp;
         {
             std::lock_guard<std::mutex> lock(submissions_mutex);
             submissions[timestamp / 1000] = {timestamp, frame};
             // An encoder may drop input without ever returning that timestamp.
             if (submissions.size() > 512) submissions.erase(submissions.begin());
         }
-        if (frame == 0) std::cerr << "eye[" << eye << "]: swapping Surface\n";
-        egl_ok(eglSwapBuffers(graphics.display, surface), "eglSwapBuffers");
-        if (frame == 0) std::cerr << "eye[" << eye << "]: first frame submitted\n";
+    }
+    void record_swap(int64_t elapsed) {
+        last_swap_ns=elapsed;
+        swap_total_ns+=last_swap_ns;
+        swap_max_ns=std::max(swap_max_ns,last_swap_ns);
+        if (diagnostic) swap_ms.push_back(last_swap_ns/1e6);
         ++submitted;
-        if (submitted == 2 || submitted % 72 == 0)
-            std::cerr << "eye[" << eye << "]: submitted " << submitted << " frames\n";
+        if (diagnostic && (submitted == 2 || submitted % 72 == 0))
+            std::cerr << "eye[" << stream << "]: submitted " << submitted << " frames\n";
     }
     void drain() {
         for (int iteration = 0; iteration < 128; ++iteration) {
@@ -244,9 +266,13 @@ struct Encoder {
                 std::lock_guard<std::mutex> lock(submissions_mutex);
                 const auto it = submissions.find(info.presentationTimeUs);
                 if (it != submissions.end()) {
-                    const double latency = (received - it->second.timestamp) / 1e6;
+                    const int64_t duration = received - it->second.timestamp;
+                    const double latency = duration / 1e6;
                     if (diagnostic) latency_ms.push_back(latency);
                     frame = it->second.frame;
+                    // With B frames disabled a newer PTS retires missing input
+                    // as well. A lost Surface buffer must not consume a slot forever.
+                    completed_frame.store(frame,std::memory_order_relaxed);
                     encode_begin = it->second.timestamp;
                     if (diagnostic && frame >= requested_fps) steady_latency_ms.push_back(latency);
                     submissions.erase(it);
@@ -259,7 +285,15 @@ struct Encoder {
                     static_cast<size_t>(info.offset) > capacity ||
                     static_cast<size_t>(info.size) > capacity - static_cast<size_t>(info.offset))
                     throw std::runtime_error("Invalid encoded output buffer");
-                if (bitstream.is_open()) {
+                // Android AV1 CSD can be an AV1CodecConfigurationRecord. Only
+                // the optional configOBUs after its four-byte header belong in
+                // the elementary stream. Raw OBU headers have bit 7 clear.
+                if (av1 && (info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) &&
+                    info.size>=4 && buffer[info.offset]==0x81) {
+                    info.offset+=4;
+                    info.size-=4;
+                }
+                if (info.size && bitstream.is_open()) {
                     bitstream.write(reinterpret_cast<const char*>(buffer + info.offset), info.size);
                     packets << "{\"frame\":" << frame << ",\"pts_us\":" << info.presentationTimeUs
                             << ",\"received_ns\":" << received << ",\"offset\":" << captured_bytes
@@ -267,7 +301,7 @@ struct Encoder {
                     captured_bytes += info.size;
                     if (!bitstream || !packets) throw std::runtime_error("Codec capture write failed");
                 }
-                if (hooks && hooks->encoded)
+                if (info.size && hooks && hooks->encoded)
                     hooks->encoded({stream, frame, info.presentationTimeUs, encode_begin, received,
                                     info.flags, buffer + info.offset, static_cast<size_t>(info.size)});
             }
@@ -280,25 +314,31 @@ struct Encoder {
 struct PocketXRSurfaceEncoder::Impl {
     Graphics graphics;
     std::vector<std::unique_ptr<Encoder>> encoders;
+    bool external=false;
     int width, height;
     bool stereo;
     int per_stream_bps;
     bool finished = false, succeeded = false;
-    Impl(int w, int h, int fps, const PocketXRCodecHooks* hooks, const char* directory, int bitrate,bool sbs,int keyframe) : width(w), height(h),stereo(sbs),per_stream_bps(sbs?bitrate*2:bitrate) {
+    Impl(int w, int h, int fps, const PocketXRCodecHooks* hooks, const char* directory, int bitrate,bool sbs,int keyframe,
+         const char *mime,const char *component) : width(w), height(h),stereo(sbs),per_stream_bps(sbs?bitrate*2:bitrate) {
         // The compositor shares the process display with the application's EGL.
         graphics.terminate_display = false;
         graphics.init(true);
         for (int eye = 0; eye < (stereo?1:2); ++eye) {
             encoders.emplace_back(std::make_unique<Encoder>(graphics, eye, hooks));
-            encoders.back()->init("video/hevc", stereo?w*2:w, h, fps, directory, per_stream_bps,stereo,keyframe);
+            encoders.back()->init(mime, stereo?w*2:w, h, fps, directory, per_stream_bps,stereo,keyframe,component);
         }
+        if (!stereo && hooks && hooks->connect_surfaces)
+            external = hooks->connect_surfaces(encoders[0]->window, encoders[1]->window);
+        if (!external) for (auto &encoder : encoders) encoder->bind_surface();
     }
     void detach() { eglMakeCurrent(graphics.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); }
 };
 
 PocketXRSurfaceEncoder::PocketXRSurfaceEncoder(int w, int h, int fps, const PocketXRCodecHooks* hooks,
-                                             const char* directory, int bitrate,bool stereo,int keyframe)
-    : impl(std::make_unique<Impl>(w, h, fps, hooks, directory, bitrate,stereo,keyframe)) {}
+                                             const char* directory, int bitrate,bool stereo,int keyframe,
+                                             const char *mime,const char *component)
+    : impl(std::make_unique<Impl>(w, h, fps, hooks, directory, bitrate,stereo,keyframe,mime,component)) {}
 PocketXRSurfaceEncoder::~PocketXRSurfaceEncoder() { try { finish(); } catch (...) {} }
 void PocketXRSurfaceEncoder::with_context(const std::function<void()>& operation) {
     auto& e = *impl->encoders[0];
@@ -313,18 +353,51 @@ void PocketXRSurfaceEncoder::submit(int frame, const std::function<void(int)>& d
             auto& encoder = *impl->encoders[eye];
             if (!encoder.draining) throw std::runtime_error("Encoder output drainer stopped");
             encoder.render(frame, eye, impl->width, impl->height, draw,impl->stereo);
+            encoder.present(frame, eye);
         }
-    } catch (...) { impl->detach(); throw; }
+    } catch (...) {
+        // A draw or swap may have failed before the caller could fence its
+        // source reads. Complete any queued reads before unwinding ownership.
+        if (eglGetCurrentContext()==impl->graphics.context) glFinish();
+        impl->detach();
+        throw;
+    }
     impl->detach();
 }
+int64_t PocketXRSurfaceEncoder::reserve_external(int frame) {
+    if (!impl->external || impl->finished) throw std::runtime_error("No external codec surfaces");
+    const int64_t timestamp = now_ns() / 1000 * 1000;
+    for (auto &encoder : impl->encoders) encoder->register_input(frame,timestamp);
+    return timestamp;
+}
+void PocketXRSurfaceEncoder::complete_external(const int64_t (&swap)[2]) {
+    for (int eye=0;eye<2;++eye) impl->encoders[eye]->record_swap(swap[eye]);
+}
+bool PocketXRSurfaceEncoder::can_submit(int frame) const {
+    const auto now=now_ns();
+    for(const auto &e:impl->encoders) {
+        if(!e->draining) throw std::runtime_error("Encoder output drainer stopped");
+        if(!e->submitted) continue;
+        const int completed=e->completed_frame.load(std::memory_order_relaxed);
+        const int outstanding=completed<0 ? e->submitted : frame-1-completed;
+        // Gate both eyes together. Permit occasional input on a stalled codec
+        // so a lost output or a codec with deeper lookahead can make progress.
+        if(outstanding>=3 && now-e->last_submission_ns<100'000'000) return false;
+    }
+    return true;
+}
+int64_t PocketXRSurfaceEncoder::swap_wait_ns(int stream) const {
+    return impl->encoders.at(stream)->last_swap_ns;
+}
 bool PocketXRSurfaceEncoder::request_keyframe() {
-    bool success=true;
+    if (impl->finished) return false;
     std::unique_ptr<AMediaFormat,decltype(&AMediaFormat_delete)> parameters(AMediaFormat_new(),AMediaFormat_delete);
     if (!parameters) return false;
     AMediaFormat_setInt32(parameters.get(),"request-sync",0);
-    for(auto& encoder:impl->encoders)
-        success=AMediaCodec_setParameters(encoder->codec,parameters.get())==AMEDIA_OK && success;
-    return success;
+    bool ok=true;
+    for (auto &encoder : impl->encoders)
+        ok=(AMediaCodec_setParameters(encoder->codec,parameters.get())==AMEDIA_OK) && ok;
+    return ok;
 }
 PocketXRSurfaceEncoder::RateUpdate PocketXRSurfaceEncoder::set_total_bitrate(int mbps) {
     if (impl->finished || mbps<10 || mbps>200) return RateUpdate::Rejected;
@@ -345,13 +418,15 @@ PocketXRSurfaceEncoder::RateUpdate PocketXRSurfaceEncoder::set_total_bitrate(int
     impl->per_stream_bps=target;
     return RateUpdate::Applied;
 }
-bool PocketXRSurfaceEncoder::finish() {
+bool PocketXRSurfaceEncoder::finish(bool disconnected) {
     if (impl->finished) return impl->succeeded;
     impl->finished = true;
     bool success = true;
     for (auto& encoder : impl->encoders)
         success = AMediaCodec_signalEndOfInputStream(encoder->codec) == AMEDIA_OK && success;
-    auto deadline = Clock::now() + std::chrono::seconds(3);
+    // A dead external producer can leave one eye with a missing buffer. Do
+    // not wait for the normal three-second EOS timeout on the render worker.
+    auto deadline = Clock::now() + std::chrono::milliseconds(disconnected ? 50 : 3000);
     while (Clock::now() < deadline && !std::all_of(impl->encoders.begin(),impl->encoders.end(),[](const auto &e) {return e->eos.load();}))
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     for (auto& encoder : impl->encoders) {
@@ -368,26 +443,29 @@ PocketXRSurfaceEncoder::Statistics PocketXRSurfaceEncoder::statistics() const {
         const auto& e = *impl->encoders[eye];
         stats.submitted[eye] = e.submitted; stats.output[eye] = e.output;
         stats.unmatched[eye] = e.unmatched_pts; stats.eos[eye] = e.eos;
+        stats.swap_total_ns[eye]=e.swap_total_ns; stats.swap_max_ns[eye]=e.swap_max_ns;
     }
     return stats;
 }
 
 int pocketxr_run_codec_probe(int argc, char** argv, bool initialize_binder, const PocketXRCodecHooks* hooks) {
     try {
-        if (argc != 1 && argc != 7) {
-            std::cerr << "Usage: codec-probe [MIME WIDTH HEIGHT FPS SECONDS STREAMS]\n";
+        if (argc != 1 && argc != 7 && argc != 8) {
+            std::cerr << "Usage: codec-probe [MIME WIDTH HEIGHT FPS SECONDS STREAMS [TOTAL_MBPS]]\n";
             return 2;
         }
-        const char* mime = argc == 7 ? argv[1] : "video/hevc";
+        const char* mime = argc >= 7 ? argv[1] : "video/hevc";
         std::cerr << "codec-probe pid=" << getpid() << '\n';
-        const int width = argc == 7 ? std::stoi(argv[2]) : 1280;
-        const int height = argc == 7 ? std::stoi(argv[3]) : 1280;
-        const int fps = argc == 7 ? std::stoi(argv[4]) : 72;
-        const int seconds = argc == 7 ? std::stoi(argv[5]) : 6;
-        const int streams = argc == 7 ? std::stoi(argv[6]) : 2;
+        const int width = argc >= 7 ? std::stoi(argv[2]) : 1280;
+        const int height = argc >= 7 ? std::stoi(argv[3]) : 1280;
+        const int fps = argc >= 7 ? std::stoi(argv[4]) : 72;
+        const int seconds = argc >= 7 ? std::stoi(argv[5]) : 6;
+        const int streams = argc >= 7 ? std::stoi(argv[6]) : 2;
         if (width < 128 || width > 4096 || height < 128 || height > 4096 ||
             fps < 1 || fps > 120 || seconds < 1 || seconds > (hooks ? 300 : 30) || streams < 1 || streams > 2)
             throw std::runtime_error("Arguments out of bounded diagnostic range");
+        const int mbps=argc==8 ? std::stoi(argv[7]) : 15*streams;
+        if(mbps<10 || mbps>200) throw std::runtime_error("Total bitrate must be 10..200 Mbps");
         if (initialize_binder) start_binder_pool();
         Graphics graphics;
         graphics.init();
@@ -395,17 +473,25 @@ int pocketxr_run_codec_probe(int argc, char** argv, bool initialize_binder, cons
         for (int eye = 0; eye < streams; ++eye) {
             encoders.emplace_back(std::make_unique<Encoder>(graphics, eye, hooks));
             encoders.back()->diagnostic = true;
-            encoders.back()->init(mime, width, height, fps);
+            encoders.back()->init(mime, width, height, fps, nullptr, mbps*1000000/streams);
+            encoders.back()->bind_surface();
             std::cerr << "encoder[" << eye << "]=" << encoders.back()->name << '\n';
         }
         const auto begin = Clock::now();
+        auto origin = begin;
+        const auto period = std::chrono::nanoseconds(1000000000LL / fps);
         const int total_frames = fps * seconds;
         for (int frame = 0; frame < total_frames; ++frame) {
-            std::this_thread::sleep_until(begin + std::chrono::nanoseconds(
-                static_cast<int64_t>(frame) * 1000000000 / fps));
+            const auto due = origin + period * frame;
+            std::this_thread::sleep_until(due);
+            // Preserve the real elapsed duration in the report. Don't submit
+            // a burst of all missed deadlines after Android resumes the probe.
+            const auto late = Clock::now() - due;
+            if (late > period) origin += late;
             if (hooks && hooks->begin_frame && !hooks->begin_frame(frame)) break;
             for (int eye = 0; eye < streams; ++eye) {
                 encoders[eye]->render(frame, eye, width, height);
+                encoders[eye]->present(frame, eye);
             }
         }
         const double submission_seconds = std::chrono::duration<double>(Clock::now() - begin).count();
@@ -433,6 +519,7 @@ int pocketxr_run_codec_probe(int argc, char** argv, bool initialize_binder, cons
             std::cout << "{\"eye\":" << eye << ",\"codec\":\"" << encoder.name
                 << "\",\"mime\":\"" << mime << "\",\"width\":" << width
                 << ",\"height\":" << height << ",\"requested_fps\":" << fps
+                << ",\"total_bitrate_mbps\":" << mbps
                 << ",\"submitted\":" << encoder.submitted << ",\"output\":" << encoder.output
                 << ",\"unmatched_pts\":" << encoder.unmatched_pts << ",\"eos\":"
                 << (encoder.eos ? "true" : "false") << ",\"submission_seconds\":" << submission_seconds
@@ -444,6 +531,7 @@ int pocketxr_run_codec_probe(int argc, char** argv, bool initialize_binder, cons
                 << ",\"steady_samples\":" << encoder.steady_latency_ms.size()
                 << ",\"steady_p50_ms\":" << percentile(encoder.steady_latency_ms, 0.50)
                 << ",\"steady_p95_ms\":" << percentile(encoder.steady_latency_ms, 0.95)
+                << ",\"swap_p95_ms\":" << percentile(encoder.swap_ms, 0.95)
                 << ",\"captured_bytes\":" << encoder.captured_bytes
                 << "}\n";
             std::cout.flush();

@@ -8,9 +8,28 @@
 
 ## 控制台与原生场景离屏检查
 
-在真实 Ubuntu chroot 内从项目根目录执行 `sh tools/build/build_android.sh`，再到 `android/` 运行 `gradle --no-daemon :app:assembleDebugAndroidTest :scene:assembleDebugAndroidTest :app:lintDebug :scene:lintDebug`。
+在真实 Ubuntu chroot 内从项目根目录执行 `sh tools/build/build_android.sh --with-scene`，再到 `android/` 运行 `gradle --no-daemon :app:assembleDebugAndroidTest :scene:assembleDebugAndroidTest :app:lintDebug :scene:lintDebug`。
 
 在 Termux 项目根目录运行 `sh tools/android/test_control_ui.sh`。脚本保留应用数据，更新安装两个应用和对应测试包，后台查询 Khronos broker，运行 Compose、OpenXR 和 VrApi 测试。它不会切换前台。回到 Ubuntu 项目根目录运行 `python3 tools/android/verify_control_ui.py`，校验 APK、原生库和双眼视频。结果见 `artifacts/control-scene-ui/verification.json` 和[复现说明](../../docs/control-center.md)。
+
+已启用直启的手机请用 `--direct --with-scene`，并在后续 Gradle 命令加入 `-Ppocketxr.direct=true`。单独构建主应用不会清除以前的 Scene 产物。
+
+## Quest 实机串流
+
+先完成上面的测试包安装。保持头显唤醒，确认 ADB 已连接且没有正在进行的游戏或采集。脚本会重启空闲的 PocketXR 运行时，打开指定头显的 WiVRn 客户端，使用临时参数并保存采集。测试参数依次为接口、比例、刷新率、双眼总码率和秒数。末尾可追加编码档位 auto、hevc、avc 或 av1，默认 auto。手动档必须与实际协商结果一致才能通过测试。在手机 Termux 执行以下命令。
+
+```sh
+sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP vrapi 150 90 100 20
+```
+
+高分辨率抓图可能错过显示时隙。单独验画质时，在脚本名后、序列号前加 `--images`。此模式仅在采样帧提交后等 45 毫秒，使用下方第二条命令检查。性能报告会拒绝这种采集。
+
+在 Ubuntu 用脚本输出目录替换 `RUN`。首条命令报告每个连接内头显首次显示的不同应用画面。第二条命令完整解码双眼码流，核对对应原图，允许手柄休眠。验证交互时把 `--video-only` 换成 `--require-interaction`，并实际操作手柄。短测不能代替长时验收。采集含追踪和图像数据，请留在本机。
+
+```sh
+python3 tools/android/report_benchmark.py RUN
+python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-only
+```
 
 ## 手机预览的端到端回环
 
@@ -45,10 +64,10 @@ sh tools/build/build_streaming_probes.sh
 
 ## 手机运行时与场景
 
-在已运行的 Ubuntu chroot 内构建：
+在已运行的 Ubuntu chroot 内构建测试场景。
 
 ```sh
-sh tools/build/build_android.sh
+sh tools/build/build_android.sh --with-scene
 ```
 
 两个测试 APK 为 `android/app/build/outputs/apk/debug/app-debug.apk` 和 `android/scene/build/outputs/apk/debug/scene-debug.apk`。先安装并打开 PocketXR 运行时包，再运行独立场景，让 Android 能发现 broker provider。自有 APK 的手机端测试可从 Termux 执行：
@@ -81,6 +100,8 @@ VrApi 库位于 `.cache/build/compat-android/libvrapi.so` 与 `libvrintegrationl
 此节需要先按[直启版说明](../../docs/build.zh-CN.md)准备私有输入并运行 `sh tools/build/build_android.sh --direct`。
 
 日常使用请按[桌面直启说明](../../docs/how-it-works.md)操作。已启用直启时，临时替换库的旧脚本会退出。只检查已启用版本能否启动监听时可用 `sh tools/android/test_direct_start.sh`。它会短暂打开并关闭游戏，占用手机前台，只适合游戏已退出、自动协议且允许前台测试的场合。监听成功不能证明已经连上真实头显。
+
+验证 PocketXR 升级时，先记录游戏原版备份的 SHA-256、文件编号和当前生效目录内的四个适配库摘要，再覆盖安装同签名的直启版。核对升级日志 `PocketXRUpdate`。部分系统会跳过升级广播，打开控制台或等游戏进程退出也能触发同步。核对四个生效文件与主包随附文件逐一相同，备份摘要与文件编号保持不变。重复安装相同包后，生效目录也应保持原文件编号。测试时区分脚本清理产生的 `FORCE STOP`、系统回收依赖进程导致的 `DEPENDENCY DIED` 与实际崩溃。
 
 在 Ubuntu 中使用自有 APK 构建 Unity XR 代理并准备恢复校验元数据：
 

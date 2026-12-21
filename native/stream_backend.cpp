@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stream_backend.h"
 #include "stream_transport.h"
+#include "runtime/link_quality.h"
 #include "alvr/bridge.h"
 #include <android/log.h>
 #include <atomic>
@@ -52,10 +53,12 @@ public:
             if(observer.inputs) observer.inputs(values);
         };
         if(config.headset_mic) cb.microphone=[observer](const auto &packet,int64_t) { if(observer.microphone) observer.microphone(packet.payload,packet.timestamp); };
-        cb.configure_video=[observer](auto &w,auto &h,auto &hz,const auto &info) {
+        cb.configure_video=[this,observer](auto &w,auto &h,auto &hz,const auto &info,int decoders) {
             PocketXRHeadsetInfo peer{info.system_name,info.render_eye_width,info.render_eye_height,
-                info.microphone?info.microphone->sample_rate:0,info.available_refresh_rates};
+                info.microphone?info.microphone->sample_rate:0,info.available_refresh_rates,decoders};
             if(observer.configure_video) observer.configure_video(w,h,hz,peer);
+            set_video_encoder(peer.encoder);
+            return peer.encoder.codec;
         };
         stream=std::make_unique<PocketXRStream>(config.state_directory,std::move(cb),config.pairing_pin);
     }
@@ -76,6 +79,7 @@ public:
     bool microphone(bool value) override { return stream->microphone(value); }
     bool take_keyframe_request() override { return stream->take_keyframe_request(); }
     uint64_t video_drops() const override { return stream->video_drops(); }
+    PocketXRStreamMetrics metrics() const override { return stream->metrics(); }
     void set_enabled(bool value) override { stream->set_enabled(value); }
     std::string statistics() const override { return stream->statistics(); }
     void stop() override { stream->stop(); }
@@ -103,6 +107,7 @@ public:
                     info->microphone_rate,{info->refresh_rates,info->refresh_rates+std::min<uint32_t>(info->refresh_count,16)}};
                 auto width=static_cast<uint16_t>(*w),height=static_cast<uint16_t>(*h);
                 if(self.observer.configure_video) self.observer.configure_video(width,height,*hz,peer);
+                self.set_video_encoder(peer.encoder);
                 *w=width;*h=height;return true;
             } catch(const std::exception &e) { __android_log_print(ANDROID_LOG_WARN,"PocketXRStream","ALVR candidate: %s",e.what());return false; }
         };
@@ -144,6 +149,11 @@ public:
     bool microphone(bool value) override { return pxr_alvr_microphone(handle,value); }
     bool take_keyframe_request() override { return pxr_alvr_take_keyframe_request(handle); }
     uint64_t video_drops() const override { return pxr_alvr_video_drops(handle); }
+    PocketXRStreamMetrics metrics() const override {
+        PocketXRStreamMetrics result{};
+        pxr_alvr_metrics(handle,&result);
+        return result;
+    }
     void set_enabled(bool value) override { pxr_alvr_set_enabled(handle,value); }
     std::string statistics() const override { char result[8192]{};pxr_alvr_statistics(handle,result,sizeof(result));return result; }
     void stop() override { std::call_once(stopped,[this] {pxr_alvr_stop(handle);}); }
@@ -157,26 +167,37 @@ class AutoBackend final : public PocketXRStreamBackend {
     std::once_flag stopped;
     std::mutex callback_mutex;
     std::condition_variable wake;
+    bool negotiating[2]{},congested[2]{};
+    float refresh[2]{};
     // Destroy workers before the callbacks' mutex and condition variable, including on construction failure.
     std::shared_ptr<PocketXRStreamBackend> children[2];
     std::jthread manager;
     PocketXRBackendCallbacks wrap(int id) {
         PocketXRBackendCallbacks result;
-        result.configure_video=[this,id](auto &w,auto &h,auto &hz,const auto &peer) {
+        result.configure_video=[this,id](auto &w,auto &h,auto &hz,auto &peer) {
             std::lock_guard lock(callback_mutex);
             if(!enabled || (selected!=-1 && selected!=id)) throw std::runtime_error("Another protocol is active");
             if(callbacks.configure_video) callbacks.configure_video(w,h,hz,peer);
             candidates[id]=peer;
+            refresh[id]=hz;
+            negotiating[id]=true;
         };
         result.connection=[this,id](bool value) {
-            std::lock_guard lock(callback_mutex);
+            std::unique_lock lock(callback_mutex);
+            negotiating[id]=false;
             if(value) {
                 // Discovery and configuration are speculative. Only a ready session owns media.
+                // Only defer a previously congested backend when the other
+                // candidate is already negotiating. Never interrupt play.
+                if(congested[id] && !congested[1-id] && negotiating[1-id])
+                    wake.wait_for(lock,std::chrono::milliseconds(150),[&]{
+                        return !enabled || selected!=-1 || !negotiating[1-id];
+                    });
                 if(!enabled || selected!=-1) return;
                 if(callbacks.commit_video) callbacks.commit_video(candidates[id]);
                 ++epoch;
                 selected=id;
-            } else if(selected!=id) return;
+            } else if(selected!=id) { wake.notify_all(); return; }
             if(callbacks.connection) callbacks.connection(value);
             if(!value) selected=-1;
             wake.notify_all();
@@ -197,8 +218,26 @@ public:
             while(!stop.stop_requested()) {
                 const int id=selected.load();
                 const bool running=enabled.load();
+                const auto generation=epoch.load();
                 for(int i=0;i<2;++i) children[i]->set_enabled(running && (id==-1||id==i));
-                wake.wait(lock,[&] {return stop.stop_requested() || id!=selected || running!=enabled;});
+                auto changed=[&] {return stop.stop_requested() || id!=selected || running!=enabled || generation!=epoch;};
+                if(id<0 || !running) {wake.wait(lock,changed);continue;}
+                PocketXRStreamMetrics previous{};
+                int streak=0;
+                auto last=std::chrono::steady_clock::now();
+                while(!wake.wait_for(lock,std::chrono::seconds(1),changed)) {
+                    const auto now=std::chrono::steady_clock::now();
+                    const auto m=children[id]->metrics();
+                    if(m.video_sent>previous.video_sent && m.feedback_packets>previous.feedback_packets) {
+                        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(now-last).count();
+                        const bool slow=pocketxr::congested_link(m,previous,refresh[id],ns,id==0 ? 2 : 1);
+                        streak=slow ? std::max(streak,0)+1 : std::min(streak,0)-1;
+                        if(streak>=3) congested[id]=true;
+                        if(streak<=-3) congested[id]=false;
+                    } else streak=0;
+                    last=now;
+                    previous=m;
+                }
             }
         });
     }
@@ -207,6 +246,9 @@ public:
     std::string pin() const override {return children[0]->pin();}
     bool connected() const override {auto b=active();return b && b->connected();}
     uint64_t generation() const override {return epoch;}
+    pocketxr::VideoEncoder video_encoder() const override {
+        auto b=active(); return b ? b->video_encoder() : pocketxr::VideoEncoder{};
+    }
     PocketXRVideoLayout video_layout() const override {auto b=active();return b?b->video_layout():PocketXRVideoLayout::IndependentEyes;}
     bool begin_frame(int frame,const PocketXRFrameViews &views) override {auto b=active();return b && b->begin_frame(frame,views);}
     void encoded(const PocketXRCodecPacket &packet) override {if(auto b=active()) b->encoded(packet);}
@@ -215,6 +257,7 @@ public:
     bool microphone(bool value) override {auto b=active();return b && b->microphone(value);}
     bool take_keyframe_request() override {auto b=active();return b && b->take_keyframe_request();}
     uint64_t video_drops() const override {auto b=active();return b?b->video_drops():0;}
+    PocketXRStreamMetrics metrics() const override {auto b=active();return b?b->metrics():PocketXRStreamMetrics{};}
     void set_enabled(bool value) override {{std::lock_guard lock(callback_mutex);enabled=value;}wake.notify_all();}
     std::string statistics() const override {return "{\"selected_backend\":\""+name()+"\",\"connection_generations\":"+std::to_string(epoch.load())+
         ",\"wivrn\":"+children[0]->statistics()+",\"alvr_family\":"+children[1]->statistics()+"}";}
@@ -227,7 +270,7 @@ public:
 std::shared_ptr<PocketXRStreamBackend> pocketxr_create_backend(PocketXRProtocol protocol,const PocketXRBackendConfig &config,PocketXRBackendCallbacks cb) {
     if(protocol==PocketXRProtocol::Auto) return std::make_shared<AutoBackend>(config,std::move(cb));
     auto candidate=std::make_shared<PocketXRHeadsetInfo>();
-    cb.configure_video=[candidate,configure=cb.configure_video](auto &w,auto &h,auto &hz,const auto &peer) {
+    cb.configure_video=[candidate,configure=cb.configure_video](auto &w,auto &h,auto &hz,auto &peer) {
         if(configure) configure(w,h,hz,peer);
         *candidate=peer;
     };

@@ -21,6 +21,20 @@ set(XRT_BUILD_SAMPLES OFF)
 set(XRT_ANDROID_PACKAGE "org.pocketxr")
 set(GIT_DESC "8b259763fdd23c46592fd4cdd30b4eea997d4b70-pocketxr")
 add_subdirectory("${POCKETXR_MONADO}" monado EXCLUDE_FROM_ALL)
+# Monado 8b259763 unlocks use_mutex twice when the last reader leaves.
+# Generate a corrected copy for this build without changing the dependency.
+set(swapchain_file "${POCKETXR_MONADO}/src/xrt/compositor/util/comp_swapchain.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${swapchain_file}")
+file(READ "${swapchain_file}" swapchain_source)
+string(REPLACE [=[		os_mutex_unlock(&sc->images[index].use_mutex);
+		pthread_cond_broadcast]=] [=[		pthread_cond_broadcast]=] fixed_swapchain "${swapchain_source}")
+if(fixed_swapchain STREQUAL swapchain_source)
+    message(FATAL_ERROR "Check Monado image release against the pinned revision")
+endif()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/comp_swapchain.c" CONTENT "@fixed_swapchain@" @ONLY)
+get_target_property(comp_sources comp_util SOURCES)
+list(REMOVE_ITEM comp_sources comp_swapchain.c)
+set_property(TARGET comp_util PROPERTY SOURCES ${comp_sources} "${CMAKE_CURRENT_BINARY_DIR}/comp_swapchain.c")
 # This pinned Android JNI header relies on an indirect <vector> include that
 # newer libc++ no longer provides. Keep the compatibility fix local to it.
 target_compile_options(aux_android PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include vector>")
@@ -30,7 +44,7 @@ add_library(pocketxr_spaces STATIC spaces.cpp)
 target_compile_features(pocketxr_spaces PUBLIC cxx_std_23)
 target_link_libraries(pocketxr_spaces PUBLIC base PRIVATE log)
 target_compile_options(pocketxr_spaces PRIVATE -Wall -Wextra -Werror)
-add_library(pocketxr_openxr SHARED instance.cpp render.cpp preview.cpp phone_panel.cpp transport.cpp audio.cpp profile.cpp pocketxr_compositor.c app_pacing.cpp
+add_library(pocketxr_openxr SHARED instance.cpp encoder_selection.cpp render.cpp surface_client.cpp preview.cpp phone_panel.cpp transport.cpp audio.cpp profile.cpp pocketxr_compositor.c app_pacing.cpp
     "${POCKETXR_ROOT}/tools/android/codec_probe.cpp")
 target_compile_features(pocketxr_openxr PRIVATE cxx_std_23)
 target_compile_definitions(pocketxr_openxr PRIVATE POCKETXR_CODEC_LIBRARY)

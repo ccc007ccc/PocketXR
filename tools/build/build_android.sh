@@ -1,11 +1,14 @@
 #!/bin/sh
-# Run inside Ubuntu. Only developer builds include the independent test app.
+# Run inside Ubuntu. Opt in to the independent Scene test app.
 set -eu
 cd "$(dirname "$0")/../.."
+scene=false
 case "$*" in
     '') direct=false ;;
     --direct|--release) direct=true ;;
-    *) echo "Usage: sh $0 [--direct | --release]" >&2; exit 2 ;;
+    --with-scene) direct=false; scene=true ;;
+    '--direct --with-scene'|'--with-scene --direct') direct=true; scene=true ;;
+    *) echo "Usage: sh $0 [--direct] [--with-scene] | --release" >&2; exit 2 ;;
 esac
 if [ "$direct" = true ]; then
     sh tools/build/stage_game_adapters.sh --check
@@ -26,4 +29,6 @@ cd android
 if [ "${1:-}" = --release ]; then
     exec gradle --no-daemon -Ppocketxr.direct=true :app:assembleRelease :app:lintRelease
 fi
-gradle --no-daemon -Ppocketxr.direct="$direct" :app:assembleDebug :scene:assembleDebug
+set -- :app:assembleDebug
+if [ "$scene" = true ]; then set -- "$@" :scene:assembleDebug; fi
+exec gradle --no-daemon -Ppocketxr.direct="$direct" "$@"

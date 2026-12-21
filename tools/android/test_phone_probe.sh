@@ -3,6 +3,11 @@
 set -eu
 pocketxr_mode=${1:-background}
 case "$pocketxr_mode" in foreground|background) ;; *) exit 2 ;; esac
+if su -c 'pidof com.vrchat.oculus.quest org.pocketxr.scene' >/dev/null ||
+   su -c 'dumpsys activity services org.pocketxr' | grep -Eq 'ServiceRecord.*(AudioCaptureService|ProbeService)'; then
+    echo 'Game or capture already active' >&2
+    exit 75
+fi
 pocketxr_name="apk-${pocketxr_mode}-$(date -u +%Y%m%dT%H%M%S)"
 pocketxr_output="artifacts/$pocketxr_name"
 pocketxr_source="/data/user/0/org.pocketxr/files/runs/$pocketxr_name"
@@ -33,6 +38,11 @@ while [ "$pocketxr_poll" -lt 40 ]; do
         pocketxr_status=$(cat "$pocketxr_output/exit-code.txt")
         printf 'APK probe exit=%s; output=%s\n' "$pocketxr_status" "$pocketxr_output"
         exit "$pocketxr_status"
+    fi
+    # ColorOS can freeze even the foreground diagnostic service after six
+    # seconds. Query the running service itself while waiting for its result.
+    if [ "$pocketxr_mode" = background ] && [ $((pocketxr_poll % 2)) = 1 ]; then
+        timeout 2 su -c 'dumpsys activity service org.pocketxr/.ProbeService' >/dev/null 2>&1 || :
     fi
     sleep 0.5
     pocketxr_poll=$((pocketxr_poll + 1))

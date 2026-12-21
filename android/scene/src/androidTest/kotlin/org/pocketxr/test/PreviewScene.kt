@@ -35,13 +35,16 @@ class PreviewScene : SceneActivity() {
 
 // Forward the Khronos loader's discovery query. Keep test settings, telemetry and
 // negotiated headset geometry in memory, isolated from all saved user profiles.
+internal data class RemoteVideo(val scale: Int, val hz: Int, val mbps: Int, val seconds: Int, val codec: Int)
+
 internal class PreviewProfile(private val host: Context, private val rotation: Int?,
-                              private val highResolution: Boolean = false) : ContentProvider() {
+                              private val highResolution: Boolean = false,
+                              private val remote: RemoteVideo? = null) : ContentProvider() {
     private val broker = host.contentResolver
-    @Volatile var mode = if (rotation == null) 1 else 0
+    @Volatile var mode = if (rotation == null && remote == null) 1 else 0
     @Volatile var active = 0
     @Volatile var stopped = false
-    val requested get() = if (rotation != null) 30 else when (mode) { 1 -> 40; 2 -> 20; else -> 30 }
+    val requested get() = remote?.mbps ?: if (rotation != null) 30 else when (mode) { 1 -> 40; 2 -> 20; else -> 30 }
     val samples = JSONArray()
     val targets = mutableListOf<Int>()
     override fun onCreate() = true
@@ -58,15 +61,24 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
                 putInt("render_scale_percent", 250)
                 putInt("refresh_hz", 90)
             }
-            putInt("backend_id", 1)
-            putString("headset_address", "127.0.0.1")
-            putInt("total_bitrate_mbps", if (highResolution) 40 else if (rotation == null) 20 else 30)
+            if (remote != null) {
+                putInt("surface_producer", 1)
+                putInt("render_scale_percent", remote.scale)
+                putInt("refresh_hz", remote.hz)
+                putInt("backend_id", 0)
+                putInt("video_codec",remote.codec)
+                putInt("total_bitrate_mbps", remote.mbps)
+            } else {
+                putInt("backend_id", 1)
+                putString("headset_address", "127.0.0.1")
+                putInt("total_bitrate_mbps", if (highResolution) 40 else if (rotation == null) 20 else 30)
+            }
             putInt("game_audio", 0)
             putInt("headset_mic", 0)
         }
         "session_sample" -> {
             if (arg.isNullOrEmpty()) stopped = true else {
-                check(arg == "alvr" && extras != null)
+                check(arg == (if (remote != null) "wivrn" else "alvr") && extras != null)
                 val target = extras.getInt("encoder_target")
                 if (target > 0 && targets.lastOrNull() != target) targets.add(target)
                 // Each reply controls the *next* one-second sample. Rotate the three
@@ -83,7 +95,8 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
                             "width", "height", "hz", "encode_us", "app_fps",
                             "preview_mode", "preview_fps", "preview_limit", "fresh_fps", "reuse_fps"))
                         put(key, extras.getInt(key, -1))
-                    if (rotation != null) {
+                    if (remote != null) for (key in extras.keySet()) put(key, extras.getInt(key))
+                    if (rotation != null || remote != null) {
                         val battery = host.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                         if (battery?.hasExtra(BatteryManager.EXTRA_TEMPERATURE) == true) {
                             put("battery_deci_c", battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0))

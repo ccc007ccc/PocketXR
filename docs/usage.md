@@ -8,6 +8,10 @@ You need a rooted ARM64 phone running Android 10+ and a Quest headset. Install y
 2. **Enable**: back up your data and close the game. Open PocketXR → VRChat → Home → **Enable direct launch**. Grant root and wait for **Direct launch enabled**.
 3. **Play**: tap **Launch**. Open WiVRn on the headset and connect to the address shown on the phone. Enter the pairing code on first use. Next time, tap the VRChat icon on your phone.
 
+**To choose a codec**, connect with WiVRn once and open **Stream → Video codec**. Auto prefers H.265. The list shows compatible formats for this phone and the last headset. AV1 requires hardware support at both ends. Save and restart the game, then check the active codec while streaming. The separate stereo bitrate target takes effect when saved during play.
+
+**To update PocketXR**, install the new direct launch build signed with the same key. PocketXR automatically refreshes the bundled adapters for games with direct launch enabled. It keeps the original backup and defers changes while the game is running. Some phones block the update broadcast. To use the new libraries on the first run, tap **Launch** in PocketXR. Starting from the game icon may use the previous libraries once. PocketXR checks again when the game process exits.
+
 **Before updating the game or removing PocketXR**, close the game, tap **Home → Restore** and confirm. If it fails, keep the app and backups. Do not delete files manually.
 
 ## Troubleshooting

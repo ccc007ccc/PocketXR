@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../stream_metrics.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -36,6 +37,7 @@ void pxr_alvr_stop(pxr_alvr_handle *);
 bool pxr_alvr_connected(const pxr_alvr_handle *);
 uint64_t pxr_alvr_generation(const pxr_alvr_handle *);
 uint64_t pxr_alvr_video_drops(const pxr_alvr_handle *);
+void pxr_alvr_metrics(const pxr_alvr_handle *, struct PocketXRStreamMetrics *);
 uint32_t pxr_alvr_protocol(const pxr_alvr_handle *);
 void pxr_alvr_set_enabled(pxr_alvr_handle *,bool);
 bool pxr_alvr_begin_frame(pxr_alvr_handle *,int,uint64_t);

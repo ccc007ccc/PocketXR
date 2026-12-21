@@ -47,6 +47,7 @@
     <string name="setup_timeout">操作超时，请在游戏退出后重新检查</string>
     <string name="busy">游戏仍在运行。请先完全退出游戏。</string>
     <string name="locked">另一项直启操作正在进行</string>
+    <string name="update_deferred">直启库待更新。游戏退出且其他操作完成后会自动重试，也可点「启动游戏」重试。</string>
     <string name="version_mismatch">当前安装包不匹配，暂不支持这个版本</string>
     <string name="conflict">原库或备份校验失败，请保留现有安装和数据</string>
     <string name="audio_mismatch">手机音频接口与已验证版本不匹配</string>
@@ -79,7 +80,7 @@
     <string name="enable_direct">启用直启</string>
     <string name="root_check">用 root 检查</string>
     <string name="restore_title">还原游戏原始库？</string>
-    <string name="enable_warning">请先退出游戏。PocketXR 将使用 root 备份并切换游戏的 XR、平台和音频库。原 APK、签名和存档保留。卸载 PocketXR 前请先还原。</string>
+    <string name="enable_warning">请先退出游戏。PocketXR 将使用 root 备份并切换游戏的 XR、平台和音频库。以后升级 PocketXR 时会自动同步直启库。原 APK、签名和存档保留。卸载 PocketXR 前请先还原。</string>
     <string name="restore_warning">请先退出游戏。还原后桌面图标会加载原版 Quest 库，无法通过 PocketXR 串流。</string>
     <string name="enable">启用</string>
     <string name="confirm_restore">确认还原</string>
@@ -181,9 +182,16 @@
     <string name="preview_right">复用右眼画面，等比缩小显示。保存后在线更新。</string>
     <string name="preview_both">左右眼同时显示，GPU 和耗电开销更高。保存后在线更新。</string>
     <string name="preview_auto">合成超时时自动降低预览帧率，稳定后恢复。头显目标刷新率保持不变。</string>
+    <string name="video_codec">视频编码</string>
+    <string name="codec_connect">先用 WiVRn 连接一次，之后可手动选择双方支持的格式。</string>
+    <string name="codec_hint">按上次连接的头显和当前分辨率列出可用格式。自动优先 H.265。保存后重启游戏生效。</string>
+    <string name="codec_packed">ALVR 和 ALXR 仅使用 H.265。</string>
+    <string name="codec_active">当前使用 %1$s</string>
+    <string name="codec_fallback">已选的 %1$s 暂不可用，连接时将自动选择兼容格式。</string>
+    <string name="codec_size_error">当前尺寸没有兼容的硬件编码器。请降低渲染比例或检查头显的解码设置。</string>
     <string name="total_bitrate">双眼总码率</string>
     <string name="bitrate_rejected">编码器未接受新码率，下次连接时重试</string>
-    <string name="bitrate_live">串流中保存即可更新码率，无需重启游戏</string>
+    <string name="bitrate_live">保存后在线更新编码目标，实际码率随画面变化。</string>
     <string name="address">ALVR / ALXR 头显 IPv4</string>
     <string name="discovery">自动发现</string>
     <string name="address_hint">留空时在局域网自动发现</string>
@@ -225,6 +233,12 @@
     <string name="raise">提高%1$s</string>
     <string name="eye_stream">当前每眼串流 · %1$d Hz</string>
     <string name="eye_target">每眼渲染目标 · %1$d%%</string>
+    <string name="client_metrics">"头显 %1$s  ·  网络 %2$s  ·  解码 %3$s"</string>
+    <string name="stream_metrics">实时串流</string>
+    <string name="queue_metrics">"排队 %1$d 帧  ·  等待 %2$s  ·  发送 %3$s"</string>
+    <string name="client_timing">"往返 %1$s  ·  解码队列 %2$s  ·  全链路 %3$s"</string>
+    <string name="input_timing">"提交峰值 %1$s  ·  GPU 等待峰值 %2$s"</string>
+    <string name="loss_metrics">"上秒跳过 %1$d 帧  ·  本次连接丢包事件 %2$d 次"</string>
     <string name="application_fps">应用提交 %1$d fps</string>
     <string name="compositor_fps">"合成新画面 %1$d fps  ·  复用 %2$d fps"</string>
     <string name="drops">本次连接已丢弃 %1$d 张编码图像</string>
@@ -235,7 +249,7 @@
     <string name="mic_summary">"麦克风 %1$s  ·  振动 %2$d%%"</string>
     <string name="eye_mp">"每眼渲染  ·  %1$s MP"</string>
     <string name="eye_size">"每眼串流  ·  %1$d × %2$d  ·  %3$d Hz"</string>
-    <string name="pixel_rate">"双眼编码目标  ·  %1$d MP/s  ·  HEVC"</string>
+    <string name="pixel_rate">"双眼编码目标  ·  %1$d MP/s"</string>
     <string name="active_bitrate">"当前目标 %1$d Mbps  ·  实际 %2$s Mbps"</string>
     <string name="queue_time">按 %1$d Hz 计算，满队列约 %2$d ms</string>
     <string name="wivrn_size">"WiVRn  ·  %1$d × %2$d × 双路"</string>

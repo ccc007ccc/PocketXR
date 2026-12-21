@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from preview_game_capture import DECODER_THREADS, decode_frame, capture_location
+from preview_game_capture import DECODER_THREADS, decode_frame, capture_location, video_path
 
 
 def require(condition, message):
@@ -71,7 +71,9 @@ def encoder_timing(packets, frames, hz):
             'steady_p95_ms': round(steady[math.ceil(len(steady) * 0.95) - 1] / 1e6, 3)}
 
 
-def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_remote=False, require_interaction=False):
+def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_remote=False,
+           require_interaction=False, video_only=False):
+    require(not (video_only and require_interaction), 'Video-only checks cannot verify interaction')
     scene = read_json(directory / 'run-summary.json')
     compositor = read_json(directory / 'compositor-summary.json')
     require(scene.get('success') is True, 'OpenXR scene did not complete')
@@ -114,8 +116,9 @@ def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_
                 require(len(pose) == 7 and all(math.isfinite(v) for v in pose), 'Invalid controller pose')
                 if control['pose_valid']:
                     require(abs(sum(v * v for v in pose[3:]) - 1) < 0.01, 'Controller orientation is not normalized')
-        require(controllers == scene['valid_controller_frames'] and min(controllers) > 0,
-                'Both controller poses were not verified')
+        require(controllers == scene['valid_controller_frames'], 'Controller counts do not match')
+        if not video_only:
+            require(min(controllers) > 0, 'Both controller poses were not verified')
         require(sum(row['input_changes'] for row in applications) == scene['input_changes']
                 and sum(row['haptic_requests'] for row in applications) == scene['haptic_requests'],
                 'Input or haptic statistics do not match the application journal')
@@ -130,7 +133,7 @@ def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_
         backend = capture_location(directory)[1].get('backend', 'wivrn')
         stats = transport.get('wivrn' if backend == 'wivrn' else 'alvr_family', transport)
         required = ['tracking_packets', 'video_frames_sent', 'feedback_packets']
-        if require_interaction or backend == 'wivrn':
+        if require_interaction or (backend == 'wivrn' and not video_only):
             required.append('input_values')
         require(all(stats.get(key, 0) > 0 for key in required),
                 'Missing transport evidence: ' + ', '.join(k for k in required if not stats.get(k)))
@@ -178,7 +181,7 @@ def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_
             require(statistics['submitted'] == count == statistics['output'] and statistics['eos']
                     and statistics['unmatched_pts'] == 0, f'Eye {eye}: incomplete encoded stream')
             base = 'stereo' if stereo else f'eye-{eye}'
-            video = stream_directory / (base + '.hevc')
+            video = video_path(stream_directory, base, metadata)
             decode_timeout = max(180, math.ceil(count / 20))
             probe = command(['ffprobe', '-v', 'error', '-threads', str(DECODER_THREADS), '-count_frames', '-select_streams', 'v:0',
                              '-show_entries', 'stream=codec_name,width,height,nb_read_frames',
@@ -187,6 +190,8 @@ def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_
             streams = json.loads(probe.stdout)['streams']
             require(len(streams) == 1 and int(streams[0]['nb_read_frames']) == count,
                     f'Eye {eye}: decoded frame count does not match submissions')
+            expected_codec = {'.hevc': 'hevc', '.h264': 'h264', '.obu': 'av1'}[video.suffix]
+            require(streams[0]['codec_name'] == expected_codec, f'Eye {eye}: wrong video codec')
             require((streams[0]['width'], streams[0]['height']) == (expected_size[0] * (2 if stereo else 1), expected_size[1]),
                     f'Eye {eye}: unexpected image dimensions')
             packets = read_rows(stream_directory / (base + '-packets.jsonl'))
@@ -230,6 +235,7 @@ def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_
             eyes.append({'eye': eye, 'decoded_frames': count, 'content_checks': checks, 'sample_span_seconds': span,
                          'unlatched_source_samples': unlatched})
     result = {'success': True, 'api': api, 'mode': scene['mode'], 'array_swapchain': scene['array_swapchain'],
+              'video_only': video_only,
               'application_frames': scene['frames'], 'rendered_frames': scene['rendered'],
               'unique_latched_application_frames': len(latched),
               'reference_transfer': 'linear_to_srgb' if transform else 'legacy_direct',
@@ -242,7 +248,7 @@ def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_
     if scene.get('reentry_success') is not None:
         require(scene['reentry_success'] is True, 'Scene did not successfully reenter the runtime')
         result['reentry'] = verify(directory / 'reentry', minimum_psnr, minimum_samples, minimum_seconds,
-                                   require_remote, require_interaction)
+                                   require_remote, require_interaction, video_only)
     (directory / 'runtime-verification.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 
@@ -255,11 +261,12 @@ def main():
     parser.add_argument('--minimum-seconds', type=int, default=0)
     parser.add_argument('--require-remote', action='store_true')
     parser.add_argument('--require-interaction', action='store_true')
+    parser.add_argument('--video-only', action='store_true', help='Allow inactive controllers. Keep all image, pose and codec checks.')
     arguments = parser.parse_args()
     require(math.isfinite(arguments.minimum_psnr) and arguments.minimum_psnr > 0
             and arguments.minimum_samples >= 1 and arguments.minimum_seconds >= 0, 'Invalid verification thresholds')
     result = verify(arguments.directory.resolve(), arguments.minimum_psnr, arguments.minimum_samples,
-                    arguments.minimum_seconds, arguments.require_remote, arguments.require_interaction)
+                    arguments.minimum_seconds, arguments.require_remote, arguments.require_interaction, arguments.video_only)
     print(json.dumps(result))
 
 

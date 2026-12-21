@@ -161,6 +161,31 @@ class OffscreenRunner : OffscreenSuite() {
             }
             check(seed.commit())
             check(original == GameProfile.from(StreamProfiles.read(isolated, VRCHAT)))
+            check(GameProfile.from(StreamProfiles.read(isolated,game)).codec==0)
+            val headset=StreamProfiles.read(isolated,game).apply { putInt("wivrn_decoders",VideoCodecs.ALL) }
+            StreamProfiles.headset(isolated,game,headset)
+            check(Panel.read(isolated,game).decoders==VideoCodecs.ALL)
+            val codecs=VideoCodecs.available(1548,1656,false,VideoCodecs.ALL)
+            check(VideoCodecs.available(1548,1656,false,VideoCodecs.AVC)==(codecs and VideoCodecs.AVC))
+            display(412,892,{ TestConsole(game,2) }) {
+                click("WiVRn")
+                await { has("视频编码 · 自动") }
+                for((id,label) in listOf(1 to "H.265",2 to "H.264",4 to "AV1")) {
+                    check(main { has("视频编码 · $label") } == (codecs and id != 0))
+                }
+                if(codecs and VideoCodecs.AVC!=0) {
+                    click("视频编码 · H.264")
+                    click("保存")
+                    await { StreamProfiles.read(isolated,game).getInt("video_codec")==VideoCodecs.AVC }
+                    check(GameProfile.from(StreamProfiles.read(isolated,game)).follow)
+                    click("视频编码 · 自动")
+                }
+                click("ALVR")
+                await { !has("视频编码 · H.264") && !has("视频编码 · AV1") }
+                click("保存")
+                await { StreamProfiles.read(isolated,game).getInt("backend_id")==1 }
+            }
+            StreamProfiles.save(isolated,game,GameProfile(follow=true).bundle())
             var command: Command? = null
             display(412, 892, { TestConsole(SCENE, 0) }, language = "en") {
                 await { has("Presets") }
@@ -260,7 +285,7 @@ class OffscreenRunner : OffscreenSuite() {
                 val actual = GameProfile.from(StreamProfiles.read(isolated, game))
                 check(actual == GameProfile(89,90,41,2,"192.0.2.10",3,2,95,10,false,false,true,preview=2)) { "Setting round trip failed $actual" }
                 for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
-                    actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
+                    actual.copy(codec=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
                     val error = runCatching { StreamProfiles.save(isolated, game, invalid.bundle()) }.exceptionOrNull()
                     check(error is IllegalArgumentException)
                     check(actual == GameProfile.from(StreamProfiles.read(isolated, game)))
@@ -293,17 +318,32 @@ class OffscreenRunner : OffscreenSuite() {
             check(reply?.getInt("phone_preview",-1)==StreamProfiles.preview(targetContext,targetContext.packageName))
             check(Session.read(targetContext.packageName) == Session("ALVR",1548,1656,72,38900,2400,72,2,
                 previewMode=2,previewFps=12,previewLimit=12))
+            data.putInt("active_codec",VideoCodecs.HEVC)
             data.putInt("fresh_fps", 54)
             data.putInt("app_fps", 60)
+            data.putInt("client_fps", 49)
+            data.putInt("network_us", 6720)
+            data.putInt("decode_us", 8120)
+            data.putInt("loss_events", 3)
+            data.putInt("input_skips", 4)
             data.putInt("reuse_fps", 18)
             resolver.call(broker, "session_sample", "alvr", data)
             check(Session.read(game) == null)
             display(1280, 800, { TestConsole(targetContext.packageName, 2) }) {
                 await { has("合成新画面 54 fps  ·  复用 18 fps") }
                 await { has("应用提交 60 fps") }
+                await { has("头显 49 fps  ·  网络 6.7 ms  ·  解码 8.1 ms") }
+                check(Session.read(targetContext.packageName)?.lossEvents == 3)
+                check(Session.read(targetContext.packageName)?.codec == VideoCodecs.HEVC)
                 await { has("本次连接已丢弃 2 张编码图像") }
                 await { has("手机预览  ·  双眼 12 fps  ·  已降至 12 fps 上限") }
                 shot("live-sample")
+                for (fps in listOf(0, -1)) {
+                    data.putInt("client_fps", fps)
+                    resolver.call(broker, "session_sample", "alvr", data)
+                    val status = if (fps == 0) "0 fps" else "—"
+                    await { has("头显 $status  ·  网络 6.7 ms  ·  解码 8.1 ms") }
+                }
                 resolver.call(broker, "session_sample", "", null)
                 await { has("未连接") }
             }

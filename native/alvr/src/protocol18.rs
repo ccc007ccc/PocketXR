@@ -231,6 +231,7 @@ pub async fn session(
                         .saturating_add(report.average_transport_latency)
                         .saturating_add(report.average_decode_latency.min(u32::MAX as u64) as u32)
                         .saturating_add(report.idle_time);
+                    ctx.timings.lock().unwrap().report18(&report);
                     let _ = sync_tx.try_send(report);
                     ctx.notify.notify_one();
                 }
@@ -270,14 +271,14 @@ pub async fn session(
                 sender.send_buffer_mut(&mut control_buffer).await?;
                 keepalive = std::time::Instant::now();
             }
-            let queues = ctx.take_queues();
-            for bytes in queues.audio {
+            let (picture, sounds, vibrations) = ctx.queues.lock().unwrap().take_pending();
+            for bytes in sounds {
                 audio_buffer.encode(&())?.extend_from_slice(&bytes);
                 audio.send_buffer_ref(&mut audio_buffer).await?;
                 ctx.speaker_sent
                     .fetch_add((bytes.len() / 4) as u64, Ordering::Relaxed);
             }
-            for packet in queues.haptics {
+            for packet in vibrations {
                 let path = common18::hash_string(if packet.hand == 0 {
                     "/user/hand/left/output/haptic"
                 } else {
@@ -292,7 +293,8 @@ pub async fn session(
                 haptics.send_buffer_ref(&mut haptic_buffer).await?;
                 ctx.haptics_sent.fetch_add(1, Ordering::Relaxed);
             }
-            for mut packet in queues.video {
+            if let Some(mut packet) = picture {
+                let begin = now_ns();
                 if packet.flags & 1 != 0 {
                     normalize_idr(&mut packet.bytes);
                     let mut bytes = ctx.codec.lock().unwrap().clone();
@@ -325,7 +327,11 @@ pub async fn session(
                     video_buffer.encode(&header)?.extend_from_slice(bytes);
                     video.send_buffer_ref(&mut video_buffer).await?;
                 }
-                ctx.video_sent.fetch_add(1, Ordering::Relaxed);
+                ctx.sent(&packet, begin);
+                // Notify coalesces permits. Never sleep while another picture
+                // is queued, and yield to the tracking and control futures.
+                tokio::task::yield_now().await;
+                continue;
             }
             tokio::select! {_=ctx.notify.notified()=>{},_=tokio::time::sleep(Duration::from_millis(500).saturating_sub(keepalive.elapsed()))=>{}}
         }

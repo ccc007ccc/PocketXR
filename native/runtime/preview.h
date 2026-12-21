@@ -45,6 +45,6 @@ public:
     PhonePreview& operator=(const PhonePreview&)=delete;
     bool begin(const PhoneOutput& output,int fps=24);
     void copy_eye(int eye,int width,int height,bool side_by_side);
-    void publish(); // after the compositor's existing glFinish
+    void publish(); // Called in the producer's GL context after both copies.
     uint64_t presented() const;
 };

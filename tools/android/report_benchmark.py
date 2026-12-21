@@ -23,20 +23,91 @@ def percentiles(values):
     return {f'p{percent}': round(values[(len(values)-1)*percent//100], 3) for percent in (50, 95, 99)}
 
 
+def stage_timings(feedback):
+    # Each dict has already been merged by connection, eye and picture.
+    # Network spans cross clocks and include packetization and reassembly.
+    stages = {
+        'encode': ('encode_begin', 'encode_end'),
+        'output_to_send': ('encode_end', 'send_begin'),
+        'send_to_last_packet': ('send_begin', 'received_last_packet'),
+        'decode': ('sent_to_decoder', 'received_from_decoder'),
+        'decoded_to_first_blit': ('received_from_decoder', 'blitted'),
+        'first_blit_to_predicted_display': ('blitted', 'predicted_display_time'),
+    }
+    results = {}
+    for name, (start, end) in stages.items():
+        samples = [(r[end]-r[start])/1e6 for r in feedback.values()
+                   if 0 < r.get(start, 0) <= r.get(end, 0)]
+        results[name] = {'samples': len(samples), 'ms': percentiles(samples)}
+    return results
+
+
+def stereo_feedback(slots, compositions, feedback=None):
+    # Ignore monocular feedback and mismatched pairs. Count a source once
+    # even when it was encoded multiple times or reprojected by the client.
+    sources = {c['frame']: c.get('source_display_time_ns', 0) for c in compositions}
+    first = {}
+    for timestamp, eyes in sorted(slots.items()):
+        if 0 in eyes and eyes[0] == eyes.get(1):
+            first.setdefault(eyes[0], timestamp)
+    active = {}
+    for frame, timestamp in first.items():
+        if sources.get(frame):
+            active.setdefault(sources[frame], timestamp)
+    times = sorted(active.values())
+    span = (times[-1]-times[0])/1e9 if len(times)>1 else 0
+    # Subtract source submission spacing from the spacing seen at the
+    # headset. A pause in the game alone should not count as a stream stall.
+    # Use only consecutive, first-use stereo pairs with both timestamps.
+    excess = []
+    previous = None
+    for frame, timestamp in first.items():
+        if not sources.get(frame):
+            previous = None
+            continue
+        starts = [(feedback or {}).get((eye, frame), {}).get('encode_begin', 0) for eye in (0, 1)]
+        start = min(starts)
+        if previous and start > previous[1] and frame > previous[2]:
+            excess.append(max(0, (timestamp-previous[0])-(start-previous[1]))/1e6)
+        previous = (timestamp, start, frame) if start else None
+    return {
+        'feedback_display_slots': len(slots),
+        'unique_stereo_frames': len(first),
+        'unique_displayed_sources': len(times),
+        'source_display_span_seconds': round(span, 3),
+        'displayed_source_fps': round((len(times)-1)/span, 2) if span else None,
+        'displayed_source_intervals_ms': percentiles((b-a)/1e6 for a, b in zip(times, times[1:])),
+        'stereo_interval_excess_ms': percentiles(excess),
+        'stereo_intervals_compared': len(excess),
+        'stereo_intervals_over_50ms_excess': sum(value > 50 for value in excess),
+    }
+
+
 def summarize(directory, required_seconds):
     root = directory / 'runtime' if (directory / 'runtime').is_dir() else directory
     run = json.loads((directory / 'run-summary.json').read_text())
+    if run.get('image_check'):
+        raise RuntimeError('Image-only capture holds sampled frames. Run without --images to measure performance.')
     duration = run.get('elapsed_seconds', run.get('observation_seconds', 0))
     offline = run.get('offline_test', run.get('mode') == 'offline_test')
     feedback = {}
+    sessions = []
+    compositions = list(rows(root / 'compositor-frames.jsonl'))
     for file in sorted(root.glob('feedback-*.jsonl')):
+        slots = {}
+        eye_frames = {}
         for value in rows(file):
             key = (file.name, value['eye'], value['frame'])
+            if timestamp := value.get('predicted_display_time', 0):
+                slots.setdefault(timestamp, {})[value['eye']] = value['frame']
             merged = feedback.setdefault(key, {})
-            # Late partial feedback must not clear a previous completed phase.
+            eye_frames[key[1:]] = merged
+            # A repeated display must not inflate first-display latency.
             for field, timestamp in value.items():
-                if field not in ('eye', 'frame'):
-                    merged[field] = max(merged.get(field, 0), timestamp)
+                if field not in ('eye', 'frame') and timestamp > 0:
+                    merged[field] = min(merged.get(field, timestamp), timestamp)
+        if slots:
+            sessions.append(dict(journal=file.name, **stereo_feedback(slots, compositions, eye_frames)))
     decoded, displayed = [], []
     for value in feedback.values():
         start = value.get('encode_begin', 0)
@@ -44,7 +115,6 @@ def summarize(directory, required_seconds):
             decoded.append((value['received_from_decoder']-start)/1e6)
         if start > 0 and value.get('predicted_display_time', 0) >= start:
             displayed.append((value['predicted_display_time']-start)/1e6)
-    compositions = list(rows(root / 'compositor-frames.jsonl'))
     times = [value['display_time_ns'] for value in compositions]
     application_times = sorted({value['source_display_time_ns'] for value in compositions
                                 if value.get('source_display_time_ns', 0) > 0})
@@ -75,6 +145,10 @@ def summarize(directory, required_seconds):
         'unique_latched_application_frames': len(application_times),
         'latched_application_frame_intervals_ms': percentiles(intervals),
         'unique_feedback_frames': len(feedback),
+        'wivrn_display_sessions': sessions,
+        'wivrn_stages': stage_timings(feedback),
+        'swap_ms': percentiles(v['swap_ns']/1e6 for v in compositions if 'swap_ns' in v),
+        'input_queue_ms': percentiles(v['input_queue_ns']/1e6 for v in compositions if 'input_queue_ns' in v),
         'encode_submission_to_client_decoded_ms': percentiles(decoded),
         'encode_submission_to_predicted_display_ms': percentiles(displayed),
         'decoded_feedback_samples': len(decoded),

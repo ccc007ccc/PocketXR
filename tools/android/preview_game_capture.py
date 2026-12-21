@@ -12,7 +12,7 @@ DECODER_THREADS = max(1, min(8, os.cpu_count() or 1))
 
 
 def capture_location(directory):
-    if not any((directory / name).is_file() for name in ('eye-0.hevc', 'stereo.hevc', 'active-backend.json')):
+    if not any((directory / name).is_file() for name in ('eye-0.hevc', 'eye-0.h264', 'eye-0.obu', 'stereo.hevc', 'active-backend.json')):
         directory /= 'runtime'
     metadata_path = directory / 'active-backend.json'
     metadata = json.loads(metadata_path.read_text()) if metadata_path.is_file() else {}
@@ -24,11 +24,16 @@ def capture_location(directory):
     return directory, metadata
 
 
+def video_path(directory, base, metadata):
+    suffix = {1: '.hevc', 2: '.h264', 4: '.obu'}[metadata.get('active_codec', 1)]
+    return directory / (base + suffix)
+
+
 def decode_frame(directory, eye, output, frame=None):
     directory, metadata = capture_location(directory)
     stereo = (directory / 'stereo.hevc').is_file()
     base = 'stereo' if stereo else f'eye-{eye}'
-    video = directory / (base + '.hevc')
+    video = video_path(directory, base, metadata)
     size = video.stat().st_size
     rows = []
     lines = (directory / (base + '-packets.jsonl')).read_text().splitlines()
@@ -59,12 +64,12 @@ def decode_frame(directory, eye, output, frame=None):
     if [row['frame'] for row in selected] != list(range(key['frame'], target['frame'] + 1)):
         raise RuntimeError('Missing frames inside selected keyframe interval')
     configuration = [row for row in rows if row['flags'] & 2 and row['offset'] <= key['offset']]
-    if not configuration:
+    if not configuration and video.suffix != '.obu':
         raise RuntimeError('Missing codec configuration')
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='pocketxr-preview-') as temporary:
-        segment = Path(temporary) / 'segment.hevc'
+        segment = Path(temporary) / ('segment' + video.suffix)
         with video.open('rb') as source, segment.open('wb') as destination:
             for row in configuration:
                 source.seek(row['offset'])

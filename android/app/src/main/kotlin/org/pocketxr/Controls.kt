@@ -98,6 +98,8 @@ private fun Link(title:String, detail:String, icon:ImageVector, click:()->Unit) 
     HorizontalDivider()
 }
 
+private fun latency(us:Int) = if(us>0) "%.1f ms".format(Locale.ROOT,us/1000f) else "—"
+
 @Composable
 internal fun Readout(panel:Panel,p:GameProfile,live:Session?) {
     val active=live!=null
@@ -131,14 +133,16 @@ internal fun Readout(panel:Panel,p:GameProfile,live:Session?) {
             }
         }
         Spacer(Modifier.height(14.dp))
-        Caption(if(active) stringResource(R.string.eye_stream,live.hz) else stringResource(R.string.eye_target,p.scale))
+        val format=live?.let { codecLabel(it.codec) }.orEmpty()
+        Caption(if(active) stringResource(R.string.eye_stream,live.hz) + (if(format.isEmpty()) "" else "  ·  $format")
+            else stringResource(R.string.eye_target,p.scale))
         Text(if(active)"${live.width} × ${live.height}" else panel.resolution(p),
             color=TextMain,fontWeight=FontWeight.Bold,fontSize=if(LocalRoomy.current) 28.sp else 26.sp,lineHeight=34.sp)
         Spacer(Modifier.height(12.dp))
         HorizontalDivider()
         Spacer(Modifier.height(12.dp))
         val metrics=if(active) listOf(stringResource(R.string.encoder_fps) to "${live.fps} fps",stringResource(R.string.encoder_rate) to "%.1f Mbps".format(Locale.ROOT,live.kbps/1000f),
-            stringResource(R.string.encoder_time) to if(live.timeUs>0)"%.1f ms".format(Locale.ROOT,live.timeUs/1000f) else "—")
+            stringResource(R.string.encoder_time) to latency(live.timeUs))
             else listOf(stringResource(R.string.target_hz) to "${p.hz} Hz",stringResource(R.string.total_rate) to "${p.mbps} Mbps",stringResource(R.string.protocol) to p.protocol)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             metrics.forEachIndexed { index, (title,value) ->
@@ -150,6 +154,9 @@ internal fun Readout(panel:Panel,p:GameProfile,live:Session?) {
             }
         }
         if(live!=null) {
+            val fps=if(live.clientFps>=0) "${live.clientFps} fps" else "—"
+            Caption(stringResource(R.string.client_metrics,fps,latency(live.networkUs),latency(live.decodeUs)),
+                Modifier.padding(top=9.dp),tint=if(live.clientFps>=0) Aqua else Muted)
             if(live.appFps>=0)
                 Caption(stringResource(R.string.application_fps,live.appFps),Modifier.padding(top=9.dp))
             if(live.freshFps>=0 && live.reuseFps>=0)
@@ -287,9 +294,51 @@ private fun Bitrate(p:GameProfile,live:Session?,edit:(GameProfile)->Unit) {
 private fun validAddress(address:String) = address.isBlank() ||
     (android.net.InetAddresses.isNumericAddress(address.trim()) && !address.contains(':'))
 
+private fun codecLabel(id:Int) = when(id) {
+    VideoCodecs.HEVC -> "H.265"
+    VideoCodecs.AVC -> "H.264"
+    VideoCodecs.AV1 -> "AV1"
+    else -> ""
+}
+
+@Composable
+private fun VideoCodec(panel:Panel,p:GameProfile,live:Session?,edit:(GameProfile)->Unit) {
+    val packed=p.backend==1 || p.backend==2
+    val size=panel.video(p) ?: return
+    val remote=if(packed) VideoCodecs.HEVC else panel.decoders
+    val available=remember(size,packed,remote) {
+        VideoCodecs.available(if(packed) size.width*2 else size.width,size.height,packed,remote)
+    }
+    val ids=listOf(0,VideoCodecs.HEVC,VideoCodecs.AVC,VideoCodecs.AV1).filter { it==0 || available and it!=0 }
+    val current=codecLabel(live?.codec ?: 0)
+    val title=stringResource(R.string.video_codec)
+    Section(title,Lucide.Cpu,if(current.isEmpty()) "SDR" else stringResource(R.string.codec_active,current))
+    val auto=stringResource(R.string.automatic)
+    Choices(ids.map { if(it==0) auto else codecLabel(it) },ids.indexOf(p.codec).coerceAtLeast(0),title) {
+        edit(p.copy(codec=ids[it]))
+    }
+    Caption(stringResource(when {
+        remote==0 -> R.string.codec_connect
+        available==0 -> R.string.codec_size_error
+        packed -> R.string.codec_packed
+        else -> R.string.codec_hint
+    }),Modifier.padding(top=6.dp),tint=if(remote!=0 && available==0) Gold else Muted)
+    if(!packed && p.codec !in ids) Caption(stringResource(R.string.codec_fallback,codecLabel(p.codec)),tint=Gold)
+    if(p.backend==3) Caption(stringResource(R.string.codec_packed))
+}
+
 @Composable
 internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,live:Session?) {
+    if(live!=null) {
+        Section(stringResource(R.string.stream_metrics),Lucide.Activity,live.name)
+        Caption(stringResource(R.string.queue_metrics,live.queueDepth,latency(live.queueUs),latency(live.sendUs)))
+        Caption(stringResource(R.string.client_timing,latency(live.rttUs),latency(live.decoderQueueUs),latency(live.pipelineUs)))
+        Caption(stringResource(R.string.input_timing,latency(live.swapPeakUs),latency(live.fencePeakUs)))
+        Caption(stringResource(R.string.loss_metrics,live.inputSkips,live.lossEvents),
+            tint=if(live.inputSkips>0 || live.lossEvents>0) Gold else Muted)
+    }
     QuickProtocol(p,edit)
+    VideoCodec(panel,p,live,edit)
     if(p.backend!=0) {
         val valid=validAddress(p.address)
         OutlinedTextField(p.address,{edit(p.copy(address=it.filter{c->c.isDigit()||c=='.'}.take(15)))},
@@ -300,7 +349,7 @@ internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,
         Section(stringResource(R.string.transport),Lucide.Network)
         Choices(listOf(stringResource(R.string.udp),stringResource(R.string.tcp)),if(p.tcp)1 else 0,stringResource(R.string.transport_mode)){edit(p.copy(tcp=it==1))}
     }
-    Section(stringResource(R.string.buffering),Lucide.Layers,"HEVC · SDR")
+    Section(stringResource(R.string.buffering),Lucide.Layers)
     Bitrate(p,live,edit)
     Tune(stringResource(R.string.queue),p.queue,stringResource(R.string.frames),1..4){edit(p.copy(queue=it))}
     Caption(stringResource(R.string.queue_time,p.hz,(1000f*p.queue/p.hz).roundToInt()))

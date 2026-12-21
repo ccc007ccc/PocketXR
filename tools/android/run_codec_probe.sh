@@ -2,8 +2,8 @@
 # Run the Android/Bionic probe on the phone; compilation belongs in Ubuntu.
 set -u
 
-if [ "$#" -ne 2 ] && [ "$#" -ne 8 ]; then
-    printf 'Usage: sh run_codec_probe.sh PROBE OUTPUT_DIR [MIME WIDTH HEIGHT FPS SECONDS STREAMS]\n' >&2
+if [ "$#" -ne 2 ] && [ "$#" -ne 8 ] && [ "$#" -ne 9 ]; then
+    printf 'Usage: sh run_codec_probe.sh PROBE OUTPUT_DIR [MIME WIDTH HEIGHT FPS SECONDS STREAMS [TOTAL_MBPS]]\n' >&2
     exit 2
 fi
 if [ ! -x /system/bin/getprop ]; then
@@ -18,7 +18,7 @@ if [ ! -x "$pocketxr_probe" ]; then
     exit 2
 fi
 pocketxr_seconds=6
-if [ "$#" -eq 6 ]; then pocketxr_seconds=$5; fi
+if [ "$#" -ge 6 ]; then pocketxr_seconds=$5; fi
 case "$pocketxr_seconds" in ''|*[!0-9]*) exit 2 ;; esac
 if [ "$pocketxr_seconds" -lt 1 ] || [ "$pocketxr_seconds" -gt 30 ]; then exit 2; fi
 pocketxr_limit=$(expr "$pocketxr_seconds" + 10)

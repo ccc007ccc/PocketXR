@@ -21,6 +21,7 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using Incoming = wivrn::to_headset::packets;
 using Control = wivrn::typed_socket<wivrn::TCP, Incoming, wivrn::from_headset::packets>;
+using Stream = wivrn::typed_socket<wivrn::UDP, Incoming, wivrn::from_headset::packets>;
 static int64_t now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
@@ -54,6 +55,7 @@ struct StateDirectory {
 
 class Client {
     Control control;
+    Stream stream{-1};
     Incoming receive(std::chrono::milliseconds timeout = 5000ms) {
         const auto deadline = Clock::now() + timeout;
         while (Clock::now() < deadline) {
@@ -114,7 +116,7 @@ public:
         value.sin6_port = htons(9757);
         return value;
     }
-    Client(crypto::key &key, const std::string &pin, bool paired) : control(address()) {
+    Client(crypto::key &key, const std::string &pin, bool paired, bool udp=false, bool av1_only=false) : control(address()) {
         control.send(wivrn::from_headset::crypto_handshake{
             .protocol_version = wivrn::protocol_version,
             .public_key = key.public_key(), .name = "PocketXR explicit loopback probe"});
@@ -134,13 +136,22 @@ public:
         secrets keys{key, server_key, paired ? "000000" : pin};
         control.set_aes_key_and_ivs(keys.control_key, keys.control_iv_to_headset, keys.control_iv_from_headset);
         control.send(wivrn::from_headset::crypto_handshake{});
-        handshake_packet<wivrn::to_headset::handshake>();
-        control.send(wivrn::from_headset::handshake{}); // Explicit TCP-only loopback.
+        auto port=handshake_packet<wivrn::to_headset::handshake>().stream_port;
+        if(udp) {
+            stream=Stream();
+            auto remote=address();
+            remote.sin6_port=htons(port);
+            stream.connect(remote);
+            stream.set_aes_key_and_ivs(keys.stream_key,keys.stream_iv_header_to_headset,keys.stream_iv_header_from_headset);
+            stream.send(wivrn::from_headset::handshake{});
+        } else control.send(wivrn::from_headset::handshake{});
         handshake_packet<wivrn::to_headset::handshake>();
         wivrn::from_headset::headset_info_packet info{};
         info.render_eye_width = info.stream_eye_width = 1280;
         info.render_eye_height = info.stream_eye_height = 1280;
         info.available_refresh_rates = {72};
+        if(udp) info.supported_codecs={{wivrn::av1,false},{wivrn::h264,false},{wivrn::raw,false}};
+        if(av1_only) info.supported_codecs={{wivrn::av1,false}};
         info.speaker = wivrn::from_headset::headset_info_packet::audio_description{2, 48000};
         info.microphone = wivrn::from_headset::headset_info_packet::audio_description{1, 48000};
         info.system_name = "phone-only synthetic loopback";
@@ -155,7 +166,10 @@ public:
         }
         throw std::runtime_error("Expected loopback packet not received");
     }
-    template<class Server> void synchronize(Server &server) {
+    template<class Server> void synchronize(Server &server, wivrn::video_codec expected=wivrn::h265) {
+        auto video=take<wivrn::to_headset::video_stream_description>();
+        require(video.codec[0]==expected && video.codec[1]==expected && video.codec[2]==wivrn::raw,
+                "Wire codec mismatch");
         auto audio = take<wivrn::to_headset::audio_stream_description>();
         require(audio.speaker && audio.microphone && audio.speaker->sample_rate == 48000 &&
                 audio.speaker->num_channels == 2 && audio.microphone->sample_rate == 48000 &&
@@ -186,6 +200,84 @@ public:
     void close() { ::shutdown(control.get_fd(), SHUT_RDWR); }
     void recenter(int64_t id,bool valid=true) { tracking(id,valid); }
     void tracking_update() { tracking(); }
+    void check_video(PocketXRStream &server) {
+        using Shard=wivrn::to_headset::video_stream_data_shard;
+        const bool udp=stream.get_fd()>=0;
+        for(int frame=0;frame<2;++frame) {
+            std::vector<uint8_t> bytes(frame ? 39997 : 1210);
+            for(size_t i=0;i<bytes.size();++i) bytes[i]=i%251;
+            PocketXRStream::Views views{};
+            views.display_time=now_ns();
+            views.pose[1].position.x=.032f;
+            views.foveation[0].x={1280};
+            require(server.begin_frame(frame,views),"Frame setup failed");
+            const auto now=now_ns();
+            server.encoded({0,frame,0,now-1000,now,1,bytes.data(),bytes.size()});
+            size_t offset=0;
+            for(unsigned part=0;offset<bytes.size();++part) {
+                Shard shard{};
+                if(udp) {
+                    auto packet=stream.receive_pending();
+                    if(!packet) {
+                        pollfd fd{stream.get_fd(),POLLIN,0};
+                        require(::poll(&fd,1,1000)==1,"Missing UDP shard");
+                        packet=stream.receive();
+                    }
+                    require(packet.has_value(),"Empty UDP packet");
+                    shard=std::get<Shard>(std::move(*packet));
+                    require(wivrn::serialized_size(shard)+1+8+8+40<=1500,"Oversize UDP packet");
+                } else shard=take<Shard>();
+                require(shard.frame_idx==uint64_t(frame) && shard.stream_item_idx==0 && shard.shard_idx==part,
+                        "Video sequence changed");
+                require(shard.view_info.has_value()==(part==0) &&
+                    (part || (shard.view_info->pose[1].position.x==.032f &&
+                              shard.view_info->foveation[0].x==views.foveation[0].x)),"Damaged view metadata");
+                require(!shard.payload.empty() && offset+shard.payload.size()<=bytes.size() &&
+                    std::equal(shard.payload.begin(),shard.payload.end(),bytes.begin()+offset),"Video corruption");
+                offset+=shard.payload.size();
+                require(shard.timing_info.has_value()==(offset==bytes.size()),"Incorrect last shard");
+                if(shard.timing_info) require(shard.timing_info->encode_end-shard.timing_info->encode_begin==1000,
+                                              "Incorrect encode time");
+            }
+        }
+        if(!udp) return;
+        // No subsequent datagram to trigger POLLIN for the end of the batch.
+        std::array<wivrn::serialization_packet,16> packets;
+        std::array<wivrn::from_headset::feedback,16> reports{};
+        for(size_t i=0;i<reports.size();++i) {
+            auto &f=reports[i];
+            f.frame_index=i+1;
+            f.encode_begin=1'000'000;
+            f.send_begin=5'000'000;
+            f.received_last_packet=f.sent_to_decoder=10'000'000;
+            f.received_from_decoder=16'000'000;
+            f.blitted=19'000'000;
+            f.displayed=25'000'000;
+            Stream::serialize(packets[i],f);
+        }
+        // The wire send may encrypt borrowed spans in place.
+        auto other=reports.front();
+        stream.send_many_raw(packets);
+        until([&]{return server.metrics().feedback_packets==reports.size();},"UDP reports stranded in receive buffer");
+        auto m=server.metrics();
+        require(m.network_ns==5'000'000 && m.decode_ns==6'000'000 && m.decoder_queue_ns==3'000'000 &&
+                m.pipeline_ns==24'000'000 && !m.loss_events,"Incorrect headset metrics");
+        other.stream_index=1;
+        stream.send(wivrn::from_headset::feedback(other));
+        until([&]{return server.metrics().stereo_displays==1;},"Missing first stereo display");
+        other.times_displayed=2;
+        other.displayed+=11'000'000;
+        other.blitted+=11'000'000;
+        stream.send(wivrn::from_headset::feedback(other));
+        other.stream_index=0;
+        stream.send(wivrn::from_headset::feedback(other));
+        until([&]{return server.metrics().feedback_packets==reports.size()+3;},"Missing repeated displays");
+        m=server.metrics();
+        require(m.stereo_displays==1 && m.pipeline_ns==24'000'000 && m.decoder_queue_ns==3'000'000,
+                "Reprojection distorted stereo timing");
+        stream.send(wivrn::from_headset::feedback{.frame_index=17});
+        until([&]{return server.take_keyframe_request();},"Missing IDR request on remote loss");
+    }
 };
 
 #ifdef POCKETXR_AUTO_PROBE
@@ -201,7 +293,10 @@ int main(int argc,char **argv) {
         std::atomic<uint64_t> tracking=0;
         std::atomic<bool> valid=true;
         PocketXRBackendCallbacks cb{};
-        cb.configure_video=[&](auto &,auto &,auto &,const auto &) {++configured;};
+        cb.configure_video=[&](auto &,auto &,auto &,auto &peer) {
+            ++configured;
+            if(peer.wivrn_decoders) peer.encoder.codec=pocketxr::choose_codec(0,7,peer.wivrn_decoders);
+        };
         cb.commit_video=[&](const auto &){++committed;};
         cb.connection=[&](bool value) {if(value) ++connected;};
         cb.tracking=[&](const auto &pose) {
@@ -258,8 +353,9 @@ int main(int argc,char **argv) {
         auto key=crypto::key::generate_x448_keypair();
         until([&]{return server->name()=="auto";},"Discovery did not resume");
         std::this_thread::sleep_for(150ms);
-        Client client{key,server->pin(),false};
-        client.synchronize(*server);
+        Client client{key,server->pin(),false,false,true};
+        client.synchronize(*server,wivrn::av1);
+        require(server->video_encoder().codec==pocketxr::Codec::AV1,"Automatic protocol lost negotiated codec");
         require(server->name()=="wivrn" && server->generation()==3 && server->video_layout()==PocketXRVideoLayout::IndependentEyes,
                 "WiVRn did not resume after ALXR");
         require(configured==4 && committed==3 && connected==3 && valid,"Candidate leaked or overlapped");
@@ -312,6 +408,9 @@ int main(int argc, char **argv) {
         std::atomic<bool> accept_recenter{false};
         PocketXRRemoteCallbacks callbacks{};
         callbacks.speaker = true;
+        callbacks.configure_video=[](auto &,auto &,auto &,const auto &,int decoders) {
+            return pocketxr::choose_codec(0,3,decoders);
+        };
         callbacks.connection = [&](bool connected) { if (connected) ++connects; else ++disconnects; };
         callbacks.recenter = [&](int64_t id) {
             require(id>0,"Invalid recenter request ID");
@@ -329,8 +428,9 @@ int main(int argc, char **argv) {
         auto key = crypto::key::generate_x448_keypair();
         uint64_t speaker_frames = 0, haptics = 0;
         for (int round = 0; round < 2; ++round) {
-            Client client{key, server.pin(), round != 0};
-            client.synchronize(server);
+            Client client{key, server.pin(), round != 0, round==1};
+            client.synchronize(server,round ? wivrn::h264 : wivrn::h265);
+            client.check_video(server);
             accept_recenter=false;
             const auto recenter_id=now_ns();
             client.recenter(recenter_id,false);
@@ -390,7 +490,8 @@ int main(int argc, char **argv) {
         }
         server.stop();
         require(connects == 2 && disconnects >= 2, "Connection callbacks did not complete");
-        std::cout << "{\"success\":true,\"diagnostic_only\":true,\"mode\":\"phone_tcp_loopback\","
+        std::cout << "{\"success\":true,\"diagnostic_only\":true,\"mode\":\"phone_tcp_udp_loopback\","
+            "\"udp_batch_and_video_verified\":true,"
             "\"real_headset_verified\":false,\"encrypted_pairing\":true,\"paired_reconnect\":true,"
             "\"tcp_coalesced_audio_verified\":true,"
             "\"recenter_flag_and_retry_verified\":true,\"recenter_requests\":"<<recenter_requests<<","
