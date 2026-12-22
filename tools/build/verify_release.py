@@ -39,7 +39,8 @@ def verify(directory):
             paths = set(archive.namelist())
             missing = {f'lib/arm64-v8a/{lib}' for lib in required} - paths
             check(not missing, f'{name} missing {missing}')
-            check(not any(p.endswith(('.apk', '.obb', '.jks', '.key')) for p in paths),
+            check(not any(p.endswith(('.apk', '.obb', '.jks', '.key', '.p12', '.keystore',
+                                      'libpocketxr_original_oculusxr.so')) for p in paths),
                   f'Review unexpected payload in {name}')
             if module == 'receiver':
                 check('assets/ground.glb' in paths and 'assets/licenses/WiVRn' in paths and
@@ -50,16 +51,36 @@ def verify(directory):
                 check('assets/licenses/adblib.txt' in paths, 'Missing adblib notice')
         if directory:
             certs = subprocess.check_output(['apksigner', 'verify', '--print-certs', apk], text=True)
-            check(re.findall(r'^Signer #\d+ certificate SHA-256 digest: (\w+)$', certs, re.M) == [CERT],
+            # Build Tools 37 may prefix the signer with its signature scheme.
+            signers = re.findall(r'^(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest: ([0-9a-f]{64})$',
+                                 certs, re.M)
+            check(signers == [CERT],
                   f'Unexpected release signer for {name}')
             with apk.open('rb') as stream:
                 sums += hashlib.file_digest(stream, 'sha256').hexdigest() + '  ' + name + '\n'
         print(f'{package} {VERSION} ({CODE}) verified')
     if directory:
+        extras = directory / 'Source-extras.zip'
+        if extras.exists():
+            with ZipFile(extras) as archive:
+                paths = set(archive.namelist())
+                required = {'LICENSE', 'Cargo.lock', 'third_party/README.md', 'third_party/BSL-1.0.txt',
+                            'third_party/sources.json', 'generated/audio-proxy/exports.S',
+                            'generated/audio-proxy/exports.map', 'generated/unity-proxy/exports.S',
+                            'generated/unity-proxy/exports.map', 'generated/unity-proxy/device_flag.h'}
+                check(required <= paths and len(paths) == len(archive.namelist()), 'Invalid source archive')
+                check({'licenses/adblib.txt', 'licenses/receiver/WiVRn'} <= paths, 'Missing third-party notices')
+                for path in paths - required:
+                    check(path.startswith('licenses/') and '..' not in Path(path).parts and
+                          not path.endswith(('.so', '.apk', '.obb', '.p12', '.key', '.jks', '.keystore')) and
+                          b'\0' not in archive.read(path), f'Unexpected notice: {path}')
+                check(archive.testzip() is None, 'Corrupt source archive')
+            with extras.open('rb') as stream:
+                sums += hashlib.file_digest(stream, 'sha256').hexdigest() + '  Source-extras.zip\n'
         check((directory / 'SHA256SUMS').read_text() == sums, 'Missing or incorrect release checksums')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--signed', type=Path, help='Check the signed release directory and both checksums')
+    parser.add_argument('--signed', type=Path, help='Check the signed release directory and all checksums')
     verify(parser.parse_args().signed)

@@ -10,6 +10,7 @@ fi
 [ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ]
 output=artifacts/release/$tag
 python3 tools/build/verify_release.py --signed "$output"
-phone=$output/PocketXR.apk
-quest=$output/PocketXR-Receiver.apk
-exec gh release create "$tag" --verify-tag --title "PocketXR $version" --notes-file "$2" "$phone" "$quest" "$output/SHA256SUMS"
+notes=$2
+set -- "$output/PocketXR.apk" "$output/PocketXR-Receiver.apk" "$output/SHA256SUMS"
+if test -f "$output/Source-extras.zip"; then set -- "$@" "$output/Source-extras.zip"; fi
+exec gh release create "$tag" --verify-tag --title "PocketXR $tag" --notes-file "$notes" "$@"

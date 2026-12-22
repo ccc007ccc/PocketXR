@@ -2,7 +2,7 @@
 
 [简体中文](build.zh-CN.md) · [User guide](usage.md)
 
-Use the matching phone and headset APKs for the development build. Scene is a developer test app, not a game dependency.
+Use the phone and headset APKs from the [same release](https://github.com/ccc007ccc/PocketXR/releases/latest). Only developers need the Scene test app.
 
 ## Environment
 
@@ -62,7 +62,7 @@ Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAU
 
 With the direct inputs above, `sh tools/build/build_android.sh --release` builds, lints and checks the unsigned phone and receiver APKs. Do not distribute debug builds or private inputs.
 
-Maintainers can set `POCKETXR_KEYSTORE` and optionally `POCKETXR_KEY_ALIAS`, then run `sh tools/build/sign_release.sh` for the official signing identity. Both APKs and SHA256SUMS are stored together under `artifacts/release/vVERSION/`. After pushing the corresponding tag, `sh tools/build/publish_release.sh vVERSION release-notes.md` checks package names, versions, the pinned certificate and both checksums before creating a GitHub release. No build step publishes files.
+Maintainers can set `POCKETXR_KEYSTORE` and optionally `POCKETXR_KEY_ALIAS`, then run `sh tools/build/sign_release.sh` for the official signing identity. To include reviewed adapter sources and notices, set `POCKETXR_SOURCE_EXTRAS` to the path of the prepared Source-extras.zip before signing. The APKs, optional archive and SHA256SUMS are stored together under `artifacts/release/vVERSION/`. After pushing the corresponding tag, `sh tools/build/publish_release.sh vVERSION release-notes.md` checks package names, versions, the pinned certificate and all checksums before creating a GitHub release. No build step publishes files.
 
 ## Checks and recovery
 

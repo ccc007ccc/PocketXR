@@ -2,7 +2,7 @@
 
 [English](build.md) · [使用教程](usage.zh-CN.md)
 
-日常使用请直接[下载手机安装包](https://github.com/ccc007ccc/PocketXR/releases/latest/download/PocketXR.apk)。Scene 仅用于开发测试，游戏不依赖它。
+日常使用请从[同一版本](https://github.com/ccc007ccc/PocketXR/releases/latest)下载手机端和 Quest 接收端。Scene 仅用于开发测试，游戏不依赖它。
 
 ## 环境
 
@@ -69,7 +69,7 @@ cp /system/lib64/libaaudio.so private/device/libaaudio.so
 
 准备好上面的直启输入后执行 `sh tools/build/build_android.sh --release`。脚本同时构建手机端和头显端并运行 Lint。输出分别为 `android/app/build/outputs/apk/release/app-release-unsigned.apk` 和 `android/receiver/build/outputs/apk/release/receiver-release-unsigned.apk`。使用已获授权的同一正式密钥给两个包签名，校验包名、版本号和证书。仓库不保存签名密钥。正式证书 SHA-256 为 `45423ccc6e7abf8698aa98f9141ebe538716d82fadb2fb3bcad42ee593f87703`。发布 GitHub Release 时同时附上两个 APK 和 `SHA256SUMS`。构建脚本不会自行发布。
 
-维护者配置 `POCKETXR_KEYSTORE` 和可选的 `POCKETXR_KEY_ALIAS` 后执行 `sh tools/build/sign_release.sh`，两个包和 SHA256SUMS 保存在 `artifacts/release/v版本号/`。推送对应标签后，只有显式执行 `sh tools/build/publish_release.sh v版本号 release-notes.md` 才会验证证书、版本和校验和并创建 GitHub Release。
+维护者配置 `POCKETXR_KEYSTORE` 和可选的 `POCKETXR_KEY_ALIAS` 后执行 `sh tools/build/sign_release.sh`，如需附上已核对的适配器源码和许可，签名前把 `POCKETXR_SOURCE_EXTRAS` 指向准备好的 Source-extras.zip。两个包、可选源码附件和 SHA256SUMS 保存在 `artifacts/release/v版本号/`。推送对应标签后，只有显式执行 `sh tools/build/publish_release.sh v版本号 release-notes.md` 才会验证证书、版本和校验和并创建 GitHub Release。
 
 ## 验证与排错
 

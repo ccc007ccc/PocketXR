@@ -38,6 +38,16 @@ python3 tools/android/report_benchmark.py RUN
 python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-only
 ```
 
+### 自动码率
+
+`AUTO_RATE=true` 从手动码率切换到自动模式，依次请求 130、80、35 Mbps，最后恢复手动值。`AUTO_RATE=start` 直接以自动 150 Mbps 启动，再执行相同的在线切换。要求初始手动值大于 60 Mbps，至少运行 17 秒，不与其他参数切换测试合用。脚本检查编码器实际后端、接受目标、上限、头显反馈及单个编码段。低帧率源使用 OpenXR，不加 `--images`。
+
+```sh
+AUTO_RATE=start sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 75 90 90 20 hevc mediacodec
+AUTO_RATE=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 75 90 90 20 hevc v4l2
+SLOW_SOURCE=true AUTO_RATE=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 75 72 90 20 hevc mediacodec
+```
+
 ### 固定注视点渲染
 
 `GAME_FFR` 默认 0。0 到 4 对应关、低、中、高、极高。`LIVE_FFR=true` 需要至少 15 秒，会循环切换游戏渲染档位，并检查头显有画面、档位生效、编码器连续和最终关闭。`FFR_CHART=true` 需要 `--images`，仅在测试场景使用 4× MSAA 和单像素交替条纹。

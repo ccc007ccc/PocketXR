@@ -24,7 +24,12 @@ sign_apk() {
 }
 sign_apk app PocketXR.apk
 sign_apk receiver PocketXR-Receiver.apk
-(cd "$stage" && sha256sum PocketXR.apk PocketXR-Receiver.apk > SHA256SUMS)
+set -- PocketXR.apk PocketXR-Receiver.apk
+if test -n "${POCKETXR_SOURCE_EXTRAS:-}"; then
+    cp "$POCKETXR_SOURCE_EXTRAS" "$stage/Source-extras.zip"
+    set -- "$@" Source-extras.zip
+fi
+(cd "$stage" && sha256sum "$@" > SHA256SUMS)
 python3 tools/build/verify_release.py --signed "$stage"
 mv -T "$stage" "$output"
 trap - EXIT

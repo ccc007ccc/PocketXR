@@ -4,15 +4,19 @@
 
 You need a rooted ARM64 phone running Android 10+ and a Quest headset. Install your own **Quest** copy of VRChat `2026.4.2p3` (`1016070`) on the phone, not the mobile edition.
 
-These instructions apply to 0.4.0 development builds. Use WiVRn v26.11 with v0.3.0. In the development build, enable **Stream → Allow other streaming protocols**, save and restart the game to use WiVRn, ALVR or ALXR. Other clients may stutter, add latency or lack features.
+From v0.4.0, the phone accepts PocketXR Receiver by default. To use WiVRn, ALVR or ALXR, enable **Stream → Allow other streaming protocols**, save and restart the game. Other clients may stutter, add latency or lack features.
 
 1. **Install** PocketXR on the phone and the matching **PocketXR Receiver** APK on the headset. Join the same Wi-Fi network.
 2. **Enable**: back up your data and close the game. Open PocketXR → VRChat → Home → **Enable direct launch**. Grant root and wait for **Direct launch enabled**.
 3. **Play**: tap **Launch**. Open PocketXR Receiver on the headset and connect to the address shown on the phone. Enter the pairing code on first use. Next time, tap the VRChat icon on your phone.
 
-**In the development build**, open **Video** to set game and stream resolution separately. Restart the game to change its render target. By default the phone downsamples a 150% render to 100% before encoding and sends a 75% render at 75%. Turn off **Limit stream to headset resolution** to adjust the ceiling manually. Select **Quest** to send as much of the original image as the encoder allows and let the headset scale it. Saving changes during a PocketXR or WiVRn session may briefly pause the picture.
+Open **Video** to set game and stream resolution separately. Restart the game to change its render target. By default the phone downsamples a 150% render to 100% before encoding and sends a 75% render at 75%. Turn off **Limit stream to headset resolution** to adjust the ceiling manually. Select **Quest** to send as much of the original image as the encoder allows and let the headset scale it. Saving changes during a PocketXR or WiVRn session may briefly pause the picture. **Fixed foveated rendering** can reduce peripheral shading in supported Qualcomm GLES games.
 
-**To choose a codec**, connect with PocketXR Receiver once and open **Stream → Video codec**. Auto prefers H.265. The list shows compatible formats for this phone and the last headset. AV1 requires hardware support at both ends. The development build supports live codec and backend changes on PocketXR and WiVRn. Restart the game after saving these changes on v0.3.0. The separate stereo bitrate target takes effect when saved during play.
+**Bitrate** starts in manual mode. Enable **Video → Automatic bitrate** to set a target and a stereo limit, initially 100 and 200 Mbps. For a higher starting point, set the target to 150 Mbps and leave the limit at 200. Save during play to apply. The encoder target can drop below your preference during congestion. Turning automatic bitrate off restores your manual value.
+
+**My presets** lets you reuse video settings across games. Adjust the settings, tap **New** and enter a name. Select a preset and tap **Save** at the top to apply it to a game. Use the menu next to a preset to update, rename or delete it. Deleting a preset leaves saved game settings intact.
+
+**To choose a codec**, connect with PocketXR Receiver once and open **Stream → Video codec**. Auto prefers H.265. The list shows compatible formats for this phone and the last headset. AV1 requires hardware support at both ends. PocketXR and WiVRn support live codec and backend changes.
 
 **To choose an encoder backend**, open **Stream → Encoder backend**. Auto uses MediaCodec. To try **V4L2 (beta)**, select it and save. Start with PocketXR Receiver and H.265. H.264 also works. This option requires root access for PocketXR and has been tested with KernelSU on a OnePlus PJZ110 and Quest 3. AV1, ALVR, ALXR and unavailable drivers fall back to MediaCodec. Check the active backend on the same page while connected. Video defaults apply to games that follow them. Custom profiles retain their own settings.
 
@@ -29,5 +33,5 @@ Open **Tools → Import game from Quest**. Pick **From headset** to copy the ins
 - **Mismatch**: the game or system audio library is unsupported. Do not replace it manually.
 - **Platform login required**: sign in with your Meta account under **Tools → Quest account**.
 - **Cannot connect**: use the same non-guest Wi-Fi network and enter the phone address manually, port `9757`.
-- **Stuttering**: try 50% and 72 Hz under **Video**, save and restart the game.
+- **Stuttering** can have several causes. Compare game and headset frame rates on Home. Try automatic bitrate for network congestion or a lower stream limit for long encode times. Lower game render scale and restart if the game itself is slow.
 - **Coming from a developer build**: the signing keys differ. Restore the game in the old app and back up your settings before uninstalling it.
