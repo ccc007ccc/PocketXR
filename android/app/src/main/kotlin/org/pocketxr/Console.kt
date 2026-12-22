@@ -108,9 +108,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
         if(saving) return
         val value=draft.copy(address=draft.address.trim())
         val pkg=game
-        val liveChanges=listOfNotNull(context.getString(R.string.bitrate).takeIf { value.mbps!=baseline.mbps },
-            context.getString(R.string.preview).takeIf { value.preview!=baseline.preview }).joinToString(context.getString(R.string.and))
-        val needsRestart=value.copy(mbps=baseline.mbps,preview=baseline.preview,follow=baseline.follow)!=baseline
+        val confirmation=value.savedMessage(context,baseline,live)
         saving=true
         scope.launch {
             val result=withContext(Dispatchers.IO) { runCatching { StreamProfiles.save(context,pkg,value.bundle()) } }
@@ -120,12 +118,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                 if(draft.copy(address=draft.address.trim())==value) draft=value
             }
             messages.currentSnackbarData?.dismiss()
-            messages.showSnackbar(result.exceptionOrNull()?.message ?: when {
-                liveChanges.isNotEmpty() && needsRestart -> context.getString(R.string.save_live_restart,liveChanges)
-                liveChanges.isNotEmpty() -> context.getString(R.string.save_live,liveChanges)
-                needsRestart -> context.getString(R.string.restart)
-                else -> context.getString(R.string.saved)
-            })
+            messages.showSnackbar(result.exceptionOrNull()?.message ?: confirmation)
         }
     }
     BackHandler(enabled=global || page!=0 || dirty) { if(global) select(previousGame) else if(page!=0) page=0 else select("") }
@@ -229,7 +222,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                                                 Spacer(Modifier.height(16.dp))
                                                 Action(stringResource(R.string.reset_video),Lucide.RotateCcw,Modifier.fillMaxWidth()){dialog="reset"}
                                             }
-                                            3 -> ControllerSettings(draft,edit)
+                                            3 -> ControllerSettings(draft,edit,live)
                                             4 -> Tools(action,large,dirty,game,hasScene,{large=it;ui.edit { putBoolean("roomy",it) }}){dialog="reset"}
                                         }
                                     }

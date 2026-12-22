@@ -8,6 +8,7 @@
 #include "surface_client.h"
 #include "codec_probe.h"
 #include "v4l2_encoder.h"
+#include "encoder_selection.h"
 #include "util/comp_layer_accum.h"
 #include "util/comp_swapchain.h"
 #include "math/m_api.h"
@@ -128,6 +129,11 @@ class Renderer {
     std::unique_ptr<PocketXRVideoEncoder> encoder;
     bool v4l2=false, v4l2_failed=false, reserved=false;
     int requested_backend=0;
+    pocketxr::VideoSettings last_request{};
+    pocketxr::StableSource source;
+    pocketxr::EyeSize last_source{};
+    int active_codec=0,limit_percent=0,keyframe_seconds=0;
+    uint64_t request_generation=0;
     const char *encoder_name() const { return v4l2?"v4l2":"mediacodec"; }
     std::unique_ptr<pocketxr::SurfaceClient> producer;
     bool local_only=false;
@@ -286,6 +292,9 @@ public:
             };
         }
         const auto selected=pocketxr_video_encoder();
+        active_codec=bit(selected.codec);
+        limit_percent=profile.stream_limit_percent;
+        keyframe_seconds=profile.keyframe_seconds;
         requested_backend=profile.encoder_backend;
         v4l2=false;
         if(requested_backend==2 && !v4l2_failed) {
@@ -336,6 +345,8 @@ public:
             <<"\",\"capture_segment\":\""<<(segments.empty()?".":"segment-"+std::to_string(segments.size()))
             <<"\",\"first_frame\":"<<segment_first_frame<<",\"frames\":"<<frames-segment_first_frame
             <<",\"eye_width\":"<<eye_width<<",\"eye_height\":"<<eye_height
+            <<",\"stream_limit_percent\":"<<limit_percent<<",\"active_codec\":"<<active_codec
+            <<",\"keyframe_seconds\":"<<keyframe_seconds
             <<",\"refresh_hz\":"<<refresh_hz<<",\"end_bitrate_mbps\":"<<bitrate_mbps
             <<",\"encoder_completed\":"<<(success?"true":"false")<<",\"requested_encoder\":"<<requested_backend
             <<",\"encoder_backend\":\""<<encoder_name()<<"\",\"streams\":[";
@@ -356,6 +367,72 @@ public:
         });
         textures.clear();encoder.reset();pocketxr_encoder_backend(0);pocketxr_encoder_bitrate(0,0);
     }
+    void observe_source(const comp_layer &layer) {
+        const auto *views=layer.data.type==XRT_LAYER_PROJECTION ? layer.data.proj.v : layer.data.depth.v;
+        const auto left=views[0].sub.rect.extent,right=views[1].sub.rect.extent;
+        const pocketxr::EyeSize size{std::min(left.w,right.w)&~1,std::min(left.h,right.h)&~1};
+        source.observe(size,now_ns());
+    }
+    void apply_video_settings(const pocketxr_stream_profile &before) {
+        using namespace pocketxr;
+        auto request=requested_video();
+        const bool independent=layout==PocketXRVideoLayout::IndependentEyes;
+        if(!independent) {
+            const int interval=request.interval;
+            request=video_settings(before);
+            request.interval=interval;
+        }
+        const auto bound=independent ? source.size() : EyeSize{};
+        if(request_generation==stream_generation && request==last_request && bound==last_source) return;
+        request_generation=stream_generation;
+        last_request=request;
+        last_source=bound;
+        pocketxr_video_rejected(false);
+        const auto previous=pocketxr_video_encoder();
+        auto candidate=before;
+        auto selected=previous;
+        bool committed=false;
+        try {
+            require(resolve_video(candidate,request,bound),"Invalid live video settings");
+            if(request==video_settings(before) && candidate.eye_width==before.eye_width &&
+               candidate.eye_height==before.eye_height) return;
+            if(independent && (before.eye_width!=candidate.eye_width || before.eye_height!=candidate.eye_height ||
+                before.video_codec!=candidate.video_codec)) {
+                selected=select_encoder(candidate.eye_width,candidate.eye_height,candidate.video_codec,before.wivrn_decoders);
+                // A saved preference may already have fallen back at handshake.
+                // Do not let that stale preference block a resolution change.
+                require(candidate.video_codec==before.video_codec || !candidate.video_codec ||
+                        candidate.video_codec==bit(selected.codec),"Requested codec is unavailable");
+            }
+            const bool rebuild=selected.codec!=previous.codec || candidate.eye_width!=before.eye_width ||
+                candidate.eye_height!=before.eye_height || candidate.refresh_hz!=before.refresh_hz ||
+                candidate.keyframe_seconds!=before.keyframe_seconds ||
+                (candidate.encoder_backend==2)!=(before.encoder_backend==2);
+            if(rebuild) {
+                close_encoder();
+                if(!pocketxr_stream_connected() || pocketxr_stream_generation()!=request_generation) return;
+                if(independent) require(pocketxr_change_stream(selected,candidate.eye_width,candidate.eye_height,
+                    candidate.refresh_hz),"Headset or video sender rejected stream settings");
+            }
+            commit_video(candidate);
+            committed=true;
+            requested_backend=candidate.encoder_backend;
+            limit_percent=candidate.stream_limit_percent;
+            if(before.encoder_backend!=candidate.encoder_backend) v4l2_failed=false;
+            if(rebuild) create_encoder();
+            __android_log_print(ANDROID_LOG_INFO,"PocketXRRuntime","Live video %dx%d %d Hz %s GOP %ds",
+                candidate.eye_width,candidate.eye_height,candidate.refresh_hz,selected.mime(),candidate.keyframe_seconds);
+        } catch(const std::exception &error) {
+            __android_log_print(ANDROID_LOG_WARN,"PocketXRRuntime","Live video update rejected: %s",error.what());
+            pocketxr_video_rejected(true);
+            if(!committed) return;
+            close_encoder(true);
+            if(!pocketxr_stream_connected() || pocketxr_stream_generation()!=request_generation) return;
+            if(independent) require(pocketxr_change_stream(previous,before.eye_width,before.eye_height,before.refresh_hz),
+                "Cannot restore previous stream description");
+            commit_video(before);
+        }
+    }
     void render(const SourceFrame &frame) {
         reserved=false;
         try { render_frame(frame); }
@@ -373,10 +450,27 @@ public:
         if(!offline && !pocketxr_stream_connected()) {close_encoder();return;}
         if(!offline && frame.generation!=pocketxr_stream_generation()) return;
         const auto &layers=frame.layers;
+        const comp_layer *projection = nullptr;
+        for (uint32_t i = 0; i < layers.layer_count; ++i) {
+            auto type = layers.layers[i].data.type;
+            if (type == XRT_LAYER_PROJECTION || type == XRT_LAYER_PROJECTION_DEPTH) {
+                if (!projection) projection = &layers.layers[i];
+            } else if (type != XRT_LAYER_QUAD) throw std::runtime_error("Unsupported compositor layer type");
+        }
         const auto input_ns=now_ns()-frame.queued_ns;
         auto profile=pocketxr_current_profile();
         if(encoder && (layout!=pocketxr_stream_layout() || stream_generation!=pocketxr_stream_generation() ||
             eye_width!=profile.eye_width || eye_height!=profile.eye_height || refresh_hz!=profile.refresh_hz)) close_encoder();
+        if(!offline) {
+            if(!encoder) {
+                layout=pocketxr_stream_layout();
+                stream_generation=frame.generation;
+            }
+            if(projection && layout==PocketXRVideoLayout::IndependentEyes) observe_source(*projection);
+            apply_video_settings(profile);
+            if(frame.generation!=pocketxr_stream_generation() || !pocketxr_stream_connected()) return;
+            profile=pocketxr_current_profile();
+        }
         const auto now=now_ns();
         // A cold provider can be unavailable immediately after process death.
         // Keep streaming locally until two successful telemetry replies, then
@@ -411,13 +505,6 @@ public:
             if(producer) retry_after_reply=0;
         }
         if(!offline && (frame.generation!=stream_generation || !pocketxr_stream_connected())) return;
-        const comp_layer *projection = nullptr;
-        for (uint32_t i = 0; i < layers.layer_count; ++i) {
-            auto type = layers.layers[i].data.type;
-            if (type == XRT_LAYER_PROJECTION || type == XRT_LAYER_PROJECTION_DEPTH) {
-                if (!projection) projection = &layers.layers[i];
-            } else if (type != XRT_LAYER_QUAD) throw std::runtime_error("Unsupported compositor layer type");
-        }
         const auto single=projection && layers.layer_count==1 ? projection->data.timestamp : 0;
         const auto output=pocketxr_phone_output();
         if(producer && (output.window || (layers.layer_count && (!projection || layers.layer_count!=1)))) {
@@ -526,6 +613,7 @@ public:
                     << ",\"left_swap_ns\":" << left_swap << ",\"right_swap_ns\":" << right_swap
                     << ",\"swap_ns\":" << swap_ns << ",\"fence_wait_ns\":" << fence.wait_ns
                     << ",\"encoder_target\":" << bitrate_mbps
+                    << ",\"source_width\":" << source.size().width << ",\"source_height\":" << source.size().height
                     << ",\"layer_count\":" << layers.layer_count << "}\n";
             require(static_cast<bool>(journal), "Cannot write compositor frame journal");
         }

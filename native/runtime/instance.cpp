@@ -131,7 +131,7 @@ Device *make_device(int hand) {
         dev.get_view_poses = get_views; dev.get_visibility_mask = u_device_get_visibility_mask;
         dev.hmd->view_count = 2;
         u_device_simple_info info{};
-        auto profile=pocketxr_current_profile();
+        auto profile=pocketxr_display_profile();
         info.display = {static_cast<uint32_t>(profile.render_width*2),static_cast<uint32_t>(profile.render_height),0.13f,0.065f};
         info.lens_horizontal_separation_meters = 0.063f;
         info.lens_vertical_position_meters = 0.0325f;

@@ -34,6 +34,7 @@ std::atomic<uint64_t> app_deliveries{},fresh_projections{},reused_projections{};
 std::atomic<uint64_t> swap_peak_ns{},fence_peak_ns{},skipped_frames{};
 std::atomic<uint64_t> broker_replies{};
 std::atomic<int> encoder_target{},rejected_target{},active_encoder{};
+std::atomic<bool> video_rejected{};
 std::jthread telemetry;
 std::condition_variable_any telemetry_wake;
 std::mutex telemetry_mutex;
@@ -63,7 +64,8 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
     encoded_frames=0;encoded_bytes=0;encode_time_us=0;
     app_deliveries=0;fresh_projections=0;reused_projections=0;
     skipped_frames=0;swap_peak_ns=0;fence_peak_ns=0;
-    telemetry=std::jthread([vm,context,backend,panel,mode=initial.phone_preview](std::stop_token token) mutable {
+    video_rejected=false;
+    telemetry=std::jthread([vm,context,backend,panel,initial,mode=initial.phone_preview](std::stop_token token) mutable {
         using namespace std::chrono;
         JNIEnv *jni=nullptr;
         if(vm->AttachCurrentThread(&jni,nullptr)!=JNI_OK) return;
@@ -79,6 +81,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
         auto ctor=jni->GetMethodID(bundle,"<init>","()V");
         auto put=jni->GetMethodID(bundle,"putInt","(Ljava/lang/String;I)V");
         auto get=jni->GetMethodID(bundle,"getInt","(Ljava/lang/String;I)I");
+        // Stable keys are local to this attached telemetry thread, never the render path.
         auto bitrate=jni->NewStringUTF("total_bitrate_mbps");
         auto preview=jni->NewStringUTF("phone_preview");
         auto last=steady_clock::now();
@@ -111,7 +114,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
             auto phone=pocketxr_take_preview_statistics();
             bool active=!token.stop_requested() && backend->connected();
             if(active || sent) {
-                if(jni->PushLocalFrame(48)!=JNI_OK) break;
+                if(jni->PushLocalFrame(80)!=JNI_OK) break;
                 auto data=jni->NewObject(bundle,ctor);
                 auto write=[&](const char *key,int value){jni->CallVoidMethod(data,put,jni->NewStringUTF(key),value);};
                 if(active && ns>0) {
@@ -125,6 +128,14 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     write("active_codec",bit(backend->video_encoder().codec));
                     write("active_encoder",active_encoder.load());
                     write("requested_encoder",p.encoder_backend);
+                    write("live_controls",1);write("video_rejected",video_rejected.load());
+                    write("render_width",p.render_width);write("render_height",p.render_height);
+                    write("render_scale_percent",p.render_scale_percent);
+                    write("stream_limit_percent",p.stream_limit_percent);
+                    write("video_queue",p.video_queue);write("keyframe_seconds",p.keyframe_seconds);
+                    write("stick_deadzone",p.stick_deadzone);write("haptic_percent",p.haptic_percent);
+                    write("game_audio",p.game_audio);write("headset_mic",p.headset_mic);
+                    write("initial_audio",initial.game_audio);write("initial_mic",initial.headset_mic);
                     write("encoder_target",encoder_target.load());
                     write("rejected_target",rejected_target.load());
                     write("preview_mode",phone.mode);
@@ -168,10 +179,37 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                 auto reply=jni->CallObjectMethod(resolver,call,uri,method,jni->NewStringUTF(active?backend->name().c_str():""),data);
                 if(active && reply && !jni->ExceptionCheck()) {
                     broker_replies.fetch_add(1,std::memory_order_relaxed);
-                    int target=jni->CallIntMethod(reply,get,bitrate,0);
-                    if(!jni->ExceptionCheck()) {
-                        pocketxr_set_target_bitrate(target);
-                        mode=jni->CallIntMethod(reply,get,preview,mode);
+                    auto read=[&](const char *key,int fallback) {
+                        if(jni->ExceptionCheck()) return fallback;
+                        return jni->CallIntMethod(reply,get,jni->NewStringUTF(key),fallback);
+                    };
+                    auto p=pocketxr_current_profile();
+                    p.total_bitrate_mbps=jni->CallIntMethod(reply,get,bitrate,p.total_bitrate_mbps);
+                    p.phone_preview=jni->CallIntMethod(reply,get,preview,mode);
+                    p.video_queue=read("video_queue",p.video_queue);
+                    p.haptic_percent=read("haptic_percent",p.haptic_percent);
+                    p.stick_deadzone=read("stick_deadzone",p.stick_deadzone);
+                    p.game_audio=read("game_audio",p.game_audio);
+                    p.headset_mic=read("headset_mic",p.headset_mic);
+                    p.keyframe_seconds=read("keyframe_seconds",p.keyframe_seconds);
+                    const bool wivrn=backend->video_layout()==PocketXRVideoLayout::IndependentEyes;
+                    if(wivrn) {
+                        p.stream_limit_percent=read("stream_limit_percent",p.stream_limit_percent);
+                        p.refresh_hz=read("refresh_hz",p.refresh_hz);
+                        p.video_codec=read("video_codec",p.video_codec);
+                        p.encoder_backend=read("encoder_backend",p.encoder_backend);
+                    } else {
+                        // Packed protocols negotiate audio channels at connect time.
+                        if(!initial.game_audio) p.game_audio=0;
+                        if(!initial.headset_mic) p.headset_mic=0;
+                    }
+                    if(!jni->ExceptionCheck() && backend->connected() && generation==backend->generation()) {
+                        pocketxr::update_live(p);
+                        const auto live=pocketxr_current_profile();
+                        mode=live.phone_preview;
+                        backend->set_video_queue(live.video_queue);
+                        backend->enable_audio(live.game_audio,live.headset_mic);
+                        pocketxr_audio_settings(live.game_audio,live.headset_mic);
                     }
                 }
                 if(jni->ExceptionCheck()) jni->ExceptionClear();
@@ -274,6 +312,11 @@ std::string files_directory(const xrt_instance_info *info) {
 }
 }
 
+bool pocketxr_change_stream(const pocketxr::VideoEncoder &encoder,int width,int height,int hz) {
+    auto active=current_stream();
+    return active && active->connected() && active->reconfigure_video(encoder,width,height,hz);
+}
+void pocketxr_video_rejected(bool rejected) { video_rejected=rejected; }
 void pocketxr_encoder_backend(int backend) { active_encoder=backend; }
 void pocketxr_encoder_bitrate(int active,int rejected) {
     encoder_target=active;
@@ -311,7 +354,7 @@ void pocketxr_start_stream(const xrt_instance_info *info) {
         pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),info.wivrn_decoders,nullptr);
     };
     callbacks.tracking=tracking;
-    callbacks.inputs=[zone=profile.stick_deadzone/100.f](auto packet){inputs(packet,zone);};
+    callbacks.inputs=[](auto packet){inputs(packet,pocketxr_current_profile().stick_deadzone/100.f);};
     callbacks.recenter=pocketxr_recenter_spaces;
     callbacks.connection=[](bool connected) {
         if(!connected) { std::lock_guard lock(sample_mutex); pocketxr_tracking state{}; pocketxr_update_tracking(&state); }

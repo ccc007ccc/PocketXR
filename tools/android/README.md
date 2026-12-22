@@ -38,6 +38,19 @@ python3 tools/android/report_benchmark.py RUN
 python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-only
 ```
 
+### 在线调整与分辨率对照
+
+在 Termux 运行下列隔离场景。第一组固定游戏 150%、90 Hz 和 100 Mbps，按 100% → 120% → Quest 原图 → 100% 切换上限。第二组验证 75% 的游戏不会被自动放大。最后一组固定 100% 游戏画面，联合切换串流分辨率、刷新率、格式、后端、码率、队列、关键帧间隔、声音和手柄参数。V4L2 测试需要已授权的兼容设备。各轮之间等待上一轮退出。
+
+```sh
+LIVE_SIZES=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 150 90 100 25 hevc mediacodec
+LIVE_SIZES=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 150 90 100 25 hevc v4l2
+sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 75 72 30 6 hevc mediacodec
+LIVE_SETTINGS=true CHANGE_RATE=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP vrapi 100 72 30 19 hevc mediacodec
+```
+
+在 Ubuntu 对每个输出目录运行 `python3 tools/android/verify_live_settings.py RUN`。核对单次连接、视口尺寸、每段首帧、连续帧号、合成节奏、双眼完整解码及头显显示反馈。切换间隔取旧段最后一对与新段第一对匹配画面的预测显示时间差。`submission_to_decoded_ms` 量到头显解码输出，未测量屏幕发光时间。音频和手柄的参数检查不验证实际听感、收音或手柄响应。
+
 ## 手机预览的端到端回环
 
 先按上节构建四个 APK，在 Ubuntu 内执行 `sh tools/build/build_streaming_probes.sh` 生成本机 ALVR 接收端。回到 Android / Termux，依次执行以下命令。和普通控制台测试一样，每次运行都会更新安装本项目的 debug 包，保留用户数据。
@@ -148,7 +161,7 @@ python3 tools/android/verify_game_capture.py private/quest/vrchat/native-时间 
 
 ## 百分比分辨率与重置
 
-PocketXR →「游戏配置」→「画面」按包名保存 50%–250% 比例、目标刷新率和总码率。Quest 3 的 100% 为每眼 2064×2208，250% 为每眼 5160×5520。游戏渲染与 HEVC 编码尺寸分开记录，详见[串流设置](../../docs/streaming-settings.md)。用 `sh tools/android/test_control_ui.sh --scale-250` 可在 Android 上运行隔离的双接口 250% 离屏测试，解码与比对步骤见[控制台说明](../../docs/control-center.md)。
+PocketXR →「游戏配置」→「画面」按包名保存游戏渲染比例、缩放位置、串流上限、目标刷新率和总码率。Quest 3 的 100% 为每眼 2064×2208，250% 为每眼 5160×5520。游戏渲染与 HEVC 编码尺寸分开记录，详见[串流设置](../../docs/streaming-settings.md)。用 `sh tools/android/test_control_ui.sh --scale-250` 可在 Android 上运行隔离的双接口 250% 离屏测试。该测试显式解除面板上限以验证编码预算。解码与比对步骤见[控制台说明](../../docs/control-center.md)。
 
 构建运行时同时生成 `.cache/build/runtime-android/pocketxr_recenter_probe`。在 Android/Termux 中运行，它用实际 Monado 空间图检查头部与双手、眼高、地板、参考空间事件及退出；加密回环还检查 WiVRn 重置标记的延后和去重。此项不直接测试 Quest 重置。
 

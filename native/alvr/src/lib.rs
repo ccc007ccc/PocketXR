@@ -184,6 +184,7 @@ impl Queues {
 }
 pub struct Context {
     config: Config,
+    video_queue: AtomicU32,
     callbacks: Callbacks,
     stop: AtomicBool,
     enabled: AtomicBool,
@@ -607,6 +608,7 @@ pub unsafe extern "C" fn pxr_alvr_create(
     eyes[0].position[0] = -0.0315;
     eyes[1].position[0] = 0.0315;
     let context = Arc::new(Context {
+        video_queue: AtomicU32::new(config.video_queue.clamp(1, 4) as u32),
         config,
         callbacks: unsafe { *callbacks },
         stop: AtomicBool::new(false),
@@ -714,6 +716,12 @@ pub unsafe extern "C" fn pxr_alvr_protocol(handle: *const Handle) -> u32 {
     }
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn pxr_alvr_set_video_queue(handle: *mut Handle, limit: u32) {
+    if let Some(handle) = unsafe { handle.as_ref() } {
+        handle.context.video_queue.store(limit.clamp(1, 4), Ordering::Relaxed);
+    }
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn pxr_alvr_set_enabled(handle: *mut Handle, value: bool) {
     if let Some(handle) = unsafe { handle.as_ref() } {
         let _guard = handle.context.queues.lock().unwrap();
@@ -785,7 +793,7 @@ pub unsafe extern "C" fn pxr_alvr_encoded(
     };
     let bytes = bytes.to_vec();
     let mut queues = ctx.queues.lock().unwrap();
-    let (dropped, request) = queues.enqueue_video(ctx.config.video_queue.clamp(1, 4), Video {
+    let (dropped, request) = queues.enqueue_video(ctx.video_queue.load(Ordering::Relaxed) as usize, Video {
         frame,
         queued: now_ns(),
         timestamp,

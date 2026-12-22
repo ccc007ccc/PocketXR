@@ -37,6 +37,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+void pocketxr_set_pacer_period(struct u_pacing_compositor *upc, int64_t period_ns);
+
 DEBUG_GET_ONCE_LOG_OPTION(log, "XRT_COMPOSITOR_LOG", U_LOGGING_INFO)
 DEBUG_GET_ONCE_NUM_OPTION(fps, "XRT_COMPOSITOR_PXR_FPS", 72)
 
@@ -398,6 +400,7 @@ pocketxr_compositor_predict_frame(struct xrt_compositor *xc,
 	int64_t null_present_slop_ns = 0;
 	int64_t null_min_display_period_ns = 0;
 
+	pocketxr_set_pacer_period(c->upc, U_TIME_1S_IN_NS / pocketxr_refresh_hz());
 	u_pc_predict(                        //
 	    c->upc,                          // upc
 	    now_ns,                          // now_ns
@@ -510,9 +513,7 @@ pocketxr_compositor_destroy(struct xrt_compositor *xc)
 static xrt_result_t
 pocketxr_compositor_get_display_refresh_rate(struct xrt_compositor *xc, float *out_display_refresh_rate_hz)
 {
-	struct pocketxr_compositor *c = pocketxr_compositor(xc);
-
-	*out_display_refresh_rate_hz = c->sys_info.refresh_rates_hz[0];
+	*out_display_refresh_rate_hz = (float)pocketxr_refresh_hz();
 	return XRT_SUCCESS;
 }
 

@@ -7,9 +7,7 @@
     <string name="tools">Tools</string>
     <string name="bitrate">bitrate</string>
     <string name="preview">Phone preview</string>
-    <string name="and">" and "</string>
     <string name="saved">Saved</string>
-    <string name="restart">Saved. Restart the game to apply.</string>
     <string name="disconnected">Offline</string>
     <string name="global_video">Video defaults</string>
     <string name="large_ui">Large UI</string>
@@ -31,7 +29,7 @@
     <string name="discard">Discard</string>
     <string name="cancel">Cancel</string>
     <string name="profiles">Game profiles</string>
-    <string name="global_list">Scale, refresh rate, bitrate, preview and encoder backend</string>
+    <string name="global_list">Render scale, stream limit, downsampling device, refresh rate, bitrate, preview and encoder backend</string>
     <string name="package_label">Other game package name</string>
     <string name="load">Load profile</string>
     <string name="close">Close</string>
@@ -172,7 +170,7 @@
     <string name="panel">Native panel</string>
     <string name="reported">Reported by client</string>
     <string name="size_error">Size out of range. Adjust the render scale.</string>
-    <string name="scale_hint">The game renders at a higher resolution than the stream. This may lower frame rate and increase heat.</string>
+    <string name="scale_hint">The phone downsamples before encoding. The game still renders at full size.</string>
     <string name="scale">Render scale</string>
     <string name="target_refresh">Target refresh rate</string>
     <string name="refresh">Refresh rate</string>
@@ -184,7 +182,7 @@
     <string name="preview_auto">Preview slows down during compositor timeouts and recovers automatically. Headset refresh rate stays unchanged.</string>
     <string name="video_codec">Video codec</string>
     <string name="codec_connect">Connect with WiVRn once to see the formats supported by both devices.</string>
-    <string name="codec_hint">Options reflect the last headset and current resolution. Auto prefers H.265. Save and restart the game to apply.</string>
+    <string name="codec_hint">Options reflect the last headset and current resolution. Auto prefers H.265.</string>
     <string name="codec_packed">ALVR and ALXR use H.265 only.</string>
     <string name="codec_active">Using %1$s</string>
     <string name="codec_fallback">%1$s is unavailable. A compatible format will be selected on connection.</string>
@@ -193,8 +191,8 @@
     <string name="encoder_auto">Auto</string>
     <string name="encoder_mediacodec">MediaCodec</string>
     <string name="encoder_v4l2">V4L2 (beta)</string>
-    <string name="encoder_backend_hint">Auto uses MediaCodec. Restart the game after saving.</string>
-    <string name="encoder_v4l2_hint">Experimental. Requires WiVRn with separate H.265 or H.264 streams, a compatible Qualcomm device and root access for PocketXR. Falls back to MediaCodec when unavailable. Restart the game after saving.</string>
+    <string name="encoder_backend_hint">Auto uses MediaCodec.</string>
+    <string name="encoder_v4l2_hint">Experimental. Requires WiVRn with separate H.265 or H.264 streams, a compatible Qualcomm device and root access for PocketXR. Falls back to MediaCodec when unavailable.</string>
     <string name="encoder_fallback">Using MediaCodec fallback</string>
     <string name="total_bitrate">Stereo bitrate</string>
     <string name="bitrate_rejected">Encoder rejected the bitrate. Retry on the next connection.</string>
@@ -222,14 +220,12 @@
     <string name="haptics">Haptic strength</string>
     <string name="deadzone">Stick dead zone</string>
     <string name="online_status">Online · %1$s</string>
-    <string name="save_live_restart">Saved. Live: %1$s. Restart for other changes.</string>
-    <string name="save_live">Saved. Live update: %1$s.</string>
     <string name="reset_hint">%1$s keeps the headset and account. Save to apply.</string>
     <string name="setup_failure">Direct launch failed (%1$s). Check again.</string>
     <string name="connected_hint">Connected via %1$s. Continue in your headset.</string>
     <string name="enable_title">Enable direct launch for %1$s?</string>
     <string name="share_notification">Sharing audio from %1$s</string>
-    <string name="scale_error">Render scale must be %1$d%%–%2$d%%.</string>
+    <string name="scale_error">Render scale and stream limit must be %1$d%%–%2$d%%.</string>
     <string name="overlay_pin">"WiVRn    Pairing code    %1$s"</string>
     <string name="probe_failed">Encoder test failed · Error %1$d</string>
     <string name="probe_success">"Passed · Total frames: %1$d\nSlower eye %2$s fps  ·  P95 encode time %3$s ms"</string>
@@ -262,4 +258,23 @@
     <string name="wivrn_size">"WiVRn  ·  %1$d × %2$d × 2 streams"</string>
     <string name="alvr_size">"ALVR / ALXR  ·  Side by side: %1$d × %2$d"</string>
     <string name="travel">"Active range  ·  %1$d%%  ·  Both hands"</string>
+    <string name="apply_live">Live on save</string>
+    <string name="apply_video">Live with a brief pause</string>
+    <string name="apply_wivrn">Live on WiVRn</string>
+    <string name="apply_restart">Restart game</string>
+    <string name="apply_audio">Live if negotiated</string>
+    <string name="setting_separator">", "</string>
+    <string name="scaling_device">Downsampling device</string>
+    <string name="phone_scaling">Phone</string>
+    <string name="auto_stream">Limit stream to headset resolution</string>
+    <string name="auto_stream_hint">Use the detected per-eye size as a ceiling. Send smaller game images at their original size.</string>
+    <string name="stream_scale">Stream resolution limit</string>
+    <string name="quest_scaling_hint">Send the game image at full size when possible. Quest scales it for display. This bypasses the phone limit and may increase encoding and decoding load.</string>
+    <string name="active_render_scale">Stream size uses the current render scale of %1$d%% until you restart the game.</string>
+    <string name="encoder_cap">Stream size reduced to fit the encoder budget at this refresh rate.</string>
+    <string name="source_hint">Send at the original game resolution without upscaling.</string>
+    <string name="current_sizes">Current per eye · Render target %1$d × %2$d · Stream %3$d × %4$d · %5$d Hz</string>
+    <string name="live_encode">Encoding %1$s · %2$d fps · %3$s</string>
+    <string name="video_rejected">Video change rejected. Previous settings retained. Check size, refresh rate and codec support.</string>
+    <string name="current_buffers">Queue limit (frames) %1$d · Keyframe interval %2$d s</string>
 </resources>

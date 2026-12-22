@@ -39,6 +39,7 @@ uint64_t pxr_alvr_generation(const pxr_alvr_handle *);
 uint64_t pxr_alvr_video_drops(const pxr_alvr_handle *);
 void pxr_alvr_metrics(const pxr_alvr_handle *, struct PocketXRStreamMetrics *);
 uint32_t pxr_alvr_protocol(const pxr_alvr_handle *);
+void pxr_alvr_set_video_queue(pxr_alvr_handle *,uint32_t);
 void pxr_alvr_set_enabled(pxr_alvr_handle *,bool);
 bool pxr_alvr_begin_frame(pxr_alvr_handle *,int,uint64_t);
 void pxr_alvr_encoded(pxr_alvr_handle *,int,uint32_t,const uint8_t *,size_t);

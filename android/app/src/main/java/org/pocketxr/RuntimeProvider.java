@@ -26,7 +26,9 @@ public final class RuntimeProvider extends ContentProvider {
         for(String key:new String[]{"width","height","fps","kbps","encode_us","hz","video_drops","encoder_target","rejected_target",
                 "preview_mode","preview_fps","preview_limit","input_skips","swap_peak_us","fence_peak_us",
                 "queue_us","send_us","queue_depth","loss_events","network_us","decode_us","decoder_queue_us",
-                "pipeline_us","rtt_us","active_codec","active_encoder","requested_encoder"})
+                "pipeline_us","rtt_us","active_codec","active_encoder","requested_encoder","live_controls","video_rejected",
+                "video_queue","keyframe_seconds","haptic_percent","stick_deadzone","game_audio","headset_mic",
+                "render_width","render_height","render_scale_percent","stream_limit_percent","initial_audio","initial_mic"})
             data.putInt(key,sample.getInt(key));
         if(sample.containsKey("client_fps")) data.putInt("client_fps",sample.getInt("client_fps"));
         if(sample.containsKey("fresh_fps") && sample.containsKey("reuse_fps")) {
@@ -45,9 +47,8 @@ public final class RuntimeProvider extends ContentProvider {
         if(caller==null) throw new SecurityException("Missing caller package");
         if("session_sample".equals(method)) {
             record(caller,arg,extras);
-            Bundle reply=new Bundle();
-            reply.putInt("total_bitrate_mbps",StreamProfiles.bitrate(getContext(),caller));
-            int saved=StreamProfiles.preview(getContext(),caller);
+            Bundle reply=StreamProfiles.read(getContext(),caller);
+            int saved=reply.getInt("phone_preview");
             reply.putInt("phone_preview",PreviewTrial.sample(getContext(),caller,arg,extras,saved));
             return reply;
         }

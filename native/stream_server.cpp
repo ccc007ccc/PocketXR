@@ -118,6 +118,9 @@ class PeerSession {
     std::filesystem::path state;
     int width=1280, height=1280;
     float refresh_hz=72;
+    pocketxr::Codec active_codec=pocketxr::Codec::Auto;
+    int decoder_mask=0;
+    bool sending=false;
     std::ofstream feedback_journal;
 
     std::pair<Incoming,int> receive(std::chrono::seconds timeout, bool udp=false) {
@@ -298,6 +301,7 @@ class PeerSession {
         }
         const auto end=now_ns();
         std::lock_guard lock(mutex);
+        sending=false;
         delivery.finish();
         sample(timings.queue_ns,frame.queued,begin);
         sample(timings.send_ns,begin,end);
@@ -314,6 +318,7 @@ class PeerSession {
                     if (pending.empty()) continue;
                     frame=std::move(pending.front()); pending.pop_front();
                     --queued[frame.eye];
+                    sending=true;
                     delivery.start(frame.eye,frame.index,now_ns());
                 }
                 send_frame(frame);
@@ -399,6 +404,7 @@ public:
             auto w=static_cast<uint16_t>(width),h=static_cast<uint16_t>(height);
             selected=callbacks.configure_video(w,h,refresh_hz,info,decoders); width=w; height=h;
         }
+        active_codec=selected; decoder_mask=decoders;
         if(!(decoders & bit(selected))) throw std::runtime_error("No common video codec");
         const auto codec=selected==Codec::AVC ? wivrn::h264 : selected==Codec::AV1 ? wivrn::av1 : wivrn::h265;
         __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","Headset %s: reported=%ux%u, stream=%dx%d @ %.0f Hz, decoders=%d codec=%d",
@@ -409,7 +415,7 @@ public:
         control.send(wivrn::to_headset::video_stream_description{uint16_t(width),uint16_t(height),{codec,codec,wivrn::raw},refresh_hz,refresh_hz});
         wivrn::to_headset::audio_stream_description audio{};
         speaker_available=callbacks.speaker && info.speaker && info.speaker->sample_rate==48000 && info.speaker->num_channels==2;
-        microphone_available=callbacks.microphone && info.microphone && info.microphone->sample_rate==48000 && info.microphone->num_channels==1;
+        microphone_available=callbacks.allow_mic && callbacks.microphone && info.microphone && info.microphone->sample_rate==48000 && info.microphone->num_channels==1;
         if (speaker_available) audio.speaker=wivrn::to_headset::audio_stream_description::device{2,48000};
         if (microphone_available) audio.microphone=wivrn::to_headset::audio_stream_description::device{1,48000};
         control.send(std::move(audio));
@@ -427,6 +433,46 @@ public:
             changed.wait_for(lock,50ms);
         if (!live || cancellation || !tracking || !time_synced)
             throw std::runtime_error("No synchronized headset tracking; keep Quest awake and active");
+    }
+    void set_video_queue(unsigned limit) {
+        std::lock_guard lock(mutex);
+        callbacks.video_queue=std::clamp(limit,1u,4u);
+    }
+    void enable_audio(bool speaker,bool mic) {
+        // A disabled channel stays silent. Open newly requested channels only
+        // after the user enables them, then restore the microphone gate.
+        const bool sound=speaker_available || (speaker && info.speaker && info.speaker->sample_rate==48000 && info.speaker->num_channels==2);
+        const bool input=microphone_available || (mic && callbacks.microphone && info.microphone && info.microphone->sample_rate==48000 && info.microphone->num_channels==1);
+        if(!healthy() || (sound==speaker_available && input==microphone_available)) return;
+        wivrn::to_headset::audio_stream_description audio{};
+        if(sound) audio.speaker=wivrn::to_headset::audio_stream_description::device{2,48000};
+        if(input) audio.microphone=wivrn::to_headset::audio_stream_description::device{1,48000};
+        try {
+            control.send(std::move(audio));
+            speaker_available=sound; microphone_available=input;
+            if(mic_enabled && mic) microphone(true);
+        } catch(const std::exception &e) { fail("Audio settings",e); }
+    }
+    bool reconfigure_video(pocketxr::Codec selected,uint16_t w,uint16_t h,int hz) {
+        using pocketxr::Codec;
+        if(!(decoder_mask&bit(selected)) || (!info.available_refresh_rates.empty() &&
+           std::none_of(info.available_refresh_rates.begin(),info.available_refresh_rates.end(),
+                        [hz](float rate){return std::abs(rate-hz)<0.1f;}))) return false;
+        // Old encoders are already drained. Never let their queued shards or
+        // MediaCodec parameter sets cross into the next decoder configuration.
+        std::unique_lock lock(mutex);
+        if(!changed.wait_for(lock,150ms,[&]{return !live || (!sending && pending.empty());}) || !healthy()) return false;
+        if(w!=width || h!=height || hz!=refresh_hz || selected!=active_codec) {
+            const auto codec=selected==Codec::AVC?wivrn::h264:selected==Codec::AV1?wivrn::av1:wivrn::h265;
+            try {
+                control.send(wivrn::to_headset::video_stream_description{w,h,{codec,codec,wivrn::raw},float(hz),float(hz)});
+            } catch(const std::exception &e) { fail("Video settings",e); return false; }
+            width=w; height=h; refresh_hz=hz; active_codec=selected;
+            display_timing={}; last_display=0;
+        }
+        delivery={}; configuration={}; frame_views.clear(); waiting_for_idr.fill(true);
+        keyframe_requests=3;
+        return true;
     }
     bool begin_frame(int index) {
         if (!live || cancellation) return false;
@@ -693,6 +739,16 @@ struct PocketXRStream::Impl {
 PocketXRStream::PocketXRStream(const std::string& directory, PocketXRRemoteCallbacks callbacks, const std::string& pin)
     : impl(std::make_unique<Impl>(directory,std::move(callbacks),pin)) {}
 PocketXRStream::~PocketXRStream() = default;
+void PocketXRStream::set_video_queue(unsigned limit) {
+    if(connected()) if(auto session=impl->current()) session->set_video_queue(limit);
+}
+void PocketXRStream::enable_audio(bool speaker,bool mic) {
+    if(connected()) if(auto session=impl->current()) session->enable_audio(speaker,mic);
+}
+bool PocketXRStream::reconfigure_video(pocketxr::Codec codec,uint16_t w,uint16_t h,int hz) {
+    auto session=impl->current();
+    return connected() && session && session->reconfigure_video(codec,w,h,hz);
+}
 void PocketXRStream::set_enabled(bool value) {
     { std::lock_guard lock(impl->enable_mutex); impl->enabled=value; if(!value) impl->peer_cancelled=true; }
     impl->enabled_changed.notify_all();

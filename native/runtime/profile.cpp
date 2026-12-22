@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <atomic>
 #include <string>
 #include <cctype>
 #include <arpa/inet.h>
@@ -15,19 +16,27 @@
 
 namespace {
 std::mutex mutex;
-constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,3,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,0};
+constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,3,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,100,0,0};
 pocketxr_stream_profile profile=defaults;
+pocketxr::VideoSettings requested=pocketxr::video_settings(defaults);
+std::atomic<int> refresh{defaults.refresh_hz};
 JavaVM *context_vm=nullptr;
 jobject context_ref=nullptr;
 std::string package_name;
 bool use_surface_producer=false;
-bool resolve(pocketxr_stream_profile &p) {
-    const int scale=pocketxr::video_scale(p.reference_width,p.reference_height,p.render_scale_percent,p.refresh_hz);
-    if(!scale) return false;
-    p.render_width=pocketxr::eye_pixels(p.reference_width,p.render_scale_percent);
-    p.render_height=pocketxr::eye_pixels(p.reference_height,p.render_scale_percent);
-    p.eye_width=pocketxr::eye_pixels(p.reference_width,scale);
-    p.eye_height=pocketxr::eye_pixels(p.reference_height,scale);
+bool display_created=false;
+bool resolve(pocketxr_stream_profile &p,bool keep_render=false,pocketxr::EyeSize source={}) {
+    if(!keep_render) {
+        if(!pocketxr::video_scale(p.reference_width,p.reference_height,p.render_scale_percent,p.refresh_hz)) return false;
+        p.render_width=pocketxr::eye_pixels(p.reference_width,p.render_scale_percent);
+        p.render_height=pocketxr::eye_pixels(p.reference_height,p.render_scale_percent);
+    }
+    if(!source.width || !source.height) source={p.render_width,p.render_height};
+    auto size=pocketxr::stream_size(p.reference_width,p.reference_height,p.render_scale_percent,
+                                   p.stream_limit_percent,p.refresh_hz,source);
+    if(size.width<640 || size.height<640) return false;
+    p.eye_width=size.width;
+    p.eye_height=size.height;
     in_addr address{};
     if(p.backend<0 || p.backend>3 || (p.headset_address[0] &&
        inet_pton(AF_INET,p.headset_address,&address)!=1)) return false;
@@ -39,6 +48,12 @@ bool resolve(pocketxr_stream_profile &p) {
 }
 extern "C" pocketxr_stream_profile pocketxr_current_profile() {
     std::lock_guard lock(mutex); return profile;
+}
+extern "C" pocketxr_stream_profile pocketxr_display_profile() {
+    // Subsequent handshakes can change the panel but not an existing XR display.
+    std::lock_guard lock(mutex);
+    display_created=true;
+    return profile;
 }
 extern "C" bool pocketxr_use_surface_producer() {
     std::lock_guard lock(mutex);
@@ -101,7 +116,8 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                                              read("total_bitrate_mbps",30),scale,w,h,read("backend_id",3),read("video_codec",0),{},"Quest 3",
                                              read("video_queue",2),read("keyframe_seconds",1),read("haptic_percent",100),
                                              read("stick_deadzone",0),read("game_audio",1),read("headset_mic",1),read("transport_tcp",0),
-                                             read("phone_preview",0),0,0,read("encoder_backend",0)};
+                                             read("phone_preview",0),0,0,read("stream_limit_percent",100),
+                                             read("wivrn_decoders",0),read("encoder_backend",0)};
                     auto get_string=env->GetMethodID(bundle_type,"getString","(Ljava/lang/String;)Ljava/lang/String;");
                     auto address=get_string?static_cast<jstring>(env->CallObjectMethod(reply,get_string,env->NewStringUTF("headset_address"))):nullptr;
                     if(address && !env->ExceptionCheck()) {
@@ -129,7 +145,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
         env->PopLocalFrame(nullptr);
     }
     if(attached) vm->DetachCurrentThread();
-    { std::lock_guard lock(mutex); profile=selected; package_name=package; use_surface_producer=producer; }
+    { std::lock_guard lock(mutex); profile=selected; display_created=false; requested=pocketxr::video_settings(selected); refresh=selected.refresh_hz; package_name=package; use_surface_producer=producer; }
     __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","%s: render %dx%d, stream %dx%d per eye, %d Hz, %d Mbps total, requested_encoder=%d",
         package.c_str(),selected.render_width,selected.render_height,selected.eye_width,selected.eye_height,
         selected.refresh_hz,selected.total_bitrate_mbps,selected.encoder_backend);
@@ -142,6 +158,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
               <<",\"render_width\":"<<selected.render_width<<",\"render_height\":"<<selected.render_height
               <<",\"reference_width\":"<<selected.reference_width<<",\"reference_height\":"<<selected.reference_height
               <<",\"render_scale_percent\":"<<selected.render_scale_percent<<",\"basis\":\"cached_geometry\""
+              <<",\"stream_limit_percent\":"<<selected.stream_limit_percent
               <<",\"total_bitrate_mbps\":"<<selected.total_bitrate_mbps<<",\"backend_id\":"<<selected.backend<<",\"video_codec\":"<<selected.video_codec<<",\"encoder_backend\":"<<selected.encoder_backend
               <<",\"headset_address\":"<<std::quoted(selected.headset_address)<<"}\n";
     }
@@ -158,9 +175,10 @@ extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,
     else native=false;
     std::lock_guard lock(mutex);
     auto candidate=profile;
+    candidate.wivrn_decoders=wivrn_decoders;
     candidate.reference_width=width; candidate.reference_height=height;
     std::snprintf(candidate.headset_model,sizeof(candidate.headset_model),"%s",name.c_str());
-    if(!resolve(candidate)) return false;
+    if(!resolve(candidate,display_created)) return false;
     if(preview) { *preview=candidate; return true; }
     profile=candidate;
     auto directory=pocketxr_capture_directory();
@@ -169,6 +187,7 @@ extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,
         output<<"{\"package\":\""<<package_name<<"\",\"headset_model\":\""<<id<<"\",\"basis\":\""
               <<(native?"native_panel":"client_reported")<<"\",\"reference_width\":"<<width<<",\"reference_height\":"<<height
               <<",\"render_scale_percent\":"<<profile.render_scale_percent<<",\"eye_width\":"<<profile.eye_width
+              <<",\"stream_limit_percent\":"<<profile.stream_limit_percent
               <<",\"eye_height\":"<<profile.eye_height<<",\"refresh_hz\":"<<profile.refresh_hz
               <<",\"render_width\":"<<profile.render_width<<",\"render_height\":"<<profile.render_height
               <<",\"total_bitrate_mbps\":"<<profile.total_bitrate_mbps<<",\"backend_id\":"<<profile.backend<<",\"video_codec\":"<<profile.video_codec<<",\"encoder_backend\":"<<profile.encoder_backend
@@ -213,10 +232,33 @@ extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,
     if(attached) context_vm->DetachCurrentThread();
     return true;
 }
-extern "C" void pocketxr_set_target_bitrate(int mbps) {
-    if(mbps<10 || mbps>200) return;
+extern "C" int pocketxr_refresh_hz() { return refresh.load(std::memory_order_relaxed); }
+namespace pocketxr {
+void update_live(const pocketxr_stream_profile &p) {
     std::lock_guard lock(mutex);
-    profile.total_bitrate_mbps=mbps;
+    if(p.total_bitrate_mbps>=10 && p.total_bitrate_mbps<=200) profile.total_bitrate_mbps=p.total_bitrate_mbps;
+    if(p.phone_preview>=0 && p.phone_preview<=2) profile.phone_preview=p.phone_preview;
+    if(p.video_queue>=1 && p.video_queue<=4) profile.video_queue=p.video_queue;
+    if(p.haptic_percent>=0 && p.haptic_percent<=100) profile.haptic_percent=p.haptic_percent;
+    if(p.stick_deadzone>=0 && p.stick_deadzone<=30) profile.stick_deadzone=p.stick_deadzone;
+    if(p.game_audio==0 || p.game_audio==1) profile.game_audio=p.game_audio;
+    if(p.headset_mic==0 || p.headset_mic==1) profile.headset_mic=p.headset_mic;
+    requested=video_settings(p);
+}
+VideoSettings requested_video() { std::lock_guard lock(mutex); return requested; }
+bool resolve_video(pocketxr_stream_profile &p,const VideoSettings &s,EyeSize source) {
+    if(s.codec!=0 && s.codec!=1 && s.codec!=2 && s.codec!=4) return false;
+    p.stream_limit_percent=s.limit; p.refresh_hz=s.hz; p.video_codec=s.codec;
+    p.encoder_backend=s.encoder; p.keyframe_seconds=s.interval;
+    return resolve(p,true,source);
+}
+void commit_video(const pocketxr_stream_profile &p) {
+    std::lock_guard lock(mutex);
+    profile.stream_limit_percent=p.stream_limit_percent;
+    profile.eye_width=p.eye_width; profile.eye_height=p.eye_height;
+    profile.video_codec=p.video_codec; profile.refresh_hz=p.refresh_hz; refresh=p.refresh_hz;
+    profile.encoder_backend=p.encoder_backend; profile.keyframe_seconds=p.keyframe_seconds;
+}
 }
 extern "C" void pocketxr_clear_profile() {
     std::lock_guard lock(mutex);

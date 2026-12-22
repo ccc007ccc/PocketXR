@@ -18,7 +18,7 @@ struct PocketXRRemoteCallbacks {
     std::function<bool(int64_t request_id)> recenter;
     std::function<void(bool)> connection;
     std::function<void(const wivrn::audio_data &,int64_t offset)> microphone;
-    bool speaker=false;
+    bool speaker=false, allow_mic=true;
     size_t video_queue=3;
     uint16_t eye_width=1280,eye_height=1280;
     float refresh_hz=72;
@@ -51,6 +51,9 @@ public:
     uint64_t video_drops() const;
     PocketXRStreamMetrics metrics() const;
     std::string statistics() const;
+    void set_video_queue(unsigned limit);
+    bool reconfigure_video(pocketxr::Codec,uint16_t width,uint16_t height,int hz);
+    void enable_audio(bool speaker,bool microphone);
     void set_enabled(bool enabled);
     void stop();
 };

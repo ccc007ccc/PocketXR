@@ -36,7 +36,7 @@ class PreviewScene : SceneActivity() {
 // Forward the Khronos loader's discovery query. Keep test settings, telemetry and
 // negotiated headset geometry in memory, isolated from all saved user profiles.
 internal data class RemoteVideo(val scale: Int, val hz: Int, val mbps: Int, val seconds: Int, val codec: Int,
-                                val encoder: Int, val changeRate: Boolean)
+                                val encoder: Int, val changeRate: Boolean, val live: Boolean, val sizes: Boolean)
 
 internal class PreviewProfile(private val host: Context, private val rotation: Int?,
                               private val highResolution: Boolean = false,
@@ -61,11 +61,13 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
         "stream_profile" -> Bundle().apply {
             if (highResolution) {
                 putInt("render_scale_percent", 250)
+                putInt("stream_limit_percent",250)
                 putInt("refresh_hz", 90)
             }
             if (remote != null) {
                 putInt("surface_producer", 1)
                 putInt("render_scale_percent", remote.scale)
+                putInt("stream_limit_percent",if(remote.live) 75 else 100)
                 putInt("refresh_hz", remote.hz)
                 putInt("backend_id", 0)
                 putInt("video_codec",remote.codec)
@@ -112,6 +114,30 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
             Bundle().apply {
                 putInt("phone_preview", mode)
                 putInt("total_bitrate_mbps", requested)
+                if(remote?.live==true) {
+                    val step=samples.length()
+                    val tuned=step in 2..12
+                    val larger=step in 4..7
+                    putInt("video_queue",if(tuned) 1 else 2)
+                    putInt("stick_deadzone",if(tuned) 18 else 0)
+                    putInt("haptic_percent",if(tuned) 35 else 100)
+                    putInt("game_audio",if(tuned) 1 else 0)
+                    putInt("headset_mic",if(tuned) 1 else 0)
+                    putInt("stream_limit_percent",if(larger) 100 else 75)
+                    putInt("refresh_hz",if(larger) 90 else 72)
+                    putInt("video_codec",if(larger) 2 else 1)
+                    putInt("encoder_backend",if(step in 4..10) 2 else 1)
+                    putInt("keyframe_seconds",if(step in 4..12) 2 else 1)
+                }
+                if(remote?.sizes==true) {
+                    // Change the saved render target without resizing an existing game.
+                    putInt("render_scale_percent",75)
+                    putInt("stream_limit_percent",when(samples.length()) {
+                        in 6..11 -> 120
+                        in 12..17 -> 250
+                        else -> 100
+                    })
+                }
             }
         }
         "headset_geometry" -> Bundle()

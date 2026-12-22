@@ -9,6 +9,8 @@ void pocketxr_start_stream(const xrt_instance_info *info);
 void pocketxr_stop_stream(bool allow_probe_handoff=false);
 void pocketxr_finish_probe(bool resume);
 void pocketxr_encoder_backend(int backend);
+void pocketxr_video_rejected(bool rejected);
+bool pocketxr_change_stream(const pocketxr::VideoEncoder &,int width,int height,int hz);
 void pocketxr_encoder_bitrate(int active,int rejected);
 void pocketxr_note_submit(int64_t swap_ns,int64_t fence_wait_ns);
 void pocketxr_note_skipped_frame();

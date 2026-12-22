@@ -13,6 +13,8 @@ serial=$1; phone=$2; api=$3; scale=$4; hz=$5; mbps=$6; duration=$7
 case "${8:-auto}" in auto) codec=0 ;; hevc) codec=1 ;; avc) codec=2 ;; av1) codec=4 ;; *) exit 2 ;; esac
 case "${9:-auto}" in auto) encoder=0 ;; mediacodec) encoder=1 ;; v4l2) encoder=2 ;; *) exit 2 ;; esac
 case "${CHANGE_RATE:-false}" in true|false) ;; *) exit 2 ;; esac
+case "${LIVE_SETTINGS:-false}" in true|false) ;; *) exit 2 ;; esac
+case "${LIVE_SIZES:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${EXPECT_RECOVERY:-false}" in true|false) ;; *) exit 2 ;; esac
 case "$phone" in ''|*[!0-9.]*) exit 2 ;; esac
 case "$api" in openxr|vrapi) ;; *) exit 2 ;; esac
@@ -24,9 +26,8 @@ mkdir -p .cache artifacts
 exec 9>.cache/runtime-phone.lock
 flock -n 9 || exit 75
 if su -c 'pidof org.pocketxr.scene com.vrchat.oculus.quest org.pocketxr:codec' >/dev/null ||
-   su -c 'dumpsys activity activities' | grep -Eq '(mResumedActivity:|topResumedActivity=).* org[.]pocketxr[./]' ||
    su -c 'dumpsys activity services org.pocketxr' | grep -Eq 'ServiceRecord.*(AudioCaptureService|ProbeService)'; then
-    echo 'PocketXR, Scene, VRChat or a capture service is active.' >&2; exit 75
+    echo 'A video producer, Scene, VRChat or a capture service is active.' >&2; exit 75
 fi
 [ "$(timeout 5 adb -s "$serial" get-state)" = device ]
 output=$(mktemp -d "artifacts/quest-$api-$scale-$hz-$mbps-$(date -u +%Y%m%dT%H%M%S)-XXXX")
@@ -35,16 +36,18 @@ profile_hash() {
     su -c "run-as org.pocketxr sh -c 'if test -s shared_prefs/stream_profiles.xml; then sha256sum shared_prefs/stream_profiles.xml; else echo empty; fi'"
 }
 profile_hash > "$output/profile-hashes.txt"
-# Recreate the idle broker before discovery. ColorOS can leave it frozen
-# after a game exits, preventing background instrumentation from binding.
-timeout 8 su -c 'am force-stop org.pocketxr'
+# ColorOS can freeze an idle broker. Keep a visible console and its unsaved
+# edits alive. Scene supplies its own in-memory profile and telemetry.
+if ! su -c 'dumpsys activity activities' | grep -E '(mResumedActivity:|topResumedActivity=).* org[.]pocketxr/' >/dev/null; then
+    timeout 8 su -c 'am force-stop org.pocketxr'
+fi
 uri=content://org.khronos.openxr.runtime_broker/openxr/1/abi/arm64-v8a/runtimes/active
 timeout 10 su -c "content query --uri $uri --projection package_name:so_filename" | grep -q 'package_name=org.pocketxr,'
 latest() {
     su -c "ls -td /data/user/0/org.pocketxr.scene/files/runs/offscreen-$api-* 2>/dev/null | head -1"
 }
 previous=$(latest)
-args="-e stream wivrn -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
+args="-e stream wivrn -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
 timeout -k 3 "$((duration+70))" su -c "am instrument -w -r $args org.pocketxr.scene.test/org.pocketxr.test.OffscreenRunner" > "$output/checks.txt" 2>&1 &
 runner=$!
 cleanup_quest_trial() {
@@ -59,7 +62,7 @@ cleanup_quest_trial() {
             *)
                 # Include partial journals and encoder summaries, never pairing data.
                 mkdir -p "$output/partial"
-                timeout 25 su -c "cd '$failed' && tar -cf - *.jsonl *-summary.json stream-profile.json active-backend.json 2>/dev/null" |
+                timeout 25 su -c "cd '$failed' && tar -cf - *.jsonl *-summary.json samples.json stream-profile.json active-backend.json 2>/dev/null" |
                     tar -xf - -C "$output/partial" || :
                 ;;
         esac

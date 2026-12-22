@@ -7,9 +7,7 @@
     <string name="tools">工具</string>
     <string name="bitrate">码率</string>
     <string name="preview">手机预览</string>
-    <string name="and">和</string>
     <string name="saved">已保存</string>
-    <string name="restart">已保存 · 下次启动游戏生效</string>
     <string name="disconnected">未连接</string>
     <string name="global_video">全局默认画面</string>
     <string name="large_ui">大界面</string>
@@ -31,7 +29,7 @@
     <string name="discard">放弃修改</string>
     <string name="cancel">取消</string>
     <string name="profiles">游戏配置</string>
-    <string name="global_list">比例、刷新率、双眼码率、手机预览、编码后端</string>
+    <string name="global_list">渲染比例、串流上限、缩放位置、刷新率、双眼码率、手机预览、编码后端</string>
     <string name="package_label">其他游戏包名</string>
     <string name="load">加载配置</string>
     <string name="close">关闭</string>
@@ -172,7 +170,7 @@
     <string name="panel">面板基准</string>
     <string name="reported">客户端报告</string>
     <string name="size_error">尺寸超出范围，请调整渲染比例</string>
-    <string name="scale_hint">游戏按高分辨率渲染，合成后缩小编码。可能降低帧率并增加发热。</string>
+    <string name="scale_hint">手机合成时缩小画面，再编码发送。游戏渲染负载不变。</string>
     <string name="scale">渲染比例</string>
     <string name="target_refresh">目标刷新率</string>
     <string name="refresh">刷新率</string>
@@ -184,7 +182,7 @@
     <string name="preview_auto">合成超时时自动降低预览帧率，稳定后恢复。头显目标刷新率保持不变。</string>
     <string name="video_codec">视频编码</string>
     <string name="codec_connect">先用 WiVRn 连接一次，之后可手动选择双方支持的格式。</string>
-    <string name="codec_hint">按上次连接的头显和当前分辨率列出可用格式。自动优先 H.265。保存后重启游戏生效。</string>
+    <string name="codec_hint">按上次连接的头显和当前分辨率列出可用格式。自动优先 H.265。</string>
     <string name="codec_packed">ALVR 和 ALXR 仅使用 H.265。</string>
     <string name="codec_active">当前使用 %1$s</string>
     <string name="codec_fallback">已选的 %1$s 暂不可用，连接时将自动选择兼容格式。</string>
@@ -193,8 +191,8 @@
     <string name="encoder_auto">自动</string>
     <string name="encoder_mediacodec">MediaCodec</string>
     <string name="encoder_v4l2">V4L2 实验</string>
-    <string name="encoder_backend_hint">自动使用 MediaCodec。保存后重启游戏生效。</string>
-    <string name="encoder_v4l2_hint">实验选项，仅支持 WiVRn 双眼独立编码的 H.265 和 H.264。需要授予 PocketXR root 权限并使用兼容的高通设备。不可用时回退到 MediaCodec。保存后重启游戏生效。</string>
+    <string name="encoder_backend_hint">自动使用 MediaCodec。</string>
+    <string name="encoder_v4l2_hint">实验选项，仅支持 WiVRn 双眼独立编码的 H.265 和 H.264。需要授予 PocketXR root 权限并使用兼容的高通设备。不可用时回退到 MediaCodec。</string>
     <string name="encoder_fallback">已回退到 MediaCodec</string>
     <string name="total_bitrate">双眼总码率</string>
     <string name="bitrate_rejected">编码器未接受新码率，下次连接时重试</string>
@@ -222,14 +220,12 @@
     <string name="haptics">振动强度</string>
     <string name="deadzone">摇杆死区</string>
     <string name="online_status">在线 · %1$s</string>
-    <string name="save_live_restart">已保存 · %1$s在线更新，其它参数下次启动生效</string>
-    <string name="save_live">已保存 · 串流中将自动更新%1$s</string>
     <string name="reset_hint">%1$s 的已识别头显和账号会保留，保存后生效。</string>
     <string name="setup_failure">直启操作未完成（%1$s），请重新检查</string>
     <string name="connected_hint">已连接 %1$s，请在头显中继续游戏</string>
     <string name="enable_title">为 %1$s 启用直启？</string>
     <string name="share_notification">正在共享 %1$s 的声音</string>
-    <string name="scale_error">渲染比例须为 %1$d%%–%2$d%%</string>
+    <string name="scale_error">渲染比例和串流上限须为 %1$d%%–%2$d%%</string>
     <string name="overlay_pin">"WiVRn    首次配对码    %1$s"</string>
     <string name="probe_failed">编码测试未通过 · 错误码 %1$d</string>
     <string name="probe_success">"通过 · 双眼共 %1$d 帧\n较慢一路 %2$s fps  ·  编码 P95 %3$s ms"</string>
@@ -262,4 +258,23 @@
     <string name="wivrn_size">"WiVRn  ·  %1$d × %2$d × 双路"</string>
     <string name="alvr_size">"ALVR / ALXR  ·  %1$d × %2$d 左右并排"</string>
     <string name="travel">"有效行程  ·  %1$d%%  ·  双手共用"</string>
+    <string name="apply_live">保存后在线生效</string>
+    <string name="apply_video">在线切换，可能短暂停顿</string>
+    <string name="apply_wivrn">WiVRn 可在线切换</string>
+    <string name="apply_restart">重启游戏生效</string>
+    <string name="apply_audio">在线开关需已协商声道</string>
+    <string name="setting_separator">、</string>
+    <string name="scaling_device">超采样缩放位置</string>
+    <string name="phone_scaling">手机</string>
+    <string name="auto_stream">自动限制到头显分辨率</string>
+    <string name="auto_stream_hint">按识别到的每眼尺寸设上限。游戏分辨率更低时按原尺寸发送。</string>
+    <string name="stream_scale">串流分辨率上限</string>
+    <string name="quest_scaling_hint">尽量按游戏原尺寸发送，由 Quest 缩放显示。手机端的分辨率上限暂停使用，编码和解码负载可能增加。</string>
+    <string name="active_render_scale">当前游戏仍按 %1$d%% 计算串流尺寸，重启后使用新的渲染比例。</string>
+    <string name="encoder_cap">已按当前刷新率下的编码能力降低串流尺寸。</string>
+    <string name="source_hint">按游戏原尺寸发送，不放大。</string>
+    <string name="current_sizes">当前每眼渲染目标 %1$d × %2$d · 实际串流 %3$d × %4$d · %5$d Hz</string>
+    <string name="live_encode">编码 %1$s · %2$d fps · %3$s</string>
+    <string name="video_rejected">切换失败，已保留原视频参数。请检查尺寸、刷新率和编码支持。</string>
+    <string name="current_buffers">当前队列上限 %1$d 帧 · 关键帧间隔 %2$d 秒</string>
 </resources>

@@ -23,15 +23,22 @@ internal data class GameProfile(
     val address: String = "", val queue: Int = 2, val interval: Int = 1,
     val haptic: Int = 100, val deadzone: Int = 0, val audio: Boolean = true,
     val mic: Boolean = true, val tcp: Boolean = false, val follow: Boolean = false, val preview: Int = 0,
-    val codec: Int = 0, val encoderBackend: Int = 0
+    val codec: Int = 0, val encoderBackend: Int = 0, val streamScale: Int = 100,
+    val autoStream: Boolean = true, val headsetScaling: Boolean = false
 ) {
-    fun inherit(defaults:GameProfile) = copy(scale=defaults.scale,hz=defaults.hz,mbps=defaults.mbps,preview=defaults.preview,encoderBackend=defaults.encoderBackend,follow=true)
-    fun samePicture(other:GameProfile) = scale==other.scale && hz==other.hz && mbps==other.mbps && preview==other.preview && encoderBackend==other.encoderBackend
+    val videoScale get() = minOf(scale,StreamProfiles.streamLimit(streamScale,autoStream,headsetScaling))
+    fun inherit(defaults:GameProfile) = copy(scale=defaults.scale,streamScale=defaults.streamScale,
+        autoStream=defaults.autoStream,headsetScaling=defaults.headsetScaling,hz=defaults.hz,mbps=defaults.mbps,
+        preview=defaults.preview,encoderBackend=defaults.encoderBackend,follow=true)
+    fun samePicture(other:GameProfile) = scale==other.scale && streamScale==other.streamScale &&
+        autoStream==other.autoStream && headsetScaling==other.headsetScaling && hz==other.hz &&
+        mbps==other.mbps && preview==other.preview && encoderBackend==other.encoderBackend
     fun bundle() = Bundle().apply {
         putBoolean("follow_picture",follow)
         putInt("phone_preview",preview)
         putInt("video_codec",codec); putInt("encoder_backend",encoderBackend)
-        putInt("render_scale_percent",scale); putInt("refresh_hz",hz)
+        putInt("render_scale_percent",scale); putInt("stream_scale_percent",streamScale); putInt("refresh_hz",hz)
+        putInt("auto_stream",if(autoStream) 1 else 0); putInt("headset_scaling",if(headsetScaling) 1 else 0)
         putInt("total_bitrate_mbps",mbps); putInt("backend_id",backend)
         putString("headset_address",address.trim()); putInt("video_queue",queue)
         putInt("keyframe_seconds",interval); putInt("haptic_percent",haptic)
@@ -50,7 +57,9 @@ internal data class GameProfile(
             b.getInt("total_bitrate_mbps",30), b.getInt("backend_id",3),
             b.getString("headset_address",""), b.getInt("video_queue",2), b.getInt("keyframe_seconds",1),
             b.getInt("haptic_percent",100), b.getInt("stick_deadzone",0),
-            b.getInt("game_audio",1)==1, b.getInt("headset_mic",1)==1, b.getInt("transport_tcp",0)==1,b.getBoolean("follow_picture"),b.getInt("phone_preview"),b.getInt("video_codec"),b.getInt("encoder_backend",0))
+            b.getInt("game_audio",1)==1, b.getInt("headset_mic",1)==1, b.getInt("transport_tcp",0)==1,
+            b.getBoolean("follow_picture"),b.getInt("phone_preview"),b.getInt("video_codec"),b.getInt("encoder_backend",0),
+            b.getInt("stream_scale_percent",100),b.getInt("auto_stream",1)==1,b.getInt("headset_scaling")==1)
         val saver = Saver<GameProfile,Bundle>(save={it.bundle()},restore={from(it)})
     }
 }
@@ -60,7 +69,7 @@ internal data class Panel(val model:String, val width:Int, val height:Int, val p
     fun h(p:GameProfile) = StreamProfiles.pixels(height,p.scale)
     fun resolution(p:GameProfile) = "${w(p)} × ${h(p)}"
     fun video(p:GameProfile):Size? {
-        val scale=StreamProfiles.videoScale(width,height,p.scale,p.hz)
+        val scale=StreamProfiles.videoScale(width,height,p.videoScale,p.hz)
         if(scale==0) return null
         return Size(StreamProfiles.pixels(width,scale),StreamProfiles.pixels(height,scale))
     }
@@ -87,7 +96,11 @@ internal data class Session(val name:String,val width:Int,val height:Int,val fps
                             val queueUs:Int=0,val sendUs:Int=0,val queueDepth:Int=0,val lossEvents:Int=0,
                             val networkUs:Int=0,val decodeUs:Int=0,val decoderQueueUs:Int=0,
                             val pipelineUs:Int=0,val clientFps:Int=-1,val rttUs:Int=0,val codec:Int=0,
-                            val encoder:Int=0,val requestedEncoder:Int=0) {
+                            val encoder:Int=0,val requestedEncoder:Int=0,
+                            val liveControls:Boolean=false,val videoRejected:Boolean=false,
+                            val renderWidth:Int=0,val renderHeight:Int=0,val initialAudio:Boolean=false,
+                            val initialMic:Boolean=false,val queueLimit:Int=0,val keyframeSeconds:Int=0,
+                            val renderScale:Int=0) {
     companion object {
         fun read(game:String):Session? = RuntimeProvider.session(game)?.let {
             Session(when(it.getString("backend")){"alvr"->"ALVR";"alxr"->"ALXR";else->"WiVRn"},
@@ -99,7 +112,11 @@ internal data class Session(val name:String,val width:Int,val height:Int,val fps
                 it.getInt("queue_us"),it.getInt("send_us"),it.getInt("queue_depth"),it.getInt("loss_events"),
                 it.getInt("network_us"),it.getInt("decode_us"),it.getInt("decoder_queue_us"),
                 it.getInt("pipeline_us"),it.getInt("client_fps",-1),it.getInt("rtt_us"),it.getInt("active_codec"),
-                it.getInt("active_encoder"),it.getInt("requested_encoder"))
+                it.getInt("active_encoder"),it.getInt("requested_encoder"),
+                it.getInt("live_controls")==1,it.getInt("video_rejected")==1,
+                it.getInt("render_width"),it.getInt("render_height"),it.getInt("initial_audio")==1,
+                it.getInt("initial_mic")==1,it.getInt("video_queue"),it.getInt("keyframe_seconds"),
+                it.getInt("render_scale_percent"))
         }
     }
 }

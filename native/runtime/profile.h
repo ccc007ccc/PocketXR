@@ -14,14 +14,32 @@ struct pocketxr_stream_profile {
     int video_queue,keyframe_seconds,haptic_percent,stick_deadzone;
     int game_audio,headset_mic,transport_tcp,phone_preview;
     int render_width,render_height; // Recommended OpenXR / VrApi application size per eye.
+    int stream_limit_percent,wivrn_decoders; // 100 for panel, 250 for headset-side scaling.
     int encoder_backend; // 0 automatic, 1 MediaCodec, 2 experimental V4L2
 };
 void pocketxr_load_profile(const struct xrt_instance_info *);
 bool pocketxr_use_surface_producer(void);
 bool pocketxr_profile_headset(int width,int height,const char *model,int wivrn_decoders,struct pocketxr_stream_profile *preview);
-void pocketxr_set_target_bitrate(int mbps);
+int pocketxr_refresh_hz(void);
 void pocketxr_clear_profile(void);
 struct pocketxr_stream_profile pocketxr_current_profile(void);
+struct pocketxr_stream_profile pocketxr_display_profile(void);
 #ifdef __cplusplus
+}
+#include "resolution.h"
+namespace pocketxr {
+struct VideoSettings {
+    int limit,hz,codec,encoder,interval;
+    bool operator==(const VideoSettings &) const = default;
+};
+inline VideoSettings video_settings(const pocketxr_stream_profile &p) {
+    return {p.stream_limit_percent,p.refresh_hz,p.video_codec,p.encoder_backend,p.keyframe_seconds};
+}
+// The telemetry worker records intent. Only the render thread can commit a
+// decoder change, at a boundary between two stereo submissions.
+void update_live(const pocketxr_stream_profile &settings);
+VideoSettings requested_video();
+bool resolve_video(pocketxr_stream_profile &candidate,const VideoSettings &settings,EyeSize source);
+void commit_video(const pocketxr_stream_profile &candidate);
 }
 #endif

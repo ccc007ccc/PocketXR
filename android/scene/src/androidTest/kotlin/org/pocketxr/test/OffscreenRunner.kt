@@ -26,7 +26,11 @@ class OffscreenRunner : OffscreenSuite() {
             fun parameter(key: String) = checkNotNull(arguments.getString(key)?.toIntOrNull()) { key }
             remote = RemoteVideo(parameter("render_scale"), parameter("hz"), parameter("mbps"), parameter("seconds"),
                 arguments.getString("codec", "0").toInt(), arguments.getString("encoder","0").toInt(),
-                arguments.getString("change_rate")=="true").also {
+                arguments.getString("change_rate")=="true",arguments.getString("live")=="true",
+                arguments.getString("sizes")=="true").also {
+                if(it.live) require(it.scale==100 && it.hz==72 && it.seconds>=17 && it.codec==1 && it.encoder==1 && !expectRecovery)
+                if(it.sizes) require(!it.live && !it.changeRate && !expectRecovery && it.scale==150 &&
+                    it.hz==90 && it.seconds>=23 && it.codec==1 && it.encoder in 1..2)
                 require(it.encoder in 0..2 && (!it.changeRate || (it.seconds>=7 && it.mbps!=40)))
                 require(!expectRecovery || (it.encoder==2 && !it.changeRate && it.seconds>=7))
                 require(it.scale in 50..250 && it.hz in listOf(72, 80, 90, 120) &&
@@ -273,7 +277,29 @@ class OffscreenRunner : OffscreenSuite() {
                         for (eye in 0..1) check(File(folder, "eye-$eye.$suffix").length() > 0)
                         val compositor = JSONObject(File(folder, "compositor-summary.json").readText())
                         check(compositor.getInt("projection_frames") > 0)
-                        if (expectRecovery) {
+                        if(video?.sizes==true) {
+                            val rows=(0 until settings.samples.length()).map { settings.samples.getJSONObject(it) }
+                            check(rows.all { it.getInt("render_width")==3096 && it.getInt("render_height")==3312 &&
+                                it.getInt("video_rejected")==0 && it.getInt("active_codec")==1 })
+                            for(width in listOf(2064,2478,3096)) check(rows.any {
+                                it.getInt("width")==width && it.getInt("active_encoder")==video.encoder && it.getInt("client_fps")>0
+                            }) { "No Quest feedback at $width" }
+                            check(rows.last().getInt("width")==2064 && compositor.getJSONArray("segments").length()==4)
+                            check(compositor.getBoolean("encoder_completed"))
+                        } else if(video?.live==true) {
+                            val rows=(0 until settings.samples.length()).map { settings.samples.getJSONObject(it) }
+                            check(rows.all { it.getInt("render_width")==2064 && it.getInt("video_rejected")==0 })
+                            check(rows.any { it.getInt("video_queue")==1 && it.getInt("game_audio")==1 &&
+                                it.getInt("headset_mic")==1 && it.getInt("haptic_percent")==35 && it.getInt("stick_deadzone")==18 })
+                            for ((width,hz,codec,encoder) in listOf(listOf(2064,90,2,2),listOf(1548,72,1,2),listOf(1548,72,1,1))) {
+                                check(rows.any { it.getInt("width")==width && it.getInt("hz")==hz &&
+                                    it.getInt("active_codec")==codec && it.getInt("active_encoder")==encoder &&
+                                    it.getInt("client_fps")>0 }) { "Missing live stereo feedback for $width/$hz/$codec/$encoder" }
+                            }
+                            check(rows.last().getInt("keyframe_seconds")==1 && rows.last().getInt("active_encoder")==1 &&
+                                rows.last().getInt("game_audio")==0 && rows.last().getInt("headset_mic")==0)
+                            check(compositor.getJSONArray("segments").length()>=5 && compositor.getBoolean("encoder_completed"))
+                        } else if (expectRecovery) {
                             // The interrupted segment must stay visible in the integrity report.
                             val segments=compositor.getJSONArray("segments")
                             check(segments.length()==2 && segments.getJSONObject(0).getString("encoder_backend")=="v4l2")

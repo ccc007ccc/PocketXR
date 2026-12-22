@@ -52,7 +52,8 @@ public:
             for(const auto &value:packet.values) for(auto [wire,id]:ids) if(value.id==wire) values.push_back({id,value.value,value.last_change_time-offset});
             if(observer.inputs) observer.inputs(values);
         };
-        if(config.headset_mic) cb.microphone=[observer](const auto &packet,int64_t) { if(observer.microphone) observer.microphone(packet.payload,packet.timestamp); };
+        cb.allow_mic=config.headset_mic;
+        cb.microphone=[observer](const auto &packet,int64_t) { if(observer.microphone) observer.microphone(packet.payload,packet.timestamp); };
         cb.configure_video=[this,observer](auto &w,auto &h,auto &hz,const auto &info,int decoders) {
             PocketXRHeadsetInfo peer{info.system_name,info.render_eye_width,info.render_eye_height,
                 info.microphone?info.microphone->sample_rate:0,info.available_refresh_rates,decoders};
@@ -80,6 +81,13 @@ public:
     unsigned take_keyframe_request() override { return stream->take_keyframe_request(); }
     uint64_t video_drops() const override { return stream->video_drops(); }
     PocketXRStreamMetrics metrics() const override { return stream->metrics(); }
+    void set_video_queue(unsigned limit) override { stream->set_video_queue(limit); }
+    bool reconfigure_video(const pocketxr::VideoEncoder &encoder,uint16_t w,uint16_t h,int hz) override {
+        if(!stream->reconfigure_video(encoder.codec,w,h,hz)) return false;
+        set_video_encoder(encoder);
+        return true;
+    }
+    void enable_audio(bool speaker,bool mic) override { stream->enable_audio(speaker,mic); }
     void set_enabled(bool value) override { stream->set_enabled(value); }
     std::string statistics() const override { return stream->statistics(); }
     void stop() override { stream->stop(); }
@@ -154,6 +162,7 @@ public:
         pxr_alvr_metrics(handle,&result);
         return result;
     }
+    void set_video_queue(unsigned limit) override { pxr_alvr_set_video_queue(handle,limit); }
     void set_enabled(bool value) override { pxr_alvr_set_enabled(handle,value); }
     std::string statistics() const override { char result[8192]{};pxr_alvr_statistics(handle,result,sizeof(result));return result; }
     void stop() override { std::call_once(stopped,[this] {pxr_alvr_stop(handle);}); }
@@ -258,6 +267,16 @@ public:
     unsigned take_keyframe_request() override {auto b=active();return b ? b->take_keyframe_request() : 0;}
     uint64_t video_drops() const override {auto b=active();return b?b->video_drops():0;}
     PocketXRStreamMetrics metrics() const override {auto b=active();return b?b->metrics():PocketXRStreamMetrics{};}
+    void set_video_queue(unsigned limit) override { if(auto b=active()) b->set_video_queue(limit); }
+    void enable_audio(bool speaker,bool mic) override { if(auto b=active()) b->enable_audio(speaker,mic); }
+    bool reconfigure_video(const pocketxr::VideoEncoder &encoder,uint16_t w,uint16_t h,int hz) override {
+        auto b=active();
+        if(!b || !b->reconfigure_video(encoder,w,h,hz)) return false;
+        std::lock_guard lock(callback_mutex);
+        if(active()!=b) return false;
+        refresh[0]=hz;
+        return true;
+    }
     void set_enabled(bool value) override {{std::lock_guard lock(callback_mutex);enabled=value;}wake.notify_all();}
     std::string statistics() const override {return "{\"selected_backend\":\""+name()+"\",\"connection_generations\":"+std::to_string(epoch.load())+
         ",\"wivrn\":"+children[0]->statistics()+",\"alvr_family\":"+children[1]->statistics()+"}";}

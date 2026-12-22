@@ -9,6 +9,7 @@ struct xrt_instance_info;
 int pocketxr_open_audio_pipe(const xrt_instance_info *info);
 void pocketxr_start_audio(const xrt_instance_info *info,const std::shared_ptr<PocketXRStreamBackend> &stream);
 void pocketxr_stop_audio();
+void pocketxr_audio_settings(bool speaker,bool mic);
 void pocketxr_audio_connection(bool connected);
 void pocketxr_audio_microphone(std::span<const uint8_t> pcm,int64_t timestamp);
 std::string pocketxr_audio_statistics();

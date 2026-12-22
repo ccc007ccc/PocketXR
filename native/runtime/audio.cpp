@@ -27,6 +27,8 @@ std::jthread speaker_thread;
 std::weak_ptr<PocketXRStreamBackend> transport;
 PocketXRPCMRing microphone;
 unsigned microphone_users=0;
+bool microphone_enabled=false;
+std::atomic<bool> speaker_enabled{};
 int64_t last_timestamp=0;
 std::atomic<uint64_t> microphone_received{0},microphone_read{0};
 std::atomic<uint64_t> microphone_nonzero{0};
@@ -108,7 +110,9 @@ void pocketxr_start_audio(const xrt_instance_info *info,const std::shared_ptr<Po
     stop_speaker();
     { std::lock_guard lock(state_mutex); transport=stream; last_timestamp=0; microphone_users=0; microphone.clear(); direct_statistics.clear(); }
     speaker_read_frames=0; speaker_sent_frames=0; speaker_source=0; microphone_received=0; microphone_read=0; microphone_nonzero=0;
-    if(!pocketxr_current_profile().game_audio) return;
+    auto initial=pocketxr_current_profile();
+    speaker_enabled=initial.game_audio;
+    { std::lock_guard lock(state_mutex); microphone_enabled=initial.headset_mic; }
     xrt_instance_info copy{};
     if(info) copy=*info;
     auto *vm=reinterpret_cast<JavaVM *>(copy.platform_info.vm);
@@ -142,10 +146,17 @@ void pocketxr_start_audio(const xrt_instance_info *info,const std::shared_ptr<Po
         };
         auto submit=[&](std::span<const uint8_t> pcm,int64_t timestamp) {
             speaker_read_frames+=pcm.size()/4;
-            if(auto stream=weak.lock(); stream && stream->speaker(pcm,timestamp)) speaker_sent_frames+=pcm.size()/4;
+            if(auto stream=weak.lock(); speaker_enabled && stream && stream->speaker(pcm,timestamp)) speaker_sent_frames+=pcm.size()/4;
         };
         while (!stop.stop_requested()) {
             auto now=std::chrono::steady_clock::now();
+            if(!speaker_enabled) {
+                if(fd>=0) { ::close(fd); fd=-1; remaining=0; }
+                speaker_running=false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                continue;
+            }
+            speaker_running=true;
             if(now>=next_source) {
                 if(direct.find()) {
                     if(fd>=0) { ::close(fd); fd=-1; remaining=0; }
@@ -195,14 +206,22 @@ void pocketxr_stop_audio() {
     std::lock_guard lock(state_mutex);
     transport.reset(); microphone_users=0; last_timestamp=0; microphone.clear();
 }
+void pocketxr_audio_settings(bool speaker,bool mic) {
+    speaker_enabled=speaker;
+    std::lock_guard lock(state_mutex);
+    if(microphone_enabled==mic) return;
+    microphone_enabled=mic;
+    last_timestamp=0; microphone.clear();
+    if(microphone_users) if(auto stream=transport.lock()) stream->microphone(mic);
+}
 void pocketxr_audio_connection(bool connected) {
     std::lock_guard lock(state_mutex);
     last_timestamp=0; microphone.clear();
-    if (connected && microphone_users) if (auto stream=transport.lock()) stream->microphone(true);
+    if (connected && microphone_enabled && microphone_users) if (auto stream=transport.lock()) stream->microphone(true);
 }
 void pocketxr_audio_microphone(std::span<const uint8_t> pcm,int64_t timestamp) {
     std::lock_guard lock(state_mutex);
-    if (!microphone_users || timestamp<=last_timestamp || pcm.size()%2 || pcm.size()>9600) return;
+    if (!microphone_enabled || !microphone_users || timestamp<=last_timestamp || pcm.size()%2 || pcm.size()>9600) return;
     last_timestamp=timestamp;
     // Wire bytes may be unaligned after packet headers; copy before PCM access.
     std::array<std::int16_t,4800> storage;
@@ -212,11 +231,10 @@ void pocketxr_audio_microphone(std::span<const uint8_t> pcm,int64_t timestamp) {
     microphone.push(samples); microphone_received+=samples.size();
 }
 extern "C" bool pocketxr_microphone_start() {
-    if(!pocketxr_current_profile().headset_mic) return false;
     std::lock_guard lock(state_mutex);
     auto stream=transport.lock();
     if (!stream || !stream->connected()) return false;
-    if (!microphone_users) { microphone.clear(); last_timestamp=0; if (!stream->microphone(true)) return false; }
+    if (!microphone_users) { microphone.clear(); last_timestamp=0; if (microphone_enabled && !stream->microphone(true)) return false; }
     ++microphone_users; return true;
 }
 extern "C" void pocketxr_microphone_stop() {

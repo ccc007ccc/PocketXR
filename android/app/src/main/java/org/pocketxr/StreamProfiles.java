@@ -21,7 +21,11 @@ final class StreamProfiles {
     }
     // Deliberately outside the Android package namespace.
     static final String GLOBAL="@picture";
-    private static final String[] PICTURE={"render_scale_percent","refresh_hz","total_bitrate_mbps","phone_preview","encoder_backend"};
+    private static final String[] PICTURE={"render_scale_percent","stream_scale_percent","auto_stream","headset_scaling",
+        "refresh_hz","total_bitrate_mbps","phone_preview","encoder_backend"};
+    static int streamLimit(int manual,boolean automatic,boolean headset) {
+        return headset ? MAX_SCALE : automatic ? 100 : manual;
+    }
     static boolean isPictureKey(String key) {
         for(String item:PICTURE) if(item.equals(key)) return true;
         return false;
@@ -46,13 +50,23 @@ final class StreamProfiles {
         Bundle result=new Bundle();
         result.putBoolean("follow_picture",follows(prefs,game));
         int scale=prefs.getInt(game+":render_scale_percent",prefs.getInt(GLOBAL+":render_scale_percent",75));
+        String picture=result.getBoolean("follow_picture") ? GLOBAL : game;
+        int stream=prefs.getInt(picture+":stream_scale_percent",100);
+        int automatic=prefs.getInt(picture+":auto_stream",1);
+        int headset=prefs.getInt(picture+":headset_scaling",0);
+        int limit=streamLimit(stream,automatic==1,headset==1);
         int width=prefs.getInt(game+":reference_width",2064),height=prefs.getInt(game+":reference_height",2208);
         result.putInt("render_scale_percent",scale);
+        result.putInt("stream_scale_percent",stream);
+        result.putInt("auto_stream",automatic);
+        result.putInt("headset_scaling",headset);
+        // Runtime applies the limit to the active game's startup render size.
+        result.putInt("stream_limit_percent",limit);
         result.putInt("reference_width",width); result.putInt("reference_height",height);
         result.putString("headset_model",prefs.getString(game+":headset_model","Quest 3"));
         result.putString("reference_basis",prefs.getString(game+":reference_basis","native_panel"));
         int hz=prefs.getInt(game+":refresh_hz",prefs.getInt(GLOBAL+":refresh_hz",72));
-        int video=videoScale(width,height,scale,hz);
+        int video=videoScale(width,height,Math.min(scale,limit),hz);
         result.putInt("render_width",pixels(width,scale)); result.putInt("render_height",pixels(height,scale));
         result.putInt("eye_width",pixels(width,video)); result.putInt("eye_height",pixels(height,video));
         result.putInt("refresh_hz",hz);
@@ -87,9 +101,17 @@ final class StreamProfiles {
             throw new IllegalArgumentException(context.getString(R.string.refresh_error));
         if(bitrate<10 || bitrate>200) throw new IllegalArgumentException(context.getString(R.string.bitrate_error));
         Bundle previous=read(context,game);
+        int stream=value.getInt("stream_scale_percent",previous.getInt("stream_scale_percent"));
+        if(stream<MIN_SCALE || stream>MAX_SCALE)
+            throw new IllegalArgumentException(context.getString(R.string.scale_error,MIN_SCALE,MAX_SCALE));
         int preview=value.getInt("phone_preview",previous.getInt("phone_preview"));
         if(preview<0 || preview>2) throw new IllegalArgumentException(context.getString(R.string.preview_error));
-        if(videoScale(previous.getInt("reference_width"),previous.getInt("reference_height"),scale,hz)==0)
+        int width=previous.getInt("reference_width"),height=previous.getInt("reference_height");
+        int automatic=value.getInt("auto_stream",previous.getInt("auto_stream"));
+        int headset=value.getInt("headset_scaling",previous.getInt("headset_scaling"));
+        if(((automatic|headset)&~1)!=0) throw new IllegalArgumentException(context.getString(R.string.input_error));
+        int limit=streamLimit(stream,automatic==1,headset==1);
+        if(videoScale(width,height,scale,hz)==0 || videoScale(width,height,Math.min(scale,limit),hz)==0)
             throw new IllegalArgumentException(context.getString(R.string.resolution_error));
         int queue=value.getInt("video_queue",previous.getInt("video_queue"));
         int keyframe=value.getInt("keyframe_seconds",previous.getInt("keyframe_seconds"));

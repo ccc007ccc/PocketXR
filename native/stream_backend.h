@@ -97,6 +97,9 @@ public:
     // Discarded encoded pictures since this connection began (one per eye for WiVRn).
     virtual uint64_t video_drops() const=0;
     virtual PocketXRStreamMetrics metrics() const=0;
+    virtual void set_video_queue(unsigned limit)=0;
+    virtual bool reconfigure_video(const pocketxr::VideoEncoder &,uint16_t,uint16_t,int) { return false; }
+    virtual void enable_audio(bool,bool) {}
     virtual void set_enabled(bool)=0;
     virtual std::string statistics() const=0;
     virtual void stop()=0;

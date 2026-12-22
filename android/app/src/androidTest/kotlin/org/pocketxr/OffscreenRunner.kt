@@ -265,19 +265,34 @@ class OffscreenRunner : OffscreenSuite() {
                 click("流畅")
                 click("画面")
                 setProgress("渲染比例", 250f)
-                await { has("5160 × 5520") && has("每眼串流  ·  3096 × 3312  ·  90 Hz") }
+                await { has("5160 × 5520") && has("每眼串流  ·  2064 × 2208  ·  90 Hz") }
                 shot("picture-250")
                 click("保存")
                 await { has("已保存") }
                 val max=StreamProfiles.read(isolated,game)
                 check(!max.getBoolean("follow_picture") && max.getInt("render_scale_percent")==250)
                 check(max.getInt("render_width")==5160 && max.getInt("render_height")==5520)
-                check(max.getInt("eye_width")==3096 && max.getInt("eye_height")==3312)
+                check(max.getInt("eye_width")==2064 && max.getInt("eye_height")==2208)
+                check(max.getInt("stream_limit_percent")==100 && max.getInt("auto_stream")==1 && max.getInt("headset_scaling")==0)
+                click("自动限制到头显分辨率")
+                click("串流分辨率上限 · 120%")
+                await { has("每眼串流  ·  2478 × 2650  ·  90 Hz") }
+                click("保存")
+                await { StreamProfiles.read(isolated,game).getInt("stream_limit_percent")==120 }
+                click("超采样缩放位置 · Quest")
+                await { has("每眼串流  ·  3096 × 3312  ·  90 Hz") }
+                click("保存")
+                await { StreamProfiles.read(isolated,game).getInt("stream_limit_percent")==250 }
+                click("超采样缩放位置 · 手机")
+                await { has("每眼串流  ·  2478 × 2650  ·  90 Hz") }
+                click("自动限制到头显分辨率")
+                await { has("每眼串流  ·  2064 × 2208  ·  90 Hz") }
                 click("降低渲染比例")
                 await { has("5140 × 5498") }
                 click("提高渲染比例")
                 await { has("5160 × 5520") }
                 setProgress("渲染比例", 89f)
+                await { has("每眼串流  ·  1838 × 1966  ·  90 Hz") }
                 click("提高双眼总码率")
                 click("双眼并排")
                 click("串流")
@@ -298,8 +313,9 @@ class OffscreenRunner : OffscreenSuite() {
                 click("保存")
                 await { has("已保存") }
                 val actual = GameProfile.from(StreamProfiles.read(isolated, game))
-                check(actual == GameProfile(89,90,41,2,"192.0.2.10",3,2,95,10,false,false,true,preview=2)) { "Setting round trip failed $actual" }
+                check(actual == GameProfile(89,90,41,2,"192.0.2.10",3,2,95,10,false,false,true,preview=2,streamScale=120)) { "Setting round trip failed $actual" }
                 for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
+                    actual.copy(streamScale=49),actual.copy(streamScale=251),
                     actual.copy(codec=3), actual.copy(encoderBackend=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
                     val error = runCatching { StreamProfiles.save(isolated, game, invalid.bundle()) }.exceptionOrNull()
                     check(error is IllegalArgumentException)
@@ -312,8 +328,10 @@ class OffscreenRunner : OffscreenSuite() {
                 await { has("已保存") }
                 val defaultGame=actual.inherit(GameProfile(100,72,50,preview=1))
                 check(defaultGame == GameProfile.from(StreamProfiles.read(isolated, game)))
-                StreamProfiles.save(isolated,GLOBAL,GameProfile(80,80,65).bundle())
-                check(defaultGame.copy(scale=80,hz=80,mbps=65,preview=0)==GameProfile.from(StreamProfiles.read(isolated,game)))
+                val custom=GameProfile(80,80,65,autoStream=false,streamScale=60)
+                StreamProfiles.save(isolated,GLOBAL,custom.bundle())
+                check(defaultGame.inherit(custom)==GameProfile.from(StreamProfiles.read(isolated,game)))
+                check(StreamProfiles.read(isolated,game).getInt("stream_limit_percent")==60)
                 check(targetContext.getSharedPreferences("stream_profiles", 0).all.keys.none { it.startsWith("$game:") })
                 check(original == GameProfile.from(StreamProfiles.read(targetContext, VRCHAT)))
             }
@@ -333,6 +351,28 @@ class OffscreenRunner : OffscreenSuite() {
             check(reply?.getInt("phone_preview",-1)==StreamProfiles.preview(targetContext,targetContext.packageName))
             check(Session.read(targetContext.packageName) == Session("ALVR",1548,1656,72,38900,2400,72,2,
                 previewMode=2,previewFps=12,previewLimit=12))
+            val oldSession=checkNotNull(Session.read(targetContext.packageName))
+            val wivrn=oldSession.copy(name="WiVRn",liveControls=true)
+            val packed=wivrn.copy(name="ALXR")
+            val defaults=GameProfile()
+            check(Setting.entries.size==18)
+            check(Setting.entries.count { it.timing(defaults,oldSession)!=Timing.Restart }==2)
+            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==7)
+            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Rebuild }==7)
+            check(Setting.Scale.timing(defaults,wivrn)==Timing.Restart)
+            check(Setting.StreamScale.timing(defaults,wivrn)==Timing.Rebuild)
+            check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==6)
+            check(Setting.entries.count { it.timing(defaults,packed.copy(initialAudio=true,initialMic=true))!=Timing.Restart }==8)
+            check(Setting.Refresh.timing(defaults.copy(backend=2),wivrn)==Timing.Rebuild)
+            check(Setting.Codec.timing(defaults.copy(backend=0),packed)==Timing.Restart)
+            val mixed=defaults.copy(queue=1,scale=100,tcp=true,headsetScaling=true).savedMessage(targetContext,defaults,wivrn)
+            for(id in listOf(R.string.apply_live,R.string.apply_video,R.string.apply_restart,R.string.scaling_device))
+                check(mixed.contains(targetContext.getString(id)))
+            data.putInt("live_controls",1)
+            data.putInt("video_queue",2)
+            data.putInt("keyframe_seconds",1)
+            data.putInt("render_width",1548)
+            data.putInt("render_height",1656)
             data.putInt("active_codec",VideoCodecs.HEVC)
             data.putInt("fresh_fps", 54)
             data.putInt("app_fps", 60)
