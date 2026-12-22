@@ -33,7 +33,7 @@ class OffscreenRunner : OffscreenSuite() {
     private class TestContext(base: Context) : ContextWrapper(base) {
         override fun getSharedPreferences(name: String, mode: Int) =
             super.getSharedPreferences(when (name) {
-                "console", "stream_profiles" -> "offscreen_$name"
+                "console", "stream_profiles", "picture_presets" -> "offscreen_$name"
                 else -> name
             }, mode)
     }
@@ -174,6 +174,7 @@ class OffscreenRunner : OffscreenSuite() {
         val original = GameProfile.from(StreamProfiles.read(targetContext, VRCHAT))
         try {
             check(isolated.getSharedPreferences("console", 0).edit().clear().commit())
+            check(isolated.getSharedPreferences("picture_presets", 0).edit().clear().commit())
             val seed = isolated.getSharedPreferences("stream_profiles", 0).edit().clear()
             for ((key, value) in targetContext.getSharedPreferences("stream_profiles", 0).all) {
                 if (key.startsWith("$VRCHAT:") || key.startsWith("$SCENE:") || key.startsWith("$GLOBAL:")) when (value) {
@@ -235,7 +236,7 @@ class OffscreenRunner : OffscreenSuite() {
             StreamProfiles.save(isolated,game,GameProfile(follow=true).bundle())
             var command: Command? = null
             display(412, 892, { TestConsole(SCENE, 0) }, language = "en") {
-                await { has("Presets") }
+                await { has("My presets") }
                 shot("overview-en")
                 click("Video")
                 await { has("Render scale") }
@@ -245,13 +246,13 @@ class OffscreenRunner : OffscreenSuite() {
                 shot("tools-en")
             }
             display(412, 892, { TestConsole(VRCHAT, 0) { command = it } }) {
-                await { has("性能预设") }
+                await { has("我的预设") }
                 shot("overview")
                 gamepad("总览", KeyEvent.KEYCODE_BUTTON_R1)
                 await { has("渲染比例") }
                 shot("picture")
                 gamepad("画面", KeyEvent.KEYCODE_BUTTON_L1)
-                await { has("每眼渲染目标 · ${original.scale}%") }
+                await { has("串流目标 · 每眼") }
                 click("串流")
                 shot("network")
                 click("控制")
@@ -267,19 +268,57 @@ class OffscreenRunner : OffscreenSuite() {
                 shot("roomy")
             }
             display(360, 740, { TestConsole(game, 0) }) {
-                click("清晰")
+                click("画面与刷新率")
+                await { has("自动码率") }
+                click("自动码率")
+                setProgress("目标码率",150f)
+                await { has("150 Mbps") && has("200 Mbps") }
+                setProgress("双眼码率上限",130f)
+                setProgress("目标码率",120f)
+                click("渲染比例 · 120%")
+                click("新建")
+                setText("常用配置")
+                click("创建预设")
+                await { has("常用配置") }
+                check(PresetLibrary.read(isolated).single().values==GameProfile(scale=120,autoRate=true,cap=130,goal=120))
+                click("总览")
+                click("撤销修改")
+                click("常用配置")
                 await { has("保存") }
+                click("保存")
+                await { GameProfile.from(StreamProfiles.read(isolated,game))==GameProfile(scale=120,autoRate=true,cap=130,goal=120) }
+                click("管理预设 常用配置")
+                setText("高画质")
+                click("仅重命名")
+                await { has("高画质") }
+                shot("preset-saved")
+                click("新建")
+                setText("高画质")
+                await { has("这个名称已被使用") }
+                click("取消")
+                click("画面")
+                click("自动码率")
+                await { has("30 Mbps") }
+                click("跟随全局画面")
+                click("保存")
+                await { GameProfile.from(StreamProfiles.read(isolated,game))==GameProfile(follow=true) }
+                click("总览")
+                click("高画质")
                 click("撤销修改")
                 await { has("已保存") }
                 click("全局默认画面")
                 await { has("恢复初始画面") }
+                click("高画质")
+                await { has("130 Mbps") }
+                click("撤销修改")
                 click("渲染比例 · 250%")
                 await { has("5160 × 5520") }
                 click("保存")
                 await { has("已保存") }
                 val inherited=GameProfile.from(StreamProfiles.read(isolated,game))
                 check(inherited.follow && inherited.scale==250)
-                click("原生")
+                click("渲染比例 · 100%")
+                setProgress("双眼总码率",50f)
                 click("右眼")
                 click("保存")
                 await { has("已保存") }
@@ -289,8 +328,16 @@ class OffscreenRunner : OffscreenSuite() {
                 shot("global")
                 click("返回游戏")
                 await { has("跟随全局画面") }
-                click("流畅")
                 click("画面")
+                click("刷新率 · 90")
+                setProgress("双眼总码率",40f)
+                click("管理预设 高画质")
+                click("用当前参数更新")
+                check(PresetLibrary.read(isolated).single().values==GameProfile(scale=100,hz=90,mbps=40))
+                click("管理预设 高画质")
+                click("删除预设")
+                click("确认删除")
+                check(PresetLibrary.read(isolated).isEmpty())
                 setProgress("渲染比例", 250f)
                 await { has("5160 × 5520") && has("每眼串流  ·  2064 × 2208  ·  90 Hz") }
                 shot("picture-250")
@@ -344,7 +391,7 @@ class OffscreenRunner : OffscreenSuite() {
                 check(actual == GameProfile(89,90,41,3,"192.0.2.10",3,2,95,10,false,false,true,preview=2,streamScale=120)) { "Setting round trip failed $actual" }
                 for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
                     actual.copy(streamScale=49),actual.copy(streamScale=251),actual.copy(gameFoveation=-1),
-                    actual.copy(gameFoveation=5),
+                    actual.copy(gameFoveation=5),actual.copy(cap=9),actual.copy(cap=201),actual.copy(goal=9),actual.copy(goal=130,cap=120),
                     actual.copy(codec=3), actual.copy(encoderBackend=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
                     val error = runCatching { StreamProfiles.save(isolated, game, invalid.bundle()) }.exceptionOrNull()
                     check(error is IllegalArgumentException)
@@ -381,20 +428,21 @@ class OffscreenRunner : OffscreenSuite() {
             check(Session.read(targetContext.packageName) == Session("ALVR",1548,1656,72,38900,2400,72,2,
                 previewMode=2,previewFps=12,previewLimit=12))
             val oldSession=checkNotNull(Session.read(targetContext.packageName))
-            val wivrn=oldSession.copy(name="WiVRn",liveControls=true,gameFoveation=0)
+            val wivrn=oldSession.copy(name="WiVRn",liveControls=true,gameFoveation=0,autoCap=0)
             val receiver=wivrn.copy(name="PocketXR")
             val packed=wivrn.copy(name="ALXR")
             val defaults=GameProfile()
-            check(Setting.entries.size==19)
+            check(Setting.entries.size==22)
+            check(Setting.AutoRate.timing(defaults,oldSession.copy(liveControls=true))==Timing.Restart)
             check(Setting.GameFoveation.timing(defaults,oldSession.copy(liveControls=true))==Timing.Restart)
             check(Setting.entries.count { it.timing(defaults,oldSession)!=Timing.Restart }==2)
-            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==8)
+            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==11)
             check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Rebuild }==7)
             check(Setting.entries.all { it.timing(defaults,wivrn)==it.timing(defaults,receiver) })
             check(Setting.Scale.timing(defaults,wivrn)==Timing.Restart)
             check(Setting.StreamScale.timing(defaults,wivrn)==Timing.Rebuild)
-            check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==7)
-            check(Setting.entries.count { it.timing(defaults,packed.copy(initialAudio=true,initialMic=true))!=Timing.Restart }==9)
+            check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==10)
+            check(Setting.entries.count { it.timing(defaults,packed.copy(initialAudio=true,initialMic=true))!=Timing.Restart }==12)
             check(Setting.Refresh.timing(defaults.copy(backend=2),wivrn)==Timing.Rebuild)
             check(Setting.Codec.timing(defaults.copy(backend=0),packed)==Timing.Restart)
             val mixed=defaults.copy(queue=1,scale=100,tcp=true,headsetScaling=true).savedMessage(targetContext,defaults,wivrn)
@@ -459,6 +507,7 @@ class OffscreenRunner : OffscreenSuite() {
         } finally {
             targetContext.deleteSharedPreferences("offscreen_stream_profiles")
             targetContext.deleteSharedPreferences("offscreen_console")
+            targetContext.deleteSharedPreferences("offscreen_picture_presets")
         }
     }
 }

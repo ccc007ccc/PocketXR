@@ -37,7 +37,8 @@ class PreviewScene : SceneActivity() {
 // negotiated headset geometry in memory, isolated from all saved user profiles.
 internal data class RemoteVideo(val scale: Int, val hz: Int, val mbps: Int, val seconds: Int, val codec: Int,
                                 val encoder: Int, val changeRate: Boolean, val live: Boolean, val sizes: Boolean, val receiver: String,
-                                val gameFocus: Int, val liveFocus: Boolean)
+                                val gameFocus: Int, val liveFocus: Boolean, val automatic: Boolean,
+                                val startAutomatic: Boolean)
 
 internal class PreviewProfile(private val host: Context, private val rotation: Int?,
                               private val highResolution: Boolean = false,
@@ -75,6 +76,11 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
                 putInt("video_codec",remote.codec)
                 putInt("encoder_backend",remote.encoder)
                 putInt("total_bitrate_mbps", remote.mbps)
+                if(remote.startAutomatic) {
+                    putInt("auto_bitrate",1)
+                    putInt("bitrate_goal_mbps",150)
+                    putInt("bitrate_cap_mbps",200)
+                }
             } else {
                 putInt("backend_id", 1)
                 putString("headset_address", "127.0.0.1")
@@ -116,6 +122,16 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
             Bundle().apply {
                 putInt("phone_preview", mode)
                 putInt("total_bitrate_mbps", requested)
+                if(remote?.automatic==true) {
+                    putInt("auto_bitrate",if(samples.length() in 2..12 || remote.startAutomatic && samples.length()<2) 1 else 0)
+                    putInt("bitrate_cap_mbps",if(samples.length() in 9..12) 35 else 200)
+                    putInt("bitrate_goal_mbps",when(samples.length()) {
+                        in 0..1 -> if(remote.startAutomatic) 150 else 130
+                        in 9..12 -> 35
+                        in 6..8 -> 80
+                        else -> 130
+                    })
+                }
                 if(remote?.liveFocus==true) {
                     val level=when(samples.length()) {
                         in 2..3 -> 1

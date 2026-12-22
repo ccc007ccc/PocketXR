@@ -21,7 +21,7 @@ final class StreamProfiles {
     static final String GLOBAL="@picture";
     private static final String[] PICTURE={"render_scale_percent","stream_scale_percent","auto_stream","headset_scaling",
         "refresh_hz","total_bitrate_mbps","phone_preview","encoder_backend",
-        "game_foveation"};
+        "game_foveation","auto_bitrate","bitrate_cap_mbps","bitrate_goal_mbps"};
     static int streamLimit(int manual,boolean automatic,boolean headset) {
         return headset ? MAX_SCALE : automatic ? 100 : manual;
     }
@@ -60,6 +60,9 @@ final class StreamProfiles {
         result.putInt("auto_stream",automatic);
         result.putInt("headset_scaling",headset);
         result.putInt("game_foveation",prefs.getInt(picture+":game_foveation",0));
+        result.putInt("auto_bitrate",prefs.getInt(picture+":auto_bitrate",0));
+        result.putInt("bitrate_cap_mbps",prefs.getInt(picture+":bitrate_cap_mbps",200));
+        result.putInt("bitrate_goal_mbps",Math.min(result.getInt("bitrate_cap_mbps"),prefs.getInt(picture+":bitrate_goal_mbps",100)));
         // Runtime applies the limit to the active game's startup render size.
         result.putInt("stream_limit_percent",limit);
         result.putInt("reference_width",width); result.putInt("reference_height",height);
@@ -110,6 +113,10 @@ final class StreamProfiles {
         int width=previous.getInt("reference_width"),height=previous.getInt("reference_height");
         int automatic=value.getInt("auto_stream",previous.getInt("auto_stream"));
         int headset=value.getInt("headset_scaling",previous.getInt("headset_scaling"));
+        int autoRate=value.getInt("auto_bitrate",previous.getInt("auto_bitrate"));
+        int goal=value.getInt("bitrate_goal_mbps",previous.getInt("bitrate_goal_mbps"));
+        int cap=value.getInt("bitrate_cap_mbps",previous.getInt("bitrate_cap_mbps"));
+        if((autoRate&~1)!=0 || goal<10 || goal>cap || cap>200) throw new IllegalArgumentException(context.getString(R.string.bitrate_error));
         int gameFocus=value.getInt("game_foveation",previous.getInt("game_foveation"));
         if(gameFocus<0 || gameFocus>4)
             throw new IllegalArgumentException(context.getString(R.string.input_error));

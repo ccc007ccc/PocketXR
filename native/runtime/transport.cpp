@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "transport.h"
 #include "game_foveation.h"
+#include "auto_bitrate.h"
 #include "audio.h"
 #include "phone_panel.h"
 #include "preview.h"
@@ -102,12 +103,14 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
         bool sent=false;
         uint64_t generation=0;
         PocketXRStreamMetrics previous{};
+        pocketxr::AutoBitrate rate;
         while(!jni->ExceptionCheck() && call && ctor && put && get) {
             std::unique_lock lock(telemetry_mutex);
             telemetry_wake.wait_until(lock,token,last+seconds(1),[]{return false;});
             lock.unlock();
             auto now=steady_clock::now();
             auto ns=duration_cast<nanoseconds>(now-last).count();last=now;
+            if(ns<=0 && !token.stop_requested()) continue;
             auto frames=encoded_frames.exchange(0),bytes=encoded_bytes.exchange(0),us=encode_time_us.exchange(0);
             auto delivered=app_deliveries.exchange(0);
             auto fresh=fresh_projections.exchange(0),reused=reused_projections.exchange(0);
@@ -115,13 +118,17 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
             auto phone=pocketxr_take_preview_statistics();
             bool active=!token.stop_requested() && backend->connected();
             if(active || sent) {
-                if(jni->PushLocalFrame(80)!=JNI_OK) break;
+                if(jni->PushLocalFrame(112)!=JNI_OK) break;
                 auto data=jni->NewObject(bundle,ctor);
+                PocketXRStreamMetrics current_metrics{};
+                bool continuous=false;
                 auto write=[&](const char *key,int value){jni->CallVoidMethod(data,put,jni->NewStringUTF(key),value);};
-                if(active && ns>0) {
+                int measured_kbps=0;
+                if(active) {
                     auto p=pocketxr_current_profile();
+                    measured_kbps=std::lround(bytes*8.0e6/ns);
                     write("width",p.eye_width);write("height",p.eye_height);write("hz",p.refresh_hz);
-                    write("fps",std::lround(frames*1.0e9/ns));write("kbps",std::lround(bytes*8.0e6/ns));
+                    write("fps",std::lround(frames*1.0e9/ns));write("kbps",measured_kbps);
                     write("encode_us",frames?us/frames:0);
                     write("app_fps",std::lround(delivered*1.0e9/ns));
                     write("fresh_fps",std::lround(fresh*1.0e9/ns));
@@ -146,7 +153,11 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     write("preview_limit",phone.limit);
                     const auto current=backend->generation();
                     auto m=backend->metrics();
+                    current_metrics=m;
                     const bool same=sent && generation==current;
+                    continuous=same;
+                    write("auto_bitrate_cap",p.auto_bitrate_cap);
+                    write("auto_bitrate_goal",p.auto_bitrate_goal);
                     if(!same) previous={};
                     const bool feedback=m.feedback_packets>previous.feedback_packets;
                     int client_fps=-1;
@@ -157,7 +168,6 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                         client_fps=std::lround(1.0e9/m.frame_interval_ns);
                     }
                     generation=current;
-                    previous=m;
                     auto micros=[](uint64_t ns) {
                         return static_cast<int>(std::min<uint64_t>(ns/1000,INT32_MAX));
                     };
@@ -208,6 +218,12 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                         if(!initial.headset_mic) p.headset_mic=0;
                     }
                     if(!jni->ExceptionCheck() && backend->connected() && generation==backend->generation()) {
+                        const bool automatic=read("auto_bitrate",p.auto_bitrate_cap?1:0)==1;
+                        p.auto_bitrate_cap=automatic?std::clamp(read("bitrate_cap_mbps",200),10,200):0;
+                        p.auto_bitrate_goal=std::clamp(read("bitrate_goal_mbps",100),10,automatic?p.auto_bitrate_cap:200);
+                        p.total_bitrate_mbps=rate.update(p.auto_bitrate_cap,p.auto_bitrate_goal,p.total_bitrate_mbps,
+                            p.refresh_hz,wivrn?2u:1u,ns,previous,current_metrics,continuous,
+                            rejected_target.load(),encoder_target.load(),measured_kbps);
                         pocketxr::update_live(p);
                         const auto live=pocketxr_current_profile();
                         mode=live.phone_preview;
@@ -218,6 +234,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                 }
                 if(jni->ExceptionCheck()) jni->ExceptionClear();
                 jni->PopLocalFrame(nullptr);
+                previous=current_metrics;
                 sent=active;
             }
             if(token.stop_requested()) break;

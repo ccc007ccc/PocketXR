@@ -207,7 +207,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                                         when(current) {
                                             0 -> Overview(panel,draft,live,wide,edit,{page=it}) { GameEntry(game,live,dirty,action) }
                                             1 -> {
-                                                Toggle(stringResource(R.string.follow),"${defaults.scale}%  ·  ${defaults.hz} Hz  ·  ${defaults.mbps} Mbps",draft.follow) {
+                                                Toggle(stringResource(R.string.follow),"${defaults.scale}%  ·  ${defaults.hz} Hz  ·  ${defaults.rateLabel()}",draft.follow) {
                                                     if(!saving) draft=if(it) draft.inherit(defaults) else draft.copy(follow=false)
                                                 }
                                                 Spacer(Modifier.height(12.dp))

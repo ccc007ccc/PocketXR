@@ -25,6 +25,7 @@ case "${GAME_FFR:-0}:${LIVE_FFR:-false}" in
     [0-4]:true) [ "$duration" -ge 15 ] || exit 2 ;;
     *) exit 2 ;;
 esac
+case "${AUTO_RATE:-false}" in true|start|false) ;; *) exit 2 ;; esac
 case "${CHANGE_RATE:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${LIVE_SETTINGS:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${LIVE_SIZES:-false}" in true|false) ;; *) exit 2 ;; esac
@@ -64,7 +65,7 @@ latest() {
 }
 previous=$(latest)
 args="-e stream $receiver -e slow_source ${SLOW_SOURCE:-false} -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
-args="$args -e game_ffr ${GAME_FFR:-0} -e live_ffr ${LIVE_FFR:-false} -e focus_chart ${FFR_CHART:-false}"
+args="$args -e game_ffr ${GAME_FFR:-0} -e live_ffr ${LIVE_FFR:-false} -e focus_chart ${FFR_CHART:-false} -e auto_rate ${AUTO_RATE:-false}"
 timeout -k 3 "$((duration+70))" su -c "am instrument -w -r $args org.pocketxr.scene.test/org.pocketxr.test.OffscreenRunner" > "$output/checks.txt" 2>&1 &
 runner=$!
 cleanup_quest_trial() {

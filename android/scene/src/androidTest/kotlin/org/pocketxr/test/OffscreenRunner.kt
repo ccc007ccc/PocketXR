@@ -33,8 +33,10 @@ class OffscreenRunner : OffscreenSuite() {
                 arguments.getString("codec", "0").toInt(), arguments.getString("encoder","0").toInt(),
                 arguments.getString("change_rate")=="true",arguments.getString("live")=="true",
                 arguments.getString("sizes")=="true",arguments.getString("stream","pocketxr"),
-                arguments.getString("game_ffr","0").toInt(),arguments.getString("live_ffr")=="true").also {
+                arguments.getString("game_ffr","0").toInt(),arguments.getString("live_ffr")=="true",
+                arguments.getString("auto_rate") in listOf("true","start"),arguments.getString("auto_rate")=="start").also {
                 require(it.gameFocus in 0..4)
+                if(it.automatic) require(it.seconds>=17 && it.mbps>60 && !it.changeRate && !it.live && !it.sizes && !it.liveFocus && !expectRecovery)
                 if(it.liveFocus) require(it.seconds>=15 && !it.live && !it.sizes && !expectRecovery)
                 if(slowSource) require(arguments.getString("api")=="openxr" && !it.live && !it.sizes && !imageCheck)
                 if(it.live) require(it.scale==100 && it.hz==72 && it.seconds>=17 && it.codec==1 && it.encoder==1 && !expectRecovery)
@@ -276,7 +278,8 @@ class OffscreenRunner : OffscreenSuite() {
                         check(settings.stopped && settings.samples.length() > 0)
                         val profile = JSONObject(File(folder, "stream-profile.json").readText())
                         check(profile.getInt("render_scale_percent") == video.scale &&
-                            profile.getInt("refresh_hz") == video.hz && profile.getInt("total_bitrate_mbps") == video.mbps)
+                            profile.getInt("refresh_hz") == video.hz &&
+                            profile.getInt("total_bitrate_mbps") == (if(video.startAutomatic) 150 else video.mbps))
                     }
                     check(result.getBoolean("array_swapchain") == (api == "openxr"))
                     check(result.getInt("rendered") > 0 && result.getInt("valid_pose_frames") > 0)
@@ -286,7 +289,7 @@ class OffscreenRunner : OffscreenSuite() {
                         if(video!=null) {
                             check(video.codec==0 || codec==video.codec) { "Requested "+video.codec+", negotiated "+codec }
                             val targets=if(video.changeRate) listOf(video.mbps,40,video.mbps) else listOf(video.mbps)
-                            check(settings.targets==targets) { "Unexpected bitrate targets "+settings.targets }
+                            if(!video.automatic) check(settings.targets==targets) { "Unexpected bitrate targets "+settings.targets }
                             val summary=JSONObject(File(folder,"encoder-summary.json").readText())
                             val expected=if(video.encoder==2 && codec!=4) "v4l2" else "mediacodec"
                             check(summary.getInt("requested_encoder")==video.encoder &&
@@ -296,7 +299,19 @@ class OffscreenRunner : OffscreenSuite() {
                         for (eye in 0..1) check(File(folder, "eye-$eye.$suffix").length() > 0)
                         val compositor = JSONObject(File(folder, "compositor-summary.json").readText())
                         check(compositor.getInt("projection_frames") > 0)
-                        if(video?.liveFocus==true) {
+                        if(video?.automatic==true) {
+                            val rows=(0 until settings.samples.length()).map { settings.samples.getJSONObject(it) }
+                            check(compositor.getBoolean("encoder_completed") && compositor.getJSONArray("segments").length()==1)
+                            val initial=if(video.startAutomatic) 150 else video.mbps
+                            check(settings.targets.first()==initial && settings.targets.last()==video.mbps)
+                            for(goal in listOf(130,80,35)) check(rows.any { it.getInt("auto_bitrate_cap")>0 &&
+                                it.getInt("auto_bitrate_goal")==goal && it.getInt("encoder_target")==goal }) { "Missing goal $goal" }
+                            for(limit in listOf(200,35)) {
+                                val block=rows.filter { it.getInt("auto_bitrate_cap")==limit && it.getInt("client_fps")>0 }
+                                check(block.isNotEmpty() && block.all { it.getInt("encoder_target") in 10..limit &&
+                                    it.getInt("rejected_target")==0 }) { "Invalid auto rate block $limit" }
+                            }
+                        } else if(video?.liveFocus==true) {
                             val rows=(0 until settings.samples.length()).map { settings.samples.getJSONObject(it) }
                             check(compositor.getBoolean("encoder_completed") && compositor.getJSONArray("segments").length()==1)
                             for(level in 0..4) check(rows.any {
