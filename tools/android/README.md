@@ -16,7 +16,7 @@
 
 ## Quest 实机串流
 
-先完成上面的测试包安装。保持头显唤醒，确认 ADB 已连接且没有正在进行的游戏或采集。脚本会重启空闲的 PocketXR 运行时，打开指定头显的 WiVRn 客户端，使用临时参数并保存采集。测试参数依次为接口、比例、刷新率、双眼总码率和秒数。末尾可追加编码档位 auto、hevc、avc 或 av1，默认 auto。手动档必须与实际协商结果一致才能通过测试。在手机 Termux 执行以下命令。
+先完成上面的测试包安装。保持头显唤醒，确认 ADB 已连接且没有正在进行的游戏或采集。脚本会重启空闲的 PocketXR 运行时，打开指定头显的接收端。通过 `RECEIVER=pocketxr|wivrn` 选择 PocketXR Receiver 或 WiVRn，默认 PocketXR Receiver，使用临时参数并保存采集。测试参数依次为头显 ADB 序列号、手机 IPv4、接口、比例、刷新率、双眼总码率和秒数。末尾可追加编码档位 auto、hevc、avc 或 av1，默认 auto。手动档必须与实际协商结果一致才能通过测试。在手机 Termux 执行以下命令。
 
 编码格式后可追加后端 `auto`、`mediacodec` 或 `v4l2`。测试通过独立配置传入后端并核对实际运行结果。V4L2 需要手机端 PocketXR 的 root 授权。`CHANGE_RATE=true` 会在同一次运行中从指定总码率切换到 40 Mbps 后再切回，需至少 7 秒且初始值不能是 40。`EXPECT_RECOVERY=true` 用于专门的中断测试，需在运行中手动停止本次测试的助手。此时只接受 V4L2 起始、MediaCodec 完整接替且有头显新画面反馈的结果。普通测试仍要求完整出帧。
 
@@ -78,7 +78,7 @@ sh tools/build/build_android.sh
 sh tools/build/build_streaming_probes.sh
 ```
 
-在 Android / Termux 中运行 `sh tools/android/test_streaming_offscreen.sh`。两个模拟客户端使用与原版相同的包和网络库。脚本只运行本机命令行程序，有测试锁和超时，不启动 Activity、游戏或 ADB。结果在 `artifacts/streaming-loopback/`：`auto.json` 记录失败握手、三协议独占和恢复，`peer.log` 记录收发核对，`wivrn.json` 记录加密重连与音频，`recenter.json` 记录参考空间重置。
+在 Android / Termux 中运行 `sh tools/android/test_streaming_offscreen.sh`。两个模拟客户端使用与原版相同的包和网络库。脚本只运行本机命令行程序，有测试锁和超时，不启动 Activity、游戏或 ADB。结果在 `artifacts/streaming-loopback/`：`auto.json` 记录失败握手、四种客户端独占和恢复，`peer.log` 记录收发核对，`wivrn.json` 记录加密重连与音频，`recenter.json` 记录参考空间重置。
 
 原版客户端的版本、设置与已验证范围见[多协议接入](../../docs/streaming-backends.md)。后面的 `test_runtime.sh` 和 `test_vrchat_native.sh` 会占用手机前台；用户游戏期间不运行，也不切换 Quest 应用。
 
@@ -276,3 +276,15 @@ sh tools/android/run_codec_probe.sh \
 2026-12-13：NDK 构建与实际 APK 名称比较通过。旧 CLI 编码探针阻塞；修订版在单路 AVC 640×640、72 Hz、2 秒下提交 144 帧，但输出为 0、无 EOS，清理阶段超时；root 对照同样失败。硬件编码基线未通过。
 
 原包手机启动日志在 `private/quest/vrchat/phone-smoke/`：安装和 Activity 启动返回成功，进程随后信号 11 退出，无函数级 backtrace。重新进行前台测试时应使用有超时、退出清理的脚本，保留前一次结果；本次没有成功运行兼容层或完成游戏串流。
+
+## Quest 游戏导入
+
+工具页「从 Quest 导入游戏 → 从头显导入」只读取 Quest 上已安装 VR 应用的 APK 与标准 OBB。首次连接需在头显中明确授权 Android Debug Bridge。请在可信局域网使用，通常输入 `Quest IPv4:5555`。仅导入自己有权复制的应用。APK 签名和包名会再次验证，安装使用 Android 系统确认界面。手机 root 只用于补充标准 OBB。不会复制 Quest 私有存档或账号，也不直接调用 Quest Store 下载接口。更新游戏需先在 Quest 更新，再重新读取。
+
+实际复制测试使用独立虚拟显示，保持 Quest 唤醒。先在手机 Termux 通过 ADB 连接自己的头显，再用已安装的调试版和测试包运行以下命令。将 QUEST_SERIAL 替换为局域网 IP 和端口。
+
+```sh
+su -c 'am instrument -w -r -e quest_copy QUEST_SERIAL org.pocketxr.test/org.pocketxr.OffscreenRunner'
+```
+
+该模式只读、校验并立即删除临时 APK，不调用安装器。

@@ -1,0 +1,36 @@
+plugins { id 'com.android.application' }
+
+def receiver = file('../../.cache/receiver')
+android {
+    namespace 'org.pocketxr.receiver'
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    buildToolsVersion '37.0.0'
+    ndkVersion '30.0.16248370'
+    defaultConfig {
+        applicationId 'org.pocketxr.receiver'
+        minSdk 29
+        // Match the pinned Quest client and its NativeActivity permission model.
+        targetSdk 32
+        versionCode providers.gradleProperty('pocketxr.versionCode').get().toInteger()
+        versionName providers.gradleProperty('pocketxr.versionName').get()
+        manifestPlaceholders = [ComOculusSupportedDevices: 'all']
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildTypes { debug { versionNameSuffix '-dev' } }
+    sourceSets.main {
+        manifest.srcFile "$receiver/src/AndroidManifest.xml"
+        java.srcDirs = ["$receiver/src/client/java"]
+        assets.srcDirs = ["$receiver/src/assets", "$receiver/assets"]
+        jniLibs.srcDirs = ["$receiver/jni"]
+    }
+    lint { disable 'ExpiredTargetSdkVersion' }
+}
+
+tasks.named('preBuild') {
+    doFirst {
+        for (def path in ['src/AndroidManifest.xml','assets/ground.glb','jni/arm64-v8a/libwivrn.so',
+                          'jni/arm64-v8a/libktx.so','jni/arm64-v8a/libopenxr_loader.so']) {
+            if (!new File(receiver,path).isFile()) throw new GradleException('Run sh tools/build/build_receiver.sh first')
+        }
+    }
+}

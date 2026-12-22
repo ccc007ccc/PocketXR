@@ -6,11 +6,13 @@ Run the Quest version of VRChat on an Android phone and play in your headset. No
 
 **Requirements:** a rooted ARM64 phone running Android 10+ with your own copy of Quest VRChat `2026.4.2p3` (`1016070`) installed. Tested on a Snapdragon 8 Elite phone and Quest 3. The game and phone audio library must match the tested builds.
 
-## Get started
+## Get started with the development build
 
-1. **Install** [PocketXR.apk](https://github.com/ccc007ccc/PocketXR/releases/latest/download/PocketXR.apk) on the phone and [WiVRn](https://github.com/WiVRn/WiVRn/releases/download/v26.11/WiVRn-release.apk) on the headset. Join the same Wi-Fi network.
+These steps apply to 0.4.0 development builds. Use [WiVRn v26.11](https://github.com/WiVRn/WiVRn/releases/download/v26.11/WiVRn-release.apk) with the v0.3.0 phone release.
+
+1. **Install** `PocketXR.apk` on the phone and the matching `PocketXR-Receiver.apk` from the same release on the headset. Join the same Wi-Fi. WiVRn remains available after enabling the third-party compatibility switch.
 2. **Enable**: back up your data and close the game. Open PocketXR → VRChat → Home → **Enable direct launch**. Grant root access.
-3. **Connect**: tap **Launch**. In WiVRn, connect to the address on your phone and enter the pairing code on first use.
+3. **Connect**: tap **Launch**. In PocketXR Receiver, connect to the address on your phone and enter the pairing code on first use.
 
 Next time, tap the VRChat icon on your phone. **Before updating the game or uninstalling PocketXR, close the game and tap Home → Restore.**
 
@@ -21,6 +23,8 @@ Next time, tap the VRChat icon on your phone. **Before updating the game or unin
 
 [Build](docs/build.md) · [Validation (Chinese)](docs/validation.zh-CN.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-party notices](third_party/README.md) · [GPL-3.0-or-later](LICENSE)
 
-PocketXR is an independent experimental project, unaffiliated with Meta, VRChat or the upstream projects. No games or accounts are included.
+Development builds can import a game from an authorized Quest. The store option is experimental. Check game compatibility before updating.
+
+PocketXR is unaffiliated with Meta, VRChat or the upstream projects. No games or accounts are included.
 
 </details>

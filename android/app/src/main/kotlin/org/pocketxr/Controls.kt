@@ -248,12 +248,11 @@ internal fun Overview(panel:Panel,p:GameProfile,live:Session?,wide:Boolean,edit:
 @Composable
 private fun QuickProtocol(p:GameProfile,edit:(GameProfile)->Unit) {
     Section(stringResource(R.string.stream_protocol),Lucide.RadioTower,stringResource(R.string.apply_restart))
-    val order=listOf(3,0,1,2)
-    Choices(listOf(stringResource(R.string.automatic),"WiVRn","ALVR","ALXR"),order.indexOf(p.backend),stringResource(R.string.stream_protocol)) {
-        val backend = order[it]
-        // A partially typed IPv4 field is hidden in WiVRn mode and must not prevent saving.
-        edit(p.copy(backend=backend, address=if (backend==0 && !validAddress(p.address)) "" else p.address))
+    val compatible=p.backend==3
+    Toggle(stringResource(R.string.compatibility), stringResource(R.string.receiver_hint),compatible) { allow ->
+        edit(p.copy(backend=if(allow) 3 else 4,address=if(!allow && !validAddress(p.address)) "" else p.address))
     }
+    if(compatible) Caption(stringResource(R.string.compatibility_warning),tint=Gold)
     Spacer(Modifier.height(10.dp))
 }
 
@@ -353,7 +352,7 @@ private fun codecLabel(id:Int) = when(id) {
 
 @Composable
 private fun VideoCodec(panel:Panel,p:GameProfile,live:Session?,edit:(GameProfile)->Unit) {
-    val packed=p.backend==1 || p.backend==2
+    val packed=live?.let { it.name=="ALVR" || it.name=="ALXR" } ?: (p.backend in 1..2)
     val size=panel.video(p.forStream(live)) ?: return
     val remote=if(packed) VideoCodecs.HEVC else panel.decoders
     val available=remember(size,packed,remote) {
@@ -375,7 +374,7 @@ private fun VideoCodec(panel:Panel,p:GameProfile,live:Session?,edit:(GameProfile
         else -> R.string.codec_hint
     }),Modifier.padding(top=6.dp),tint=if(remote!=0 && available==0) Gold else Muted)
     if(!packed && p.codec !in ids) Caption(stringResource(R.string.codec_fallback,codecLabel(p.codec)),tint=Gold)
-    if(p.backend==3) Caption(stringResource(R.string.codec_packed))
+    if(p.backend==3 && !packed) Caption(stringResource(R.string.codec_packed))
 }
 
 @Composable
@@ -408,7 +407,7 @@ internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,
     QuickProtocol(p,edit)
     VideoCodec(panel,p,live,edit)
     EncoderBackend(p,live,edit)
-    if(p.backend!=0) {
+    if(p.backend==3) {
         val valid=validAddress(p.address)
         OutlinedTextField(p.address,{edit(p.copy(address=it.filter{c->c.isDigit()||c=='.'}.take(15)))},
             label={Text(stringResource(R.string.address)+" · "+stringResource(R.string.apply_restart))},placeholder={Text(stringResource(R.string.discovery))},singleLine=true,
@@ -425,8 +424,8 @@ internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,
     Tune(stringResource(R.string.interval),p.interval,stringResource(R.string.seconds),1..5,timing=Setting.Interval.timing(p,live)){edit(p.copy(interval=it))}
     HorizontalDivider()
     val video=panel.video(p.forStream(live)) ?: return
-    if(p.backend in listOf(3,0)) Caption(stringResource(R.string.wivrn_size,video.width,video.height),Modifier.padding(top=12.dp))
-    if(p.backend!=0) Caption(stringResource(R.string.alvr_size,video.width*2,video.height),Modifier.padding(top=6.dp))
+    Caption(stringResource(R.string.wivrn_size,video.width,video.height),Modifier.padding(top=12.dp))
+    if(p.backend==3) Caption(stringResource(R.string.alvr_size,video.width*2,video.height),Modifier.padding(top=6.dp))
 }
 
 @Composable

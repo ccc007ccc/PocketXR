@@ -21,8 +21,11 @@ class WiVRnBackend final : public PocketXRStreamBackend {
         return {p.pose,p.linear_velocity,p.angular_velocity,p.flags};
     }
 public:
-    WiVRnBackend(const PocketXRBackendConfig &config,PocketXRBackendCallbacks observer) {
+    WiVRnBackend(const PocketXRBackendConfig &config,PocketXRBackendCallbacks observer,PocketXRProtocol mode) {
         PocketXRRemoteCallbacks cb;
+        using Receivers=PocketXRRemoteCallbacks::Receivers;
+        cb.receivers=mode==PocketXRProtocol::Auto ? Receivers::Both :
+            mode==PocketXRProtocol::PocketXR ? Receivers::PocketXR : Receivers::WiVRn;
         cb.eye_width=config.eye_width; cb.eye_height=config.eye_height; cb.refresh_hz=config.refresh_hz;
         cb.journal_directory=config.journal_directory; cb.speaker=config.game_audio;cb.video_queue=config.video_queue;
         cb.connection=observer.connection; cb.recenter=observer.recenter;
@@ -63,7 +66,7 @@ public:
         };
         stream=std::make_unique<PocketXRStream>(config.state_directory,std::move(cb),config.pairing_pin);
     }
-    std::string name() const override { return "wivrn"; }
+    std::string name() const override { return stream->pocketxr_receiver()?"pocketxr":"wivrn"; }
     std::string pin() const override { return stream->pin(); }
     bool connected() const override { return stream->connected(); }
     uint64_t generation() const override { return stream->generation(); }
@@ -220,7 +223,7 @@ class AutoBackend final : public PocketXRStreamBackend {
     std::shared_ptr<PocketXRStreamBackend> active() const {int id=selected.load();return id>=0?children[id]:nullptr;}
 public:
     AutoBackend(const PocketXRBackendConfig &config,PocketXRBackendCallbacks observer):callbacks(std::move(observer)) {
-        children[0]=std::make_shared<WiVRnBackend>(config,wrap(0));
+        children[0]=std::make_shared<WiVRnBackend>(config,wrap(0),PocketXRProtocol::Auto);
         children[1]=std::make_shared<AlvrBackend>(PocketXRProtocol::Auto,config,wrap(1));
         manager=std::jthread([this](std::stop_token stop) {
             std::unique_lock lock(callback_mutex);
@@ -299,6 +302,9 @@ std::shared_ptr<PocketXRStreamBackend> pocketxr_create_backend(PocketXRProtocol 
         if(value && commit) commit(*candidate);
         if(notify) notify(value);
     };
-    if(protocol==PocketXRProtocol::WiVRn) return std::make_shared<WiVRnBackend>(config,std::move(cb));
+    if(protocol==PocketXRProtocol::WiVRn || protocol==PocketXRProtocol::PocketXR)
+        return std::make_shared<WiVRnBackend>(config,std::move(cb),protocol);
+    if(protocol!=PocketXRProtocol::ALVR && protocol!=PocketXRProtocol::ALXR)
+        throw std::invalid_argument("Unsupported receiver mode");
     return std::make_shared<AlvrBackend>(protocol,config,std::move(cb));
 }

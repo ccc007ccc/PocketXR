@@ -86,7 +86,7 @@ run_checks() {
 
 if test "$mode" = standard; then
     run_checks org.pocketxr org.pocketxr.OffscreenRunner control-ui
-    for name in overview global picture network controls tools landscape roomy live-sample account; do
+    for name in overview global picture network controls tools landscape roomy live-sample account import-headset import-store; do
         test -s "$stage/control-ui/$name.png"
     done
 fi

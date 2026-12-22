@@ -22,4 +22,9 @@ final class PlatformAccount {
     static native String finishSignIn(String callback);
     static native void signOut();
     static native String request(String request);
+    static native String storeLibrary();
+    static native String storePlan(String appId);
+    static native boolean downloadStoreFile(String appId,String binaryId,String fileId,
+                                            String fileName,long expected,StoreProgress progress);
+    interface StoreProgress { void onProgress(long done,long total); }
 }

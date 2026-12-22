@@ -12,7 +12,9 @@
 #include <string>
 #include <vector>
 
-enum class PocketXRProtocol { WiVRn=0, ALVR=1, ALXR=2, Auto=3 };
+// 0-2 remain available to isolated protocol diagnostics. The console uses
+// PocketXR or Auto (PocketXR and all three compatibility clients).
+enum class PocketXRProtocol { WiVRn=0, ALVR=1, ALXR=2, Auto=3, PocketXR=4 };
 enum class PocketXRVideoLayout { IndependentEyes, SideBySide };
 enum class PocketXRInputId : uint32_t {
     LeftTrigger,RightTrigger,LeftSqueeze,RightSqueeze,LeftStickX,LeftStickY,

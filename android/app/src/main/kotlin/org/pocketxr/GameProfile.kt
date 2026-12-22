@@ -19,7 +19,7 @@ internal fun gameName(pkg: String) = when (pkg) {
 }
 
 internal data class GameProfile(
-    val scale: Int = 75, val hz: Int = 72, val mbps: Int = 30, val backend: Int = 3,
+    val scale: Int = 75, val hz: Int = 72, val mbps: Int = 30, val backend: Int = 4,
     val address: String = "", val queue: Int = 2, val interval: Int = 1,
     val haptic: Int = 100, val deadzone: Int = 0, val audio: Boolean = true,
     val mic: Boolean = true, val tcp: Boolean = false, val follow: Boolean = false, val preview: Int = 0,
@@ -49,12 +49,13 @@ internal data class GameProfile(
         0 -> "WiVRn"
         1 -> "ALVR"
         2 -> "ALXR"
-        else -> stringResource(R.string.auto)
+        3 -> stringResource(R.string.compatibility_mode)
+        else -> "PocketXR"
     }
     companion object {
         fun from(b: Bundle) = GameProfile(
             b.getInt("render_scale_percent",75), b.getInt("refresh_hz",72),
-            b.getInt("total_bitrate_mbps",30), b.getInt("backend_id",3),
+            b.getInt("total_bitrate_mbps",30), b.getInt("backend_id",4),
             b.getString("headset_address",""), b.getInt("video_queue",2), b.getInt("keyframe_seconds",1),
             b.getInt("haptic_percent",100), b.getInt("stick_deadzone",0),
             b.getInt("game_audio",1)==1, b.getInt("headset_mic",1)==1, b.getInt("transport_tcp",0)==1,
@@ -103,7 +104,7 @@ internal data class Session(val name:String,val width:Int,val height:Int,val fps
                             val renderScale:Int=0) {
     companion object {
         fun read(game:String):Session? = RuntimeProvider.session(game)?.let {
-            Session(when(it.getString("backend")){"alvr"->"ALVR";"alxr"->"ALXR";else->"WiVRn"},
+            Session(when(it.getString("backend")){"alvr"->"ALVR";"alxr"->"ALXR";"pocketxr"->"PocketXR";else->"WiVRn"},
                 it.getInt("width"),it.getInt("height"),it.getInt("fps"),it.getInt("kbps"),it.getInt("encode_us"),
                 it.getInt("hz"),it.getInt("video_drops"),it.getInt("encoder_target"),it.getInt("rejected_target"),
                 it.getInt("preview_mode"),it.getInt("preview_fps"),it.getInt("preview_limit"),

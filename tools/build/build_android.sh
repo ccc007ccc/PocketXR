@@ -25,9 +25,12 @@ dest=.cache/stage/base-jni/arm64-v8a
 mkdir -p "$dest"
 # Keep restore available even after switching to the public build.
 cp .cache/build/runtime-android/libpocketxr_openxr.so .cache/build/native-android/libpocketxr_setup.so .cache/build/native-android/libpocketxr_v4l2_helper.so "$dest/"
+if [ "${1:-}" = --release ]; then sh tools/build/build_receiver.sh; fi
 cd android
 if [ "${1:-}" = --release ]; then
-    exec gradle --no-daemon -Ppocketxr.direct=true :app:assembleRelease :app:lintRelease
+    gradle --no-daemon -Ppocketxr.direct=true :app:assembleRelease :app:lintRelease :receiver:assembleRelease :receiver:lintRelease
+    cd ..
+    exec python3 tools/build/verify_release.py
 fi
 set -- :app:assembleDebug
 if [ "$scene" = true ]; then set -- "$@" :scene:assembleDebug; fi

@@ -6,14 +6,22 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <cerrno>
 #include <cstring>
 #include <string>
 #include <thread>
 
 namespace {
-std::atomic<bool> running{};
+std::mutex helper_mutex;
+std::condition_variable helper_exited;
+bool running=false;
+void release_helper() {
+    { std::lock_guard lock(helper_mutex); running=false; }
+    helper_exited.notify_one();
+}
 void launch(std::string command,int pipe) {
     // Use stdin as a full-duplex socket. Some su implementations close all
     // descriptors above 2. KernelSU's -W preserves SCM_RIGHTS on the socket.
@@ -37,7 +45,7 @@ void launch(std::string command,int pipe) {
         __android_log_print(ANDROID_LOG_WARN,"PocketXRV4L2","Helper terminated by signal %d",WTERMSIG(status));
     else if(WIFEXITED(status) && WEXITSTATUS(status))
         __android_log_print(ANDROID_LOG_WARN,"PocketXRV4L2","su or helper exited with code %d. Check PocketXR root access and KernelSU -W support.",WEXITSTATUS(status));
-    running=false;
+    release_helper();
 }
 }
 
@@ -51,12 +59,21 @@ Java_org_pocketxr_VideoProducer_launchEncoder(JNIEnv *env,jclass,jstring path,ji
     if(!text) return false;
     std::string command="exec '"+std::string(text)+"'";
     env->ReleaseStringUTFChars(path,text);
-    if(running.exchange(true)) return false;
+    // The encoder signals Done before the driver and su have finished exiting.
+    // Wait only on reconfiguration, never on a frame submission.
+    {
+        std::unique_lock lock(helper_mutex);
+        if(!helper_exited.wait_for(lock,std::chrono::milliseconds(400),[]{ return !running; })) {
+            __android_log_print(ANDROID_LOG_WARN,"PocketXRV4L2","Previous helper still running");
+            return false;
+        }
+        running=true;
+    }
     int copy=fcntl(pipe,F_DUPFD_CLOEXEC,3);
     if(copy>=0) {
         try { std::thread(launch,std::move(command),copy).detach(); return true; }
         catch(...) { close(copy); }
     }
-    running=false;
+    release_helper();
     return false;
 }

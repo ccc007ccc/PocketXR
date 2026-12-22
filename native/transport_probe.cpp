@@ -2,7 +2,7 @@
 // A phone-only WiVRn loopback diagnostic; this does not emulate real tracking
 // or validate a headset's microphone, speakers, decoder or display.
 #include "stream_transport.h"
-#include "protocol_version.h"
+#include "receiver_protocol.h"
 #include "wivrn_sockets.h"
 #include "secrets.h"
 #include "smp.h"
@@ -116,12 +116,17 @@ public:
         value.sin6_port = htons(9757);
         return value;
     }
-    Client(crypto::key &key, const std::string &pin, bool paired, bool udp=false, bool av1_only=false) : control(address()) {
+    Client(crypto::key &key, const std::string &pin, bool paired, bool udp=false, bool av1_only=false,
+           uint64_t version=wivrn::protocol_version, bool expect_rejection=false) : control(address()) {
         control.send(wivrn::from_headset::crypto_handshake{
-            .protocol_version = wivrn::protocol_version,
+            .protocol_version = version,
             .public_key = key.public_key(), .name = "PocketXR explicit loopback probe"});
         auto greeting = handshake_packet<wivrn::to_headset::crypto_handshake>();
         using Status = wivrn::to_headset::crypto_handshake::crypto_state;
+        if (expect_rejection) {
+            require(greeting.state==Status::incompatible_version,"Foreign receiver reached pairing");
+            return;
+        }
         require(greeting.state == (paired ? Status::client_already_paired : Status::pin_needed),
                 "Unexpected pairing state");
         if (!paired) {
@@ -405,11 +410,18 @@ int main(int argc,char **argv) {
         until([&]{return !server->connected() && server->name()=="auto";},"Discovery did not resume after WiVRn");
         require(::poll(&event,1,2000)==1 && (event.revents&POLLIN),"ALVR did not resume after WiVRn");
         ::close(listener);
+        // Reuse the key from WiVRn. PocketXR must still require its own PIN.
+        Client receiver{key,server->pin(),false,false,true,pocketxr::receiver_version};
+        receiver.synchronize(*server,wivrn::av1);
+        require(server->name()=="pocketxr" && server->generation()==4 && connected==4 && committed==4,
+                "PocketXR did not take ownership in compatibility mode");
+        receiver.close();
+        until([&]{return !server->connected();},"PocketXR did not disconnect");
         server->stop();
         std::cout<<"{\"success\":true,\"mode\":\"local_auto_loopback\",\"aborted_handshake_recovered\":true,"
             "\"exclusive_and_resumed_both_directions\":true,\"drop_counter_and_idr_checked\":true,"
             "\"dependent_images_suppressed\":true,\"independent_eye_recovery\":true,"
-            "\"order\":[\"alvr\",\"alxr\",\"wivrn\"],\"microphone_packets\":"<<mics<<",\"recenter_requests\":"<<centers
+            "\"order\":[\"alvr\",\"alxr\",\"wivrn\",\"pocketxr\"],\"microphone_packets\":"<<mics<<",\"recenter_requests\":"<<centers
             <<",\"transport\":"<<server->statistics()<<"}\n";
         return 0;
     } catch(const std::exception &error) {
@@ -511,7 +523,22 @@ int main(int argc, char **argv) {
         }
         server.stop();
         require(connects == 2 && disconnects >= 2, "Connection callbacks did not complete");
-        std::cout << "{\"success\":true,\"diagnostic_only\":true,\"mode\":\"phone_tcp_udp_loopback\","
+        callbacks.receivers=PocketXRRemoteCallbacks::Receivers::PocketXR;
+        PocketXRStream exclusive{state.path.string(),callbacks,"583102"};
+        for (auto version : {wivrn::protocol_version, uint64_t{0}}) {
+            Client rejected{key,"",false,false,false,version,true};
+            require(!exclusive.connected() && !exclusive.generation(),"Foreign receiver claimed session");
+        }
+        for (int round=0; round<2; ++round) {
+            Client client{key,exclusive.pin(),round==1,round==1,false,pocketxr::receiver_version};
+            client.synchronize(exclusive,round ? wivrn::h264 : wivrn::h265);
+            require(exclusive.pocketxr_receiver(),"Incorrect receiver identity");
+            client.check_video(exclusive);
+            client.close();
+            until([&]{return !exclusive.connected();},"PocketXR failed to disconnect");
+        }
+        exclusive.stop();
+        std::cout << "{\"success\":true,\"pocketxr_exclusive\":true,\"diagnostic_only\":true,\"mode\":\"phone_tcp_udp_loopback\","
             "\"udp_batch_and_video_verified\":true,"
             "\"real_headset_verified\":false,\"encrypted_pairing\":true,\"paired_reconnect\":true,"
             "\"tcp_coalesced_audio_verified\":true,"

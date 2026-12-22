@@ -374,7 +374,7 @@ void pocketxr_start_stream(const xrt_instance_info *info) {
     config.eye_width=profile.eye_width;config.eye_height=profile.eye_height;config.refresh_hz=profile.refresh_hz;
     config.total_bitrate_mbps=profile.total_bitrate_mbps;config.pairing_pin=pin?pin:"";
     ProbeConfig current_config{config,profile.backend,profile.stick_deadzone,profile.render_scale_percent,profile.video_codec,profile.encoder_backend};
-    if(probe && probe->connected() && probe->name()=="wivrn" && current_config==probe_config) {
+    if(probe && probe->connected() && probe->video_layout()==PocketXRVideoLayout::IndependentEyes && current_config==probe_config) {
         created=std::move(probe);
         __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","Reused initial VrApi probe connection");
     } else {
@@ -393,11 +393,11 @@ void pocketxr_start_stream(const xrt_instance_info *info) {
     if(!directory.empty()) {
         std::filesystem::create_directories(directory);
         std::ofstream record(directory+"/stream-info.json");
-        const char *requested[]={"wivrn","alvr","alxr","auto"};
+        const char *requested[]={"wivrn","alvr","alxr","auto","pocketxr"};
         record<<"{\"requested_backend\":"<<std::quoted(requested[profile.backend])
             <<",\"wivrn_port\":9757,\"alvr_control_port\":9943,\"alvr_stream_port\":9944,\"pairing_pin\":"
             <<std::quoted(created->pin())<<",\"headset_address\":"<<std::quoted(config.headset_address)
-            <<",\"automatic_discovery\":"<<(profile.backend!=0 && config.headset_address.empty()?"true":"false")<<"}\n";
+            <<",\"automatic_discovery\":"<<(profile.backend>=1 && profile.backend<=3 && config.headset_address.empty()?"true":"false")<<"}\n";
     }
     std::lock_guard lock(stream_mutex); stream=std::move(created);
 }
@@ -407,7 +407,7 @@ void pocketxr_stop_stream(bool allow_probe_handoff) {
     { std::lock_guard lock(stream_mutex); old=std::move(stream); }
     pocketxr_stop_audio();
     if(allow_probe_handoff && old && !submitted_video && !probe_config.backend.state_directory.empty() &&
-       old->connected() && old->name()=="wivrn") {
+       old->connected() && old->video_layout()==PocketXRVideoLayout::IndependentEyes) {
         probe=std::move(old);
         try {
             probe_timeout=std::jthread([](std::stop_token token) {

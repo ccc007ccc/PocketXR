@@ -9,6 +9,8 @@
 #include <string>
 
 struct PocketXRRemoteCallbacks {
+    enum class Receivers { PocketXR, WiVRn, Both };
+    Receivers receivers=Receivers::WiVRn;
     // Timestamps in these packets are in the headset's clock. Subtract offset
     // to obtain the server's CLOCK_MONOTONIC domain.
     std::function<void(const wivrn::from_headset::tracking &, int64_t offset)> tracking;
@@ -39,6 +41,7 @@ public:
     ~PocketXRStream();
     const std::string &pin() const;
     bool connected() const;
+    bool pocketxr_receiver() const;
     uint64_t generation() const;
     // Use the application's actual submitted poses/FOV. display_time is in the
     // server's clock; the transport converts it for the client's reprojection.

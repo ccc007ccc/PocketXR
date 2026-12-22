@@ -20,14 +20,14 @@ class OffscreenRunner : OffscreenSuite() {
     private var expectRecovery = false
 
     override fun onCreate(arguments: Bundle?) {
-        if (arguments?.getString("stream") == "wivrn") {
+        if (arguments != null && arguments.getString("stream") in listOf("wivrn","pocketxr")) {
             imageCheck = arguments.getString("image_check") == "true"
             expectRecovery = arguments.getString("expect_recovery") == "true"
             fun parameter(key: String) = checkNotNull(arguments.getString(key)?.toIntOrNull()) { key }
             remote = RemoteVideo(parameter("render_scale"), parameter("hz"), parameter("mbps"), parameter("seconds"),
                 arguments.getString("codec", "0").toInt(), arguments.getString("encoder","0").toInt(),
                 arguments.getString("change_rate")=="true",arguments.getString("live")=="true",
-                arguments.getString("sizes")=="true").also {
+                arguments.getString("sizes")=="true",arguments.getString("stream","pocketxr")).also {
                 if(it.live) require(it.scale==100 && it.hz==72 && it.seconds>=17 && it.codec==1 && it.encoder==1 && !expectRecovery)
                 if(it.sizes) require(!it.live && !it.changeRate && !expectRecovery && it.scale==150 &&
                     it.hz==90 && it.seconds>=23 && it.codec==1 && it.encoder in 1..2)
@@ -284,6 +284,9 @@ class OffscreenRunner : OffscreenSuite() {
                             for(width in listOf(2064,2478,3096)) check(rows.any {
                                 it.getInt("width")==width && it.getInt("active_encoder")==video.encoder && it.getInt("client_fps")>0
                             }) { "No Quest feedback at $width" }
+                            check(compositor.getJSONArray("segments").let { segments -> (0 until segments.length()).all {
+                                segments.getJSONObject(it).getString("encoder_backend")==if(video.encoder==2) "v4l2" else "mediacodec"
+                            } }) { "Unexpected encoder fallback during a size change" }
                             check(rows.last().getInt("width")==2064 && compositor.getJSONArray("segments").length()==4)
                             check(compositor.getBoolean("encoder_completed"))
                         } else if(video?.live==true) {

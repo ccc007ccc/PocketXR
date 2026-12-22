@@ -12,9 +12,7 @@ final class StreamProfiles {
     static native int videoScale(int width,int height,int scale,int hz);
     static int backendId(Context context, String name) {
         switch(name.toLowerCase(Locale.ROOT)) {
-            case "wivrn": return 0;
-            case "alvr": return 1;
-            case "alxr": return 2;
+            case "pocketxr": return 4;
             case "auto": return 3;
             default: throw new IllegalArgumentException(context.getString(R.string.protocol_error));
         }
@@ -75,7 +73,8 @@ final class StreamProfiles {
         // The phone's game frame limiter can also pace MediaCodec windows.
         if ("com.vrchat.oculus.quest".equals(game) && "OnePlus".equalsIgnoreCase(android.os.Build.MANUFACTURER))
             result.putInt("surface_producer",1);
-        result.putInt("backend_id",prefs.getInt(game+":backend_id",3));
+        // A legacy Auto or fixed backend is not consent to third-party connections.
+        result.putInt("backend_id",prefs.getBoolean(game+":compatibility",false) ? 3 : 4);
         result.putInt("video_codec",prefs.getInt(game+":video_codec",0));
         result.putInt("encoder_backend",prefs.getInt(game+":encoder_backend",result.getBoolean("follow_picture")
             ? prefs.getInt(GLOBAL+":encoder_backend",0) : 0));
@@ -123,14 +122,14 @@ final class StreamProfiles {
         if(queue<1 || queue>4 || keyframe<1 || keyframe>5 || haptic<0 || haptic>100 ||
                 deadzone<0 || deadzone>30 || ((sound|mic|tcp)&~1)!=0)
             throw new IllegalArgumentException(context.getString(R.string.input_error));
-        int backend=value.getInt("backend_id",previous.getInt("backend_id",3));
+        int backend=value.getInt("backend_id",previous.getInt("backend_id",4));
         int codec=value.getInt("video_codec",previous.getInt("video_codec"));
         int encoder=value.getInt("encoder_backend",previous.getInt("encoder_backend",0));
         if(codec!=0 && codec!=VideoCodecs.HEVC && codec!=VideoCodecs.AVC && codec!=VideoCodecs.AV1)
             throw new IllegalArgumentException(context.getString(R.string.input_error));
         if(encoder<0 || encoder>2) throw new IllegalArgumentException(context.getString(R.string.input_error));
         String address=value.getString("headset_address",previous.getString("headset_address","")).trim();
-        if(backend<0 || backend>3) throw new IllegalArgumentException(context.getString(R.string.backend_error));
+        if(backend!=3 && backend!=4) throw new IllegalArgumentException(context.getString(R.string.backend_error));
         if(!address.isEmpty() && (address.contains(":") || !InetAddresses.isNumericAddress(address)))
             throw new IllegalArgumentException(context.getString(R.string.address_error));
         SharedPreferences.Editor editor=context.getSharedPreferences("stream_profiles",Context.MODE_PRIVATE).edit();
@@ -145,7 +144,7 @@ final class StreamProfiles {
                 .putInt(game+":game_audio",sound).putInt(game+":headset_mic",mic)
                 .putInt(game+":transport_tcp",tcp)
                 .putInt(game+":video_codec",codec)
-                .putInt(game+":backend_id",backend).putString(game+":headset_address",address);
+                .putBoolean(game+":compatibility",backend==3).putString(game+":headset_address",address);
         }
         if(!editor.commit())
             throw new IllegalStateException(context.getString(R.string.save_failed));

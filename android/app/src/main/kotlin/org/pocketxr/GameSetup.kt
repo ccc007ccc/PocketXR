@@ -36,6 +36,7 @@ internal object GameSetup {
         adapters.all { File(context.applicationInfo.nativeLibraryDir,it).isFile }
 
     fun hasScene(context: Context) =
+        (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0 &&
         context.packageManager.checkSignatures(SCENE, context.packageName) == PackageManager.SIGNATURE_MATCH
 
     private fun stockState(context: Context) = if (hasAdapters(context)) State.Original else State.SceneOnly

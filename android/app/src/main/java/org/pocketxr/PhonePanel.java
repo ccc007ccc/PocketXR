@@ -109,6 +109,7 @@ public final class PhonePanel {
         line(card,ip,24,0xfff1f5ff,10);
         if (!pin.isEmpty()) line(card,strings.getString(R.string.overlay_pin,pin),16,0xffc6c3ff,6);
         line(card,switch (protocol) {
+            case 4 -> strings.getString(R.string.overlay_pocketxr);
             case 0 -> strings.getString(R.string.overlay_wivrn);
             case 1 -> strings.getString(R.string.overlay_alvr);
             case 2 -> strings.getString(R.string.overlay_alxr);

@@ -24,7 +24,7 @@ internal enum class Setting(val label:Int, val value:(GameProfile)->Any) {
     fun timing(p:GameProfile, session:Session?):Timing {
         if(this==Bitrate || this==Preview) return Timing.Live
         if(session?.liveControls==false) return Timing.Restart
-        val packed=session?.let { it.name!="WiVRn" } ?: (p.backend in 1..2)
+        val packed=session?.let { it.name=="ALVR" || it.name=="ALXR" } ?: (p.backend in 1..2)
         return when(this) {
             Protocol, Address, Transport, Scale -> Timing.Restart
             StreamScale, AutoStream, ScalingDevice, Refresh, Codec, Encoder -> when {
@@ -34,7 +34,7 @@ internal enum class Setting(val label:Int, val value:(GameProfile)->Any) {
             }
             Interval -> Timing.Rebuild
             Audio, Mic -> when {
-                session==null && p.backend!=0 -> Timing.Negotiated
+                session==null && p.backend in 1..3 -> Timing.Negotiated
                 packed && (if(this==Mic) session?.initialMic else session?.initialAudio)==false -> Timing.Restart
                 else -> Timing.Live
             }

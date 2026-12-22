@@ -135,7 +135,8 @@ internal data class Connection(val protocols: String = "", val address: String =
                                val drops: Int = 0, val encodeUs: Int = 0) {
     companion object {
         private fun label(name: String) = when (name) {
-            "auto" -> "WiVRn · ALVR · ALXR"
+            "pocketxr" -> "PocketXR"
+            "auto" -> "PocketXR · WiVRn · ALVR · ALXR"
             "wivrn" -> "WiVRn"
             else -> name.uppercase(Locale.ROOT)
         }

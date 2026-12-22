@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -7,6 +8,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.oculus.intent.category.VR" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -40,6 +45,8 @@
         </activity>
         <activity android:name=".WakeActivity" android:exported="true"
             android:noHistory="true" android:theme="@android:style/Theme.NoDisplay" />
+        <activity android:name=".QuestImportActivity" android:exported="false" />
+        <receiver android:name=".QuestInstallResult" android:exported="false" />
         <activity android:name=".ProfileActivity" android:exported="false" />
         <service android:name=".ProbeService" android:process=":codec" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".AudioCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />

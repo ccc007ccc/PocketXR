@@ -2,7 +2,7 @@
 
 [简体中文](build.zh-CN.md) · [User guide](usage.md)
 
-For normal use, [download the single phone APK](https://github.com/ccc007ccc/PocketXR/releases/latest/download/PocketXR.apk). Scene is a developer test app, not a game dependency.
+Use the matching phone and headset APKs for the development build. Scene is a developer test app, not a game dependency.
 
 ## Environment
 
@@ -27,7 +27,7 @@ sh tools/build/build_android.sh
 
 The first build requires network access, several GB of storage and enough memory for eight compile jobs. It fetches [pinned sources](../third_party/sources.json), builds Android OpenSSL, sets up Rust, builds the runtime and adapters and runs Gradle. No private input is required. Gradle alone cannot prepare the native dependencies. Debug APKs are signed for development only. Release signing is not configured.
 
-The default build and `--direct` each build one phone app. Install `android/app/build/outputs/apk/debug/app-debug.apk` on the phone. For ADB, use `adb devices` to identify the phone and replace `PHONE_SERIAL` in this command.
+The default debug build creates the phone app. The developer Scene app remains separate. A release build also compiles the independent Quest receiver and creates two release APKs. For ADB, use `adb devices` to identify the phone and replace `PHONE_SERIAL` in this command.
 
 ```sh
 adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -41,7 +41,11 @@ Add `--with-scene` to the build command in Ubuntu to build the independent OpenX
 adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
 ```
 
-Open PocketXR and select PocketXR Scene → Tools → OpenXR → Offline 6 s. Expect **Scene test passed**. Repeat with VrApi. Scene tools are visible only when the matching signed test app is installed. Do not uninstall an older build to solve signing errors while direct launch is enabled.
+Only debug builds show the matching signed Scene profile. Run the [offscreen tests](../tools/android/README.md) to check OpenXR and VrApi.
+
+### Quest receiver
+
+Install gettext, librsvg2-bin and bsdextrautils in Ubuntu. Run `sh tools/build/build_receiver.sh` followed by `gradle -p android :receiver:assembleDebug`. Install `android/receiver/build/outputs/apk/debug/receiver-debug.apk` on Quest. The script prepares a separate source tree from pinned WiVRn v26.11 and verifies dependency archives.
 
 ## Direct launch
 
@@ -56,7 +60,9 @@ Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAU
 
 ## Release build
 
-With the direct inputs above, `sh tools/build/build_android.sh --release` builds and lints just the phone app. Sign `android/app/build/outputs/apk/release/app-release-unsigned.apk` with your own release key using `apksigner`. Do not distribute debug builds or private inputs. The official APK certificate SHA-256 is `45423ccc6e7abf8698aa98f9141ebe538716d82fadb2fb3bcad42ee593f87703`.
+With the direct inputs above, `sh tools/build/build_android.sh --release` builds, lints and checks the unsigned phone and receiver APKs. Do not distribute debug builds or private inputs.
+
+Maintainers can set `POCKETXR_KEYSTORE` and optionally `POCKETXR_KEY_ALIAS`, then run `sh tools/build/sign_release.sh` for the official signing identity. Both APKs and SHA256SUMS are stored together under `artifacts/release/vVERSION/`. After pushing the corresponding tag, `sh tools/build/publish_release.sh vVERSION release-notes.md` checks package names, versions, the pinned certificate and both checksums before creating a GitHub release. No build step publishes files.
 
 ## Checks and recovery
 

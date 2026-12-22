@@ -44,6 +44,7 @@ open class MainActivity : ComponentActivity() {
                     .putExtra("roomy",getSharedPreferences("console",MODE_PRIVATE).getBoolean("roomy",false))
                     .putExtra("vrapi",action.vrapi)
                     .putExtra("offline",action.offline).putExtra("seconds",if(action.offline) 6 else 60))
+                Command.Import -> startActivity(Intent(this,QuestImportActivity::class.java))
                 Command.Account -> startActivity(Intent(this,AccountActivity::class.java))
                 is Command.Share -> {
                     if(AudioCaptureService.captureUid(this,action.game)<0) message(getString(R.string.no_source))
@@ -100,6 +101,7 @@ class ProfileActivity : MainActivity()
 internal sealed interface Command {
     data class Launch(val game:String):Command
     data class Scene(val offline:Boolean,val vrapi:Boolean):Command
+    data object Import:Command
     data object Account:Command
     data class Share(val game:String):Command
     data object Stop:Command

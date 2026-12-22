@@ -1,8 +1,14 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# Run in Termux with the Scene instrumentation already installed. Starts WiVRn on the specified Quest.
+# Run in Termux with the Scene instrumentation already installed. Starts the selected receiver on the specified Quest.
 set -eu
 umask 077
 cd "$(dirname "$0")/../.."
+receiver=${RECEIVER:-pocketxr}
+case "$receiver" in
+    pocketxr) package=org.pocketxr.receiver ;;
+    wivrn) package=org.meumeu.wivrn.github ;;
+    *) echo "Expected RECEIVER=pocketxr or wivrn" >&2; exit 2 ;;
+esac
 image_check=false
 if [ "${1:-}" = --images ]; then image_check=true; shift; fi
 if [ "$#" -lt 7 ] || [ "$#" -gt 9 ]; then
@@ -47,7 +53,7 @@ latest() {
     su -c "ls -td /data/user/0/org.pocketxr.scene/files/runs/offscreen-$api-* 2>/dev/null | head -1"
 }
 previous=$(latest)
-args="-e stream wivrn -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
+args="-e stream $receiver -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
 timeout -k 3 "$((duration+70))" su -c "am instrument -w -r $args org.pocketxr.scene.test/org.pocketxr.test.OffscreenRunner" > "$output/checks.txt" 2>&1 &
 runner=$!
 cleanup_quest_trial() {
@@ -80,8 +86,8 @@ while kill -0 "$runner" 2>/dev/null; do
         pin=$(su -c "cat '$folder/stream-info.json' 2>/dev/null" | sed -n 's/.*"pairing_pin":"\([0-9]\{6\}\)".*/\1/p')
         if [ -z "$pin" ]; then sleep 0.3; continue; fi
         timeout 20 adb -s "$serial" shell am start -W -a android.intent.action.VIEW \
-            -n org.meumeu.wivrn.github/org.meumeu.wivrn.MainActivity \
-            -d "wivrn://pocketxr:$pin@$phone:9757" -f 0x20000000 >/dev/null 2>&1
+            -n "$package/org.meumeu.wivrn.MainActivity" \
+            -d "$receiver://pocketxr:$pin@$phone:9757" -f 0x20000000 >/dev/null 2>&1
         unset pin
         connected=true
     fi

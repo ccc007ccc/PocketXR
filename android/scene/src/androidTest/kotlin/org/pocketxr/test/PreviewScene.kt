@@ -36,7 +36,7 @@ class PreviewScene : SceneActivity() {
 // Forward the Khronos loader's discovery query. Keep test settings, telemetry and
 // negotiated headset geometry in memory, isolated from all saved user profiles.
 internal data class RemoteVideo(val scale: Int, val hz: Int, val mbps: Int, val seconds: Int, val codec: Int,
-                                val encoder: Int, val changeRate: Boolean, val live: Boolean, val sizes: Boolean)
+                                val encoder: Int, val changeRate: Boolean, val live: Boolean, val sizes: Boolean, val receiver: String)
 
 internal class PreviewProfile(private val host: Context, private val rotation: Int?,
                               private val highResolution: Boolean = false,
@@ -69,7 +69,7 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
                 putInt("render_scale_percent", remote.scale)
                 putInt("stream_limit_percent",if(remote.live) 75 else 100)
                 putInt("refresh_hz", remote.hz)
-                putInt("backend_id", 0)
+                putInt("backend_id", if(remote.receiver=="pocketxr") 4 else 0)
                 putInt("video_codec",remote.codec)
                 putInt("encoder_backend",remote.encoder)
                 putInt("total_bitrate_mbps", remote.mbps)
@@ -83,7 +83,7 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
         }
         "session_sample" -> {
             if (arg.isNullOrEmpty()) stopped = true else {
-                check(arg == (if (remote != null) "wivrn" else "alvr") && extras != null)
+                check(arg == (remote?.receiver ?: "alvr") && extras != null)
                 val target = extras.getInt("encoder_target")
                 if (target > 0 && targets.lastOrNull() != target) targets.add(target)
                 // Each reply controls the *next* one-second sample. Rotate the three

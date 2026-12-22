@@ -223,7 +223,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                                                 Action(stringResource(R.string.reset_video),Lucide.RotateCcw,Modifier.fillMaxWidth()){dialog="reset"}
                                             }
                                             3 -> ControllerSettings(draft,edit,live)
-                                            4 -> Tools(action,large,dirty,game,hasScene,{large=it;ui.edit { putBoolean("roomy",it) }}){dialog="reset"}
+                                            4 -> Tools(action,large,game,{large=it;ui.edit { putBoolean("roomy",it) }}){dialog="reset"}
                                         }
                                     }
                                 }

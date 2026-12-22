@@ -1,0 +1,16 @@
+# Reuse the same pinned Android static libraries as the phone.
+if(NOT TARGET OpenSSL::Crypto)
+    set(OPENSSL_INCLUDE_DIR "${POCKETXR_SSL}/include")
+    set(OPENSSL_CRYPTO_LIBRARY "${POCKETXR_SSL}/lib/libcrypto.a")
+    set(OPENSSL_SSL_LIBRARY "${POCKETXR_SSL}/lib/libssl.a")
+    set(OPENSSL_LIBRARIES "${OPENSSL_SSL_LIBRARY};${OPENSSL_CRYPTO_LIBRARY}")
+    set(OPENSSL_FOUND TRUE)
+    set(OpenSSL_FOUND TRUE)
+    foreach(component IN ITEMS Crypto SSL)
+        string(TOLOWER "${component}" name)
+        add_library(OpenSSL::${component} STATIC IMPORTED GLOBAL)
+        set_target_properties(OpenSSL::${component} PROPERTIES IMPORTED_LOCATION "${POCKETXR_SSL}/lib/lib${name}.a"
+            INTERFACE_INCLUDE_DIRECTORIES "${OPENSSL_INCLUDE_DIR}")
+    endforeach()
+    target_link_libraries(OpenSSL::SSL INTERFACE OpenSSL::Crypto)
+endif()

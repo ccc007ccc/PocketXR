@@ -48,7 +48,7 @@ def strings(path):
 
 
 def check_translations():
-    for module in ('app', 'scene', 'shared'):
+    for module in ('app', 'scene', 'shared', 'receiver'):
         res = Path('android') / module / 'src/main/res'
         english = strings(res / 'values/strings.xml')
         chinese = strings(res / 'values-zh/strings.xml')

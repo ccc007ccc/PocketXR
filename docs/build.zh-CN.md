@@ -32,7 +32,9 @@ sh tools/build/build_android.sh
 
 首次构建需联网，预留数 GB 空间和八路编译所需内存。脚本自动获取[固定版本依赖](../third_party/sources.json)、交叉编译 OpenSSL、准备 Rust、构建运行时与兼容层并运行 Gradle。不依赖游戏文件。不能只运行 Gradle 跳过原生构建。Debug 包仅供开发使用，Release 不预设签名。
 
-默认构建和 `--direct` 都只生成一个手机主包 `android/app/build/outputs/apk/debug/app-debug.apk`。用文件管理器安装，或在 ADB 宿主用 `adb devices` 确认手机序列号，替换以下命令里的 `PHONE_SERIAL`。
+普通 Debug 构建生成手机主包。开发测试 Scene 仍是独立应用。Release 构建还会生成独立的 Quest 接收端，共两个正式 APK。
+
+手机调试包位于 `android/app/build/outputs/apk/debug/app-debug.apk`。用文件管理器安装，或在 ADB 宿主用 `adb devices` 确认手机序列号，替换以下命令里的 `PHONE_SERIAL`。
 
 ```sh
 adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -40,13 +42,17 @@ adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 ### 可选的 Scene 测试
 
-需要独立 OpenXR 和 VrApi 测试场景时，在 Ubuntu 的构建命令加上 `--with-scene`。直启版使用 `sh tools/build/build_android.sh --direct --with-scene`，后续 Gradle 命令也要带上 `-Ppocketxr.direct=true`。两个包都装在手机上。头显使用 WiVRn 等串流客户端。
+需要独立 OpenXR 和 VrApi 测试场景时，在 Ubuntu 的构建命令加上 `--with-scene`。直启版使用 `sh tools/build/build_android.sh --direct --with-scene`，后续 Gradle 命令也要带上 `-Ppocketxr.direct=true`。两个包都装在手机上。头显使用 PocketXR 接收端。
 
 ```sh
 adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug.apk
 ```
 
-安装后先打开 PocketXR，选择 PocketXR Scene → 工具 → OpenXR → 离线 6 秒。看到「场景测试通过」后换 VrApi 再测。只有安装签名一致的测试应用才会显示场景工具。若签名不匹配，且已启用直启，不要直接卸载旧版。
+开发版只有在 Scene 同签名时才显示它的游戏配置。用[测试脚本](../tools/android/README.md)运行 OpenXR 和 VrApi 离屏测试。普通工具页没有 Scene 测试区域。
+
+### 单独构建头显端
+
+Ubuntu 还需 gettext、librsvg2-bin 和 bsdextrautils。运行 `sh tools/build/build_receiver.sh` 后运行 `gradle -p android :receiver:assembleDebug`。将 `android/receiver/build/outputs/apk/debug/receiver-debug.apk` 安装到头显。构建从固定的 WiVRn v26.11 生成独立源码目录，校验依赖归档，不修改共享的 WiVRn 源码。
 
 ## 直启版
 
@@ -61,7 +67,9 @@ cp /system/lib64/libaaudio.so private/device/libaaudio.so
 
 ## 发布构建
 
-准备好上面的直启输入后执行 `sh tools/build/build_android.sh --release`。脚本仅构建手机端并运行 Lint。使用 `apksigner` 和自己的发布密钥签署 `android/app/build/outputs/apk/release/app-release-unsigned.apk`。不要分发调试包和私有输入。官方 APK 签名证书 SHA-256 为 `45423ccc6e7abf8698aa98f9141ebe538716d82fadb2fb3bcad42ee593f87703`。
+准备好上面的直启输入后执行 `sh tools/build/build_android.sh --release`。脚本同时构建手机端和头显端并运行 Lint。输出分别为 `android/app/build/outputs/apk/release/app-release-unsigned.apk` 和 `android/receiver/build/outputs/apk/release/receiver-release-unsigned.apk`。使用已获授权的同一正式密钥给两个包签名，校验包名、版本号和证书。仓库不保存签名密钥。正式证书 SHA-256 为 `45423ccc6e7abf8698aa98f9141ebe538716d82fadb2fb3bcad42ee593f87703`。发布 GitHub Release 时同时附上两个 APK 和 `SHA256SUMS`。构建脚本不会自行发布。
+
+维护者配置 `POCKETXR_KEYSTORE` 和可选的 `POCKETXR_KEY_ALIAS` 后执行 `sh tools/build/sign_release.sh`，两个包和 SHA256SUMS 保存在 `artifacts/release/v版本号/`。推送对应标签后，只有显式执行 `sh tools/build/publish_release.sh v版本号 release-notes.md` 才会验证证书、版本和校验和并创建 GitHub Release。
 
 ## 验证与排错
 

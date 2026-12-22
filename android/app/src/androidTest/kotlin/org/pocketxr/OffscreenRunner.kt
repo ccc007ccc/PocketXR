@@ -48,7 +48,9 @@ class OffscreenRunner : OffscreenSuite() {
     // Only a separately invoked, explicitly requested on-device check may switch a real game.
     private var gameOperation:String?=null
     private var onlyPreview=false
+    private var questCopy:String?=null
     override fun onCreate(arguments:Bundle?) {
+        questCopy=arguments?.getString("quest_copy")
         gameOperation=arguments?.getString("vrchat_setup")
         onlyPreview=arguments?.getString("preview")=="only"
         super.onCreate(arguments)
@@ -138,6 +140,12 @@ class OffscreenRunner : OffscreenSuite() {
 
     override fun exercise() {
         if(onlyPreview) { panelChecks(); return }
+        questCopy?.let { serial ->
+            display(320,240,{ PocketTheme { androidx.compose.material3.Text("PocketXR") } }) {
+                checkHeadsetCopy(targetContext,serial)
+            }
+            return
+        }
         gameOperation?.let { command ->
             val op=GameSetup.Operation.entries.single { it.verb==command }
             val result=GameSetup.run(targetContext,op)
@@ -146,6 +154,20 @@ class OffscreenRunner : OffscreenSuite() {
             if(op==GameSetup.Operation.Restore) check(result==GameSetup.State.Original || result==GameSetup.State.SceneOnly)
             File(output,"setup.txt").writeText(result.name)
             return
+        }
+        checkQuestImport(targetContext)
+        val imports=QuestImportModel(targetContext.applicationContext as android.app.Application)
+        imports.address="192.168.1.10:5555"
+        display(412,892,{ PocketTheme { QuestImportPanel(imports,false,{},{},{}) } }) {
+            await { has("从头显导入") && has("读取头显游戏列表") }
+            shot("import-headset")
+            click("Quest 商店")
+            await { has("读取游戏库并检查更新") && has("Quest 账号") }
+            main { imports.storeGames=listOf(QuestStoreGame("123456","Example","org.pocketxr.scene",9876543L)) }
+            await { has("有可用更新") }
+            shot("import-store")
+            click("从头显导入")
+            await { !has("有可用更新") && has("读取头显游戏列表") }
         }
         val isolated = TestContext(targetContext)
         val game = "org.pocketxr.ui.test" + System.currentTimeMillis()
@@ -156,10 +178,12 @@ class OffscreenRunner : OffscreenSuite() {
             for ((key, value) in targetContext.getSharedPreferences("stream_profiles", 0).all) {
                 if (key.startsWith("$VRCHAT:") || key.startsWith("$SCENE:") || key.startsWith("$GLOBAL:")) when (value) {
                     is Int -> seed.putInt(key, value)
+                    is Boolean -> seed.putBoolean(key,value)
                     is String -> seed.putString(key, value)
                 }
             }
-            check(seed.commit())
+            check(seed.putInt("$game:backend_id",3).commit())
+            check(StreamProfiles.read(isolated,game).getInt("backend_id")==4)
             check(original == GameProfile.from(StreamProfiles.read(isolated, VRCHAT)))
             check(GameProfile.from(StreamProfiles.read(isolated,game)).codec==0)
             val headset=StreamProfiles.read(isolated,game).apply { putInt("wivrn_decoders",VideoCodecs.ALL) }
@@ -183,8 +207,7 @@ class OffscreenRunner : OffscreenSuite() {
             }
             StreamProfiles.save(isolated,GLOBAL,GameProfile().bundle())
             display(412,892,{ TestConsole(game,2) }) {
-                click("WiVRn")
-                await { has("视频编码 · 自动") }
+                await { has("视频编码 · 自动") && has("兼容其他串流协议") && !has("留空时在局域网自动发现") }
                 for((id,label) in listOf(1 to "H.265",2 to "H.264",4 to "AV1")) {
                     check(main { has("视频编码 · $label") } == (codecs and id != 0))
                 }
@@ -195,10 +218,10 @@ class OffscreenRunner : OffscreenSuite() {
                     check(GameProfile.from(StreamProfiles.read(isolated,game)).follow)
                     click("视频编码 · 自动")
                 }
-                click("ALVR")
-                await { !has("视频编码 · H.264") && !has("视频编码 · AV1") }
+                click("兼容其他串流协议")
+                await { has("同时允许 WiVRn、ALVR 和 ALXR。其他客户端可能出现卡顿、延迟较高或部分功能不可用。") }
                 click("保存")
-                await { StreamProfiles.read(isolated,game).getInt("backend_id")==1 }
+                await { StreamProfiles.read(isolated,game).getInt("backend_id")==3 }
             }
             StreamProfiles.save(isolated,game,GameProfile(follow=true).bundle())
             var command: Command? = null
@@ -209,7 +232,7 @@ class OffscreenRunner : OffscreenSuite() {
                 await { has("Render scale") }
                 shot("video-en")
                 click("Tools")
-                await { has("Offline 6 s") }
+                await { !has("Offline 6 s") && has("Import game from Quest") }
                 shot("tools-en")
             }
             display(412, 892, { TestConsole(VRCHAT, 0) { command = it } }) {
@@ -226,12 +249,7 @@ class OffscreenRunner : OffscreenSuite() {
                 shot("controls")
                 click("工具")
                 shot("tools")
-                click("VrApi")
-                click("离线 6 秒")
-                check(main { command } == Command.Scene(offline = true, vrapi = true))
-                click("OpenXR")
-                click("串流 60 秒")
-                check(main { command } == Command.Scene(offline = false, vrapi = false))
+                check(main { !has("离线 6 秒") && !has("串流 60 秒") && has("从 Quest 导入游戏") })
             }
             display(1280, 800, { TestConsole(VRCHAT, 0) }) {
                 shot("landscape")
@@ -296,10 +314,11 @@ class OffscreenRunner : OffscreenSuite() {
                 click("提高双眼总码率")
                 click("双眼并排")
                 click("串流")
+                click("兼容其他串流协议")
                 setText("999.20.")
                 await { has("IPv4 地址无效") }
-                click("WiVRn")
-                click("ALXR")
+                click("兼容其他串流协议")
+                click("兼容其他串流协议")
                 await { has("留空时在局域网自动发现") }
                 setText("192.0.2.10")
                 click("TCP · 可靠传输")
@@ -313,7 +332,7 @@ class OffscreenRunner : OffscreenSuite() {
                 click("保存")
                 await { has("已保存") }
                 val actual = GameProfile.from(StreamProfiles.read(isolated, game))
-                check(actual == GameProfile(89,90,41,2,"192.0.2.10",3,2,95,10,false,false,true,preview=2,streamScale=120)) { "Setting round trip failed $actual" }
+                check(actual == GameProfile(89,90,41,3,"192.0.2.10",3,2,95,10,false,false,true,preview=2,streamScale=120)) { "Setting round trip failed $actual" }
                 for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
                     actual.copy(streamScale=49),actual.copy(streamScale=251),
                     actual.copy(codec=3), actual.copy(encoderBackend=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
@@ -353,12 +372,14 @@ class OffscreenRunner : OffscreenSuite() {
                 previewMode=2,previewFps=12,previewLimit=12))
             val oldSession=checkNotNull(Session.read(targetContext.packageName))
             val wivrn=oldSession.copy(name="WiVRn",liveControls=true)
+            val receiver=wivrn.copy(name="PocketXR")
             val packed=wivrn.copy(name="ALXR")
             val defaults=GameProfile()
             check(Setting.entries.size==18)
             check(Setting.entries.count { it.timing(defaults,oldSession)!=Timing.Restart }==2)
             check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==7)
             check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Rebuild }==7)
+            check(Setting.entries.all { it.timing(defaults,wivrn)==it.timing(defaults,receiver) })
             check(Setting.Scale.timing(defaults,wivrn)==Timing.Restart)
             check(Setting.StreamScale.timing(defaults,wivrn)==Timing.Rebuild)
             check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==6)

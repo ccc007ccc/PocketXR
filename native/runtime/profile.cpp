@@ -16,7 +16,7 @@
 
 namespace {
 std::mutex mutex;
-constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,3,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,100,0,0};
+constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,4,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,100,0,0};
 pocketxr_stream_profile profile=defaults;
 pocketxr::VideoSettings requested=pocketxr::video_settings(defaults);
 std::atomic<int> refresh{defaults.refresh_hz};
@@ -38,7 +38,7 @@ bool resolve(pocketxr_stream_profile &p,bool keep_render=false,pocketxr::EyeSize
     p.eye_width=size.width;
     p.eye_height=size.height;
     in_addr address{};
-    if(p.backend<0 || p.backend>3 || (p.headset_address[0] &&
+    if(p.backend<0 || p.backend>4 || (p.headset_address[0] &&
        inet_pton(AF_INET,p.headset_address,&address)!=1)) return false;
     return p.phone_preview>=0 && p.phone_preview<=2 && p.video_queue>=1 && p.video_queue<=4 && p.keyframe_seconds>=1 && p.keyframe_seconds<=5 &&
            p.haptic_percent>=0 && p.haptic_percent<=100 && p.stick_deadzone>=0 && p.stick_deadzone<=30 &&
@@ -113,7 +113,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                     producer=read("surface_producer",0)==1;
                     int scale=read("render_scale_percent",75),w=read("reference_width",2064),h=read("reference_height",2208);
                     pocketxr_stream_profile p{0,0,read("refresh_hz",72),
-                                             read("total_bitrate_mbps",30),scale,w,h,read("backend_id",3),read("video_codec",0),{},"Quest 3",
+                                             read("total_bitrate_mbps",30),scale,w,h,read("backend_id",4),read("video_codec",0),{},"Quest 3",
                                              read("video_queue",2),read("keyframe_seconds",1),read("haptic_percent",100),
                                              read("stick_deadzone",0),read("game_audio",1),read("headset_mic",1),read("transport_tcp",0),
                                              read("phone_preview",0),0,0,read("stream_limit_percent",100),

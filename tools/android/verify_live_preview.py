@@ -17,7 +17,7 @@ def analyze(rows):
     require([s['index'] for s in rows] == list(range(63)), 'Incomplete preview trial')
     first = rows[0]
     profile = {k: first[k] for k in ('backend', 'width', 'height', 'hz', 'encoder_target', 'saved')}
-    require(profile['backend'] in ('wivrn', 'alvr', 'alxr') and profile['saved'] in range(3) and
+    require(profile['backend'] in ('pocketxr', 'wivrn', 'alvr', 'alxr') and profile['saved'] in range(3) and
             min(profile[k] for k in ('width', 'height', 'hz', 'encoder_target')) > 0, 'Invalid session')
     for i, row in enumerate(rows):
         require(all(row[k] == v for k, v in profile.items()) and row['rejected_target'] == 0 and

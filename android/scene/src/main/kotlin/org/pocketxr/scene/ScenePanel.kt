@@ -66,7 +66,7 @@ internal fun ScenePanel(offline: Boolean, vrapi: Boolean, seconds: Int, wait: In
                     else -> {
                         Caption(link.protocols.ifEmpty { stringResource(R.string.starting) })
                         if (link.pin.isNotEmpty()) {
-                            Label("WiVRn  ·  "+link.address+":9757")
+                            Label(link.address+":9757")
                             Text(stringResource(R.string.pin,link.pin), color = TextMain, fontWeight = FontWeight.Bold, fontSize = 24.sp)
                         }
                         Caption(stringResource(R.string.wait_hint,wait))

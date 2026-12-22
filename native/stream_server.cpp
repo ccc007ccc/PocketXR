@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The handshake follows WiVRn v26.11's server/driver/wivrn_connection.cpp.
 // Copyright (C) 2022 Guillaume Meunier and Patrick Nicolas (upstream handshake).
-#include "protocol_version.h"
+#include "receiver_protocol.h"
 #include "wivrn_sockets.h"
 #include "secrets.h"
 #include "smp.h"
@@ -117,6 +117,7 @@ class PeerSession {
     wivrn::from_headset::headset_info_packet info{};
     std::filesystem::path state;
     int width=1280, height=1280;
+    bool pocketxr_client=false;
     float refresh_hz=72;
     pocketxr::Codec active_codec=pocketxr::Codec::Auto;
     int decoder_mask=0;
@@ -342,11 +343,16 @@ public:
         if (getpeername(control.get_fd(),reinterpret_cast<sockaddr*>(&peer),&length)<0) throw std::system_error(errno,std::generic_category());
         stream=Stream(); stream.bind(local);
         auto greeting=std::get<wivrn::from_headset::crypto_handshake>(receive(10s).first);
-        if (greeting.protocol_version!=wivrn::protocol_version) {
+        using Receivers=PocketXRRemoteCallbacks::Receivers;
+        pocketxr_client=greeting.protocol_version==pocketxr::receiver_version;
+        const bool compatible=greeting.protocol_version==wivrn::protocol_version;
+        if (!(pocketxr_client && callbacks.receivers!=Receivers::WiVRn) &&
+            !(compatible && callbacks.receivers!=Receivers::PocketXR)) {
             control.send(wivrn::to_headset::crypto_handshake{.state=wivrn::to_headset::crypto_handshake::crypto_state::incompatible_version});
-            std::ostringstream error; error<<"Protocol mismatch: client="<<std::hex<<greeting.protocol_version<<" server="<<wivrn::protocol_version;
+            std::ostringstream error; error<<"Unsupported receiver version "<<std::hex<<greeting.protocol_version;
             throw std::runtime_error(error.str());
         }
+        if(pocketxr_client) state/="pocketxr";
         auto client_key=crypto::key::from_public_key(greeting.public_key);
         const auto identity=fingerprint(client_key.public_key());
         std::set<std::string> known;
@@ -387,6 +393,7 @@ public:
         std::cerr<<"Paired headset connected: "<<info.system_name<<"\n";
     }
     ~PeerSession() { stop(); }
+    bool pocketxr_receiver() const { return pocketxr_client; }
     void start() {
         width=callbacks.eye_width; height=callbacks.eye_height; refresh_hz=callbacks.refresh_hz;
         using pocketxr::Codec;
@@ -683,7 +690,7 @@ struct PocketXRStream::Impl {
         catch(const std::system_error &error) {
             if(error.code().value()!=EADDRINUSE) throw;
         }
-        __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","WiVRn listening on port 9757");
+        __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","Receiver listener on port 9757");
         worker=std::thread([this] { run(); });
     }
     std::shared_ptr<PeerSession> current() const { std::lock_guard lock(mutex); return peer; }
@@ -739,6 +746,10 @@ struct PocketXRStream::Impl {
 PocketXRStream::PocketXRStream(const std::string& directory, PocketXRRemoteCallbacks callbacks, const std::string& pin)
     : impl(std::make_unique<Impl>(directory,std::move(callbacks),pin)) {}
 PocketXRStream::~PocketXRStream() = default;
+bool PocketXRStream::pocketxr_receiver() const {
+    auto peer=impl->current();
+    return peer ? peer->pocketxr_receiver() : impl->callbacks.receivers==PocketXRRemoteCallbacks::Receivers::PocketXR;
+}
 void PocketXRStream::set_video_queue(unsigned limit) {
     if(connected()) if(auto session=impl->current()) session->set_video_queue(limit);
 }

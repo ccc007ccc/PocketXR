@@ -131,9 +131,9 @@ def verify(directory, minimum_psnr, minimum_samples, minimum_seconds=0, require_
     if require_remote or require_interaction:
         transport = read_json(directory / 'transport-summary.json')
         backend = capture_location(directory)[1].get('backend', 'wivrn')
-        stats = transport.get('wivrn' if backend == 'wivrn' else 'alvr_family', transport)
+        stats = transport.get('wivrn' if backend in ("pocketxr", "wivrn") else 'alvr_family', transport)
         required = ['tracking_packets', 'video_frames_sent', 'feedback_packets']
-        if require_interaction or (backend == 'wivrn' and not video_only):
+        if require_interaction or (backend in ("pocketxr", "wivrn") and not video_only):
             required.append('input_values')
         require(all(stats.get(key, 0) > 0 for key in required),
                 'Missing transport evidence: ' + ', '.join(k for k in required if not stats.get(k)))

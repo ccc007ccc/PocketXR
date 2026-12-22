@@ -18,7 +18,7 @@ public final class RuntimeProvider extends ContentProvider {
     }
     private static synchronized void record(String caller,String backend,Bundle sample) {
         sessions.remove(caller);
-        if(sample==null || !("wivrn".equals(backend) || "alvr".equals(backend) || "alxr".equals(backend))) return;
+        if(sample==null || !("pocketxr".equals(backend) || "wivrn".equals(backend) || "alvr".equals(backend) || "alxr".equals(backend))) return;
         Bundle data=new Bundle();
         data.putLong("at",SystemClock.elapsedRealtime());
         data.putString("backend",backend);
