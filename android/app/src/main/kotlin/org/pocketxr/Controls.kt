@@ -328,6 +328,20 @@ private fun VideoCodec(panel:Panel,p:GameProfile,live:Session?,edit:(GameProfile
 }
 
 @Composable
+internal fun EncoderBackend(p:GameProfile, live:Session?, edit:(GameProfile)->Unit) {
+    val title=stringResource(R.string.encoder_backend)
+    val active=when(live?.encoder) {
+        1 -> if(live.requestedEncoder==2) stringResource(R.string.encoder_fallback) else stringResource(R.string.codec_active,"MediaCodec")
+        2 -> stringResource(R.string.codec_active,"V4L2")
+        else -> ""
+    }
+    Section(title,Lucide.Cpu,active)
+    val labels=listOf(stringResource(R.string.encoder_auto),stringResource(R.string.encoder_mediacodec),stringResource(R.string.encoder_v4l2))
+    Choices(labels,p.encoderBackend,title){ edit(p.copy(encoderBackend=it)) }
+    Caption(stringResource(if(p.encoderBackend==2) R.string.encoder_v4l2_hint else R.string.encoder_backend_hint),Modifier.padding(top=6.dp),tint=if(p.encoderBackend==2) Gold else Muted)
+}
+
+@Composable
 internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,live:Session?) {
     if(live!=null) {
         Section(stringResource(R.string.stream_metrics),Lucide.Activity,live.name)
@@ -339,6 +353,7 @@ internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,
     }
     QuickProtocol(p,edit)
     VideoCodec(panel,p,live,edit)
+    EncoderBackend(p,live,edit)
     if(p.backend!=0) {
         val valid=validAddress(p.address)
         OutlinedTextField(p.address,{edit(p.copy(address=it.filter{c->c.isDigit()||c=='.'}.take(15)))},

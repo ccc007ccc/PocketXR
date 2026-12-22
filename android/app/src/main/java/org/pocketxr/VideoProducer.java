@@ -26,6 +26,40 @@ public final class VideoProducer {
     public boolean checkWorker() { return worker.pingBinder(); }
     public void close() { provider.close(); }
 
+    public static boolean connectEncoder(Context context, int fd) {
+        try (ParcelFileDescriptor pipe = ParcelFileDescriptor.fromFd(fd);
+             ContentProviderClient client = context.getApplicationContext().getContentResolver()
+                 .acquireUnstableContentProviderClient(Uri.parse("content://org.pocketxr.platform"))) {
+            if (client == null) return false;
+            Bundle values = new Bundle();
+            values.putParcelable("pipe", pipe);
+            Bundle reply = client.call("v4l2_encoder", null, values);
+            return reply != null && reply.getBoolean("started");
+        } catch (Exception error) {
+            Log.w("PocketXRRuntime","Cannot request V4L2 encoder",error);
+            return false;
+        }
+    }
+
+    // Only PocketXR invokes su. Neither the path nor any shell argument comes from the game.
+    @SuppressWarnings("deprecation")
+    static Bundle startEncoder(Context context, Bundle request) {
+        Bundle reply = new Bundle();
+        if (request == null) return reply;
+        try (ParcelFileDescriptor pipe = request.getParcelable("pipe")) {
+            java.io.File tool = new java.io.File(context.getApplicationInfo().nativeLibraryDir,
+                "libpocketxr_v4l2_helper.so");
+            if (pipe == null || !tool.isFile() ||
+                !tool.getAbsolutePath().matches("/data/app/[A-Za-z0-9_./=~+-]+")) return reply;
+            System.loadLibrary("pocketxr_probe");
+            reply.putBoolean("started",launchEncoder(tool.getAbsolutePath(),pipe.getFd()));
+        } catch (IOException error) {
+            Log.w("PocketXRRuntime","Cannot launch V4L2 encoder",error);
+        }
+        return reply;
+    }
+    private static native boolean launchEncoder(String path, int fd);
+
     // Keep the provider referenced while streaming, but let the game survive
     // its death. The socket signals disconnect and the renderer can recover.
     public static VideoProducer connect(Context context, Surface left, Surface right, int fd) {

@@ -14,6 +14,7 @@ struct pocketxr_stream_profile {
     int video_queue,keyframe_seconds,haptic_percent,stick_deadzone;
     int game_audio,headset_mic,transport_tcp,phone_preview;
     int render_width,render_height; // Recommended OpenXR / VrApi application size per eye.
+    int encoder_backend; // 0 automatic, 1 MediaCodec, 2 experimental V4L2
 };
 void pocketxr_load_profile(const struct xrt_instance_info *);
 bool pocketxr_use_surface_producer(void);

@@ -26,7 +26,7 @@ public final class RuntimeProvider extends ContentProvider {
         for(String key:new String[]{"width","height","fps","kbps","encode_us","hz","video_drops","encoder_target","rejected_target",
                 "preview_mode","preview_fps","preview_limit","input_skips","swap_peak_us","fence_peak_us",
                 "queue_us","send_us","queue_depth","loss_events","network_us","decode_us","decoder_queue_us",
-                "pipeline_us","rtt_us","active_codec"})
+                "pipeline_us","rtt_us","active_codec","active_encoder","requested_encoder"})
             data.putInt(key,sample.getInt(key));
         if(sample.containsKey("client_fps")) data.putInt("client_fps",sample.getInt("client_fps"));
         if(sample.containsKey("fresh_fps") && sample.containsKey("reuse_fps")) {

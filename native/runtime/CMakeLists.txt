@@ -44,7 +44,7 @@ add_library(pocketxr_spaces STATIC spaces.cpp)
 target_compile_features(pocketxr_spaces PUBLIC cxx_std_23)
 target_link_libraries(pocketxr_spaces PUBLIC base PRIVATE log)
 target_compile_options(pocketxr_spaces PRIVATE -Wall -Wextra -Werror)
-add_library(pocketxr_openxr SHARED instance.cpp encoder_selection.cpp render.cpp surface_client.cpp preview.cpp phone_panel.cpp transport.cpp audio.cpp profile.cpp pocketxr_compositor.c app_pacing.cpp
+add_library(pocketxr_openxr SHARED instance.cpp encoder_selection.cpp render.cpp v4l2_encoder.cpp surface_client.cpp preview.cpp phone_panel.cpp transport.cpp audio.cpp profile.cpp pocketxr_compositor.c app_pacing.cpp
     "${POCKETXR_ROOT}/tools/android/codec_probe.cpp")
 target_compile_features(pocketxr_openxr PRIVATE cxx_std_23)
 target_compile_definitions(pocketxr_openxr PRIVATE POCKETXR_CODEC_LIBRARY)

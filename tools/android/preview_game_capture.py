@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -64,7 +65,17 @@ def decode_frame(directory, eye, output, frame=None):
     if [row['frame'] for row in selected] != list(range(key['frame'], target['frame'] + 1)):
         raise RuntimeError('Missing frames inside selected keyframe interval')
     configuration = [row for row in rows if row['flags'] & 2 and row['offset'] <= key['offset']]
-    if not configuration and video.suffix != '.obu':
+    # msm_vidc joins parameter sets to every IDR instead of emitting a
+    # separate MediaCodec configuration buffer. Check the selected IDR.
+    if not configuration and metadata.get('encoder_backend') == 'v4l2':
+        with video.open('rb') as source:
+            source.seek(key['offset'])
+            headers = re.findall(rb'\x00\x00\x01(.)', source.read(key['bytes']), re.DOTALL)
+        hevc = video.suffix == '.hevc'
+        types = {(b[0] >> 1) & 63 if hevc else b[0] & 31 for b in headers}
+        if not ({32, 33, 34} if hevc else {7, 8}).issubset(types):
+            raise RuntimeError('Missing in-band V4L2 parameter sets')
+    elif not configuration and video.suffix != '.obu':
         raise RuntimeError('Missing codec configuration')
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)

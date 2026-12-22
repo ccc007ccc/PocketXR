@@ -32,34 +32,46 @@ struct PocketXRCodecHooks {
 int pocketxr_run_codec_probe(int argc, char** argv, bool initialize_binder,
                             const PocketXRCodecHooks* hooks = nullptr);
 
-// MediaCodec backend used by the compositor. The caller supplies the actual
-// application image drawing, on the encoder's GLES 3 context.
-class PocketXRSurfaceEncoder {
-    struct Impl;
-    std::unique_ptr<Impl> impl;
+// The compositor uses one encoder per session, on its own GLES context.
+class PocketXRVideoEncoder {
 public:
+    virtual ~PocketXRVideoEncoder() = default;
     struct Statistics {
         int submitted[2], output[2], unmatched[2];
         bool eos[2];
         int64_t swap_total_ns[2], swap_max_ns[2];
     };
+    enum class RateUpdate { Applied, Rejected, Inconsistent };
+    virtual void submit(int frame, const std::function<void(int)>& draw) = 0;
+    virtual void with_context(const std::function<void()>& operation) = 0;
+    virtual bool can_submit(int frame) const = 0;
+    virtual int64_t swap_wait_ns(int stream) const = 0;
+    virtual bool request_keyframe(unsigned stream) = 0;
+    virtual RateUpdate set_total_bitrate(int mbps) = 0;
+    virtual bool finish(bool disconnected=false) = 0;
+    virtual Statistics statistics() const = 0;
+};
+
+class PocketXRSurfaceEncoder final : public PocketXRVideoEncoder {
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+public:
     PocketXRSurfaceEncoder(int width, int height, int fps, const PocketXRCodecHooks*,
                            const char* capture_directory = nullptr, int bitrate_per_eye = 15000000,
                            bool side_by_side = false, int keyframe_seconds = 1,
                            const char *mime = "video/hevc", const char *component = nullptr);
-    ~PocketXRSurfaceEncoder();
-    void submit(int frame, const std::function<void(int)>& draw);
-    void with_context(const std::function<void()>& operation);
+    ~PocketXRSurfaceEncoder() override;
+    void submit(int frame, const std::function<void(int)>& draw) override;
+    void with_context(const std::function<void()>& operation) override;
     // Register both timestamps before the external producer can queue either eye.
     int64_t reserve_external(int frame);
     void complete_external(const int64_t (&swap)[2]);
     // Called by the single producer, before reserving a wire frame number.
-    bool can_submit(int frame) const;
-    int64_t swap_wait_ns(int stream) const;
-    bool request_keyframe(unsigned stream);
+    bool can_submit(int frame) const override;
+    int64_t swap_wait_ns(int stream) const override;
+    bool request_keyframe(unsigned stream) override;
     // Call between frames on the producer thread. Both layouts take the total for two eyes.
-    enum class RateUpdate { Applied, Rejected, Inconsistent };
-    RateUpdate set_total_bitrate(int mbps);
-    bool finish(bool disconnected=false);
-    Statistics statistics() const; // Call after finish, when drain threads are joined.
+    RateUpdate set_total_bitrate(int mbps) override;
+    bool finish(bool disconnected=false) override;
+    Statistics statistics() const override; // Call after finish, when drain threads are joined.
 };

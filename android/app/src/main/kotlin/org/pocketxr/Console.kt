@@ -225,6 +225,7 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                                                 Caption(stringResource(R.string.global_hint),tint=Iris)
                                                 Spacer(Modifier.height(12.dp))
                                                 Picture(panel,draft,!side,edit,null)
+                                                EncoderBackend(draft,null,edit)
                                                 Spacer(Modifier.height(16.dp))
                                                 Action(stringResource(R.string.reset_video),Lucide.RotateCcw,Modifier.fillMaxWidth()){dialog="reset"}
                                             }

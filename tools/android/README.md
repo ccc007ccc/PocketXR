@@ -18,6 +18,13 @@
 
 先完成上面的测试包安装。保持头显唤醒，确认 ADB 已连接且没有正在进行的游戏或采集。脚本会重启空闲的 PocketXR 运行时，打开指定头显的 WiVRn 客户端，使用临时参数并保存采集。测试参数依次为接口、比例、刷新率、双眼总码率和秒数。末尾可追加编码档位 auto、hevc、avc 或 av1，默认 auto。手动档必须与实际协商结果一致才能通过测试。在手机 Termux 执行以下命令。
 
+编码格式后可追加后端 `auto`、`mediacodec` 或 `v4l2`。测试通过独立配置传入后端并核对实际运行结果。V4L2 需要手机端 PocketXR 的 root 授权。`CHANGE_RATE=true` 会在同一次运行中从指定总码率切换到 40 Mbps 后再切回，需至少 7 秒且初始值不能是 40。`EXPECT_RECOVERY=true` 用于专门的中断测试，需在运行中手动停止本次测试的助手。此时只接受 V4L2 起始、MediaCodec 完整接替且有头显新画面反馈的结果。普通测试仍要求完整出帧。
+
+```sh
+sh tools/android/test_quest_stream.sh --images QUEST_SERIAL PHONE_IP vrapi 75 72 30 5 hevc v4l2
+CHANGE_RATE=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 75 72 30 8 avc v4l2
+```
+
 ```sh
 sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP vrapi 150 90 100 20
 ```

@@ -63,10 +63,18 @@ public final class PlatformProvider extends ContentProvider {
             try { result.putParcelable("audio",AudioBridge.receiver(caller,Binder.getCallingUid())); } catch (Exception ignored) {}
             return result;
         }
-        if ("video_producer".equals(method)) {
+        if ("video_producer".equals(method) || "v4l2_encoder".equals(method)) {
             boolean scene = "org.pocketxr.scene".equals(getCallingPackage()) &&
                 getContext().getPackageManager().checkSignatures(Binder.getCallingUid(), Process.myUid()) == PackageManager.SIGNATURE_MATCH;
             if (!scene && !allowed()) throw new SecurityException("Unknown video producer client");
+            if ("v4l2_encoder".equals(method)) {
+                // Only the signed test Scene in debug builds uses an isolated in-memory profile.
+                boolean test = scene && (getContext().getApplicationInfo().flags &
+                    android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+                if (!test && StreamProfiles.read(getContext(),getCallingPackage()).getInt("encoder_backend") != 2)
+                    throw new SecurityException("V4L2 is not enabled for this game");
+                return VideoProducer.startEncoder(getContext(),extras);
+            }
             return VideoProducer.start(extras);
         }
         if (!allowed()) throw new SecurityException("Unregistered Platform SDK caller");

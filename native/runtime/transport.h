@@ -8,6 +8,7 @@ struct comp_layer_accum;
 void pocketxr_start_stream(const xrt_instance_info *info);
 void pocketxr_stop_stream(bool allow_probe_handoff=false);
 void pocketxr_finish_probe(bool resume);
+void pocketxr_encoder_backend(int backend);
 void pocketxr_encoder_bitrate(int active,int rejected);
 void pocketxr_note_submit(int64_t swap_ns,int64_t fence_wait_ns);
 void pocketxr_note_skipped_frame();

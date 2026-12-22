@@ -15,7 +15,7 @@
 
 namespace {
 std::mutex mutex;
-constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,3,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656};
+constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,3,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,0};
 pocketxr_stream_profile profile=defaults;
 JavaVM *context_vm=nullptr;
 jobject context_ref=nullptr;
@@ -34,7 +34,7 @@ bool resolve(pocketxr_stream_profile &p) {
     return p.phone_preview>=0 && p.phone_preview<=2 && p.video_queue>=1 && p.video_queue<=4 && p.keyframe_seconds>=1 && p.keyframe_seconds<=5 &&
            p.haptic_percent>=0 && p.haptic_percent<=100 && p.stick_deadzone>=0 && p.stick_deadzone<=30 &&
            ((p.game_audio|p.headset_mic|p.transport_tcp)&~1)==0 &&
-           p.total_bitrate_mbps>=10 && p.total_bitrate_mbps<=200;
+           p.total_bitrate_mbps>=10 && p.total_bitrate_mbps<=200 && p.encoder_backend>=0 && p.encoder_backend<=2;
 }
 }
 extern "C" pocketxr_stream_profile pocketxr_current_profile() {
@@ -101,7 +101,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                                              read("total_bitrate_mbps",30),scale,w,h,read("backend_id",3),read("video_codec",0),{},"Quest 3",
                                              read("video_queue",2),read("keyframe_seconds",1),read("haptic_percent",100),
                                              read("stick_deadzone",0),read("game_audio",1),read("headset_mic",1),read("transport_tcp",0),
-                                             read("phone_preview",0),0,0};
+                                             read("phone_preview",0),0,0,read("encoder_backend",0)};
                     auto get_string=env->GetMethodID(bundle_type,"getString","(Ljava/lang/String;)Ljava/lang/String;");
                     auto address=get_string?static_cast<jstring>(env->CallObjectMethod(reply,get_string,env->NewStringUTF("headset_address"))):nullptr;
                     if(address && !env->ExceptionCheck()) {
@@ -130,9 +130,9 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
     }
     if(attached) vm->DetachCurrentThread();
     { std::lock_guard lock(mutex); profile=selected; package_name=package; use_surface_producer=producer; }
-    __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","%s: render %dx%d, stream %dx%d per eye, %d Hz, %d Mbps total",
+    __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","%s: render %dx%d, stream %dx%d per eye, %d Hz, %d Mbps total, requested_encoder=%d",
         package.c_str(),selected.render_width,selected.render_height,selected.eye_width,selected.eye_height,
-        selected.refresh_hz,selected.total_bitrate_mbps);
+        selected.refresh_hz,selected.total_bitrate_mbps,selected.encoder_backend);
     auto directory=pocketxr_capture_directory();
     if(!directory.empty()) {
         std::filesystem::create_directories(directory);
@@ -142,7 +142,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
               <<",\"render_width\":"<<selected.render_width<<",\"render_height\":"<<selected.render_height
               <<",\"reference_width\":"<<selected.reference_width<<",\"reference_height\":"<<selected.reference_height
               <<",\"render_scale_percent\":"<<selected.render_scale_percent<<",\"basis\":\"cached_geometry\""
-              <<",\"total_bitrate_mbps\":"<<selected.total_bitrate_mbps<<",\"backend_id\":"<<selected.backend<<",\"video_codec\":"<<selected.video_codec
+              <<",\"total_bitrate_mbps\":"<<selected.total_bitrate_mbps<<",\"backend_id\":"<<selected.backend<<",\"video_codec\":"<<selected.video_codec<<",\"encoder_backend\":"<<selected.encoder_backend
               <<",\"headset_address\":"<<std::quoted(selected.headset_address)<<"}\n";
     }
 }
@@ -171,7 +171,7 @@ extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,
               <<",\"render_scale_percent\":"<<profile.render_scale_percent<<",\"eye_width\":"<<profile.eye_width
               <<",\"eye_height\":"<<profile.eye_height<<",\"refresh_hz\":"<<profile.refresh_hz
               <<",\"render_width\":"<<profile.render_width<<",\"render_height\":"<<profile.render_height
-              <<",\"total_bitrate_mbps\":"<<profile.total_bitrate_mbps<<",\"backend_id\":"<<profile.backend<<",\"video_codec\":"<<profile.video_codec
+              <<",\"total_bitrate_mbps\":"<<profile.total_bitrate_mbps<<",\"backend_id\":"<<profile.backend<<",\"video_codec\":"<<profile.video_codec<<",\"encoder_backend\":"<<profile.encoder_backend
               <<",\"wivrn_decoders\":"<<wivrn_decoders
               <<",\"headset_address\":"<<std::quoted(profile.headset_address)<<"}\n";
     }

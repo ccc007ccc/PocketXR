@@ -31,7 +31,7 @@
     <string name="discard">Discard</string>
     <string name="cancel">Cancel</string>
     <string name="profiles">Game profiles</string>
-    <string name="global_list">Scale, refresh rate, bitrate and preview</string>
+    <string name="global_list">Scale, refresh rate, bitrate, preview and encoder backend</string>
     <string name="package_label">Other game package name</string>
     <string name="load">Load profile</string>
     <string name="close">Close</string>
@@ -189,6 +189,13 @@
     <string name="codec_active">Using %1$s</string>
     <string name="codec_fallback">%1$s is unavailable. A compatible format will be selected on connection.</string>
     <string name="codec_size_error">No compatible hardware encoder at this size. Lower the render scale or check headset decoder settings.</string>
+    <string name="encoder_backend">Encoder backend</string>
+    <string name="encoder_auto">Auto</string>
+    <string name="encoder_mediacodec">MediaCodec</string>
+    <string name="encoder_v4l2">V4L2 (beta)</string>
+    <string name="encoder_backend_hint">Auto uses MediaCodec. Restart the game after saving.</string>
+    <string name="encoder_v4l2_hint">Experimental. Requires WiVRn with separate H.265 or H.264 streams, a compatible Qualcomm device and root access for PocketXR. Falls back to MediaCodec when unavailable. Restart the game after saving.</string>
+    <string name="encoder_fallback">Using MediaCodec fallback</string>
     <string name="total_bitrate">Stereo bitrate</string>
     <string name="bitrate_rejected">Encoder rejected the bitrate. Retry on the next connection.</string>
     <string name="bitrate_live">Save to update the target during play. Actual bitrate varies with the scene.</string>

@@ -168,6 +168,21 @@ class OffscreenRunner : OffscreenSuite() {
             val codecs=VideoCodecs.available(1548,1656,false,VideoCodecs.ALL)
             check(VideoCodecs.available(1548,1656,false,VideoCodecs.AVC)==(codecs and VideoCodecs.AVC))
             display(412,892,{ TestConsole(game,2) }) {
+                click("编码后端 · V4L2 实验")
+                click("保存")
+                await { StreamProfiles.read(isolated,game).getInt("encoder_backend")==2 }
+                check(!GameProfile.from(StreamProfiles.read(isolated,game)).follow)
+                click("画面")
+                click("跟随全局画面")
+                click("保存")
+                await { StreamProfiles.read(isolated,game).getBoolean("follow_picture") }
+                click("全局默认画面")
+                click("编码后端 · MediaCodec")
+                click("保存")
+                await { StreamProfiles.read(isolated,game).getInt("encoder_backend")==1 }
+            }
+            StreamProfiles.save(isolated,GLOBAL,GameProfile().bundle())
+            display(412,892,{ TestConsole(game,2) }) {
                 click("WiVRn")
                 await { has("视频编码 · 自动") }
                 for((id,label) in listOf(1 to "H.265",2 to "H.264",4 to "AV1")) {
@@ -285,7 +300,7 @@ class OffscreenRunner : OffscreenSuite() {
                 val actual = GameProfile.from(StreamProfiles.read(isolated, game))
                 check(actual == GameProfile(89,90,41,2,"192.0.2.10",3,2,95,10,false,false,true,preview=2)) { "Setting round trip failed $actual" }
                 for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
-                    actual.copy(codec=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
+                    actual.copy(codec=3), actual.copy(encoderBackend=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
                     val error = runCatching { StreamProfiles.save(isolated, game, invalid.bundle()) }.exceptionOrNull()
                     check(error is IllegalArgumentException)
                     check(actual == GameProfile.from(StreamProfiles.read(isolated, game)))

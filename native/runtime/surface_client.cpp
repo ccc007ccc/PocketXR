@@ -31,6 +31,18 @@ struct LocalFrame {
     }
 };
 }
+bool launch_v4l2_helper(int pipe) {
+    LocalFrame a;
+    auto *env=a.env;
+    auto context=static_cast<jobject>(android_globals_get_activity());
+    if(!context) context=static_cast<jobject>(android_globals_get_context());
+    if(!env || !context) return false;
+    auto loaded=xrt::auxiliary::android::loadClassFromRuntimeApk(context,"org.pocketxr.VideoProducer");
+    if(loaded.isNull() || env->ExceptionCheck()) return false;
+    auto type=static_cast<jclass>(loaded.object().getHandle());
+    auto method=env->GetStaticMethodID(type,"connectEncoder","(Landroid/content/Context;I)Z");
+    return method && env->CallStaticBooleanMethod(type,method,context,pipe) && !env->ExceptionCheck();
+}
 SurfaceClient::~SurfaceClient() {
     if (fd >= 0) close(fd);
     if (client) {

@@ -10,6 +10,8 @@ You need a rooted ARM64 phone running Android 10+ and a Quest headset. Install y
 
 **To choose a codec**, connect with WiVRn once and open **Stream → Video codec**. Auto prefers H.265. The list shows compatible formats for this phone and the last headset. AV1 requires hardware support at both ends. Save and restart the game, then check the active codec while streaming. The separate stereo bitrate target takes effect when saved during play.
 
+**To choose an encoder backend**, open **Stream → Encoder backend**. Auto uses MediaCodec. To try **V4L2 (beta)**, save the setting and restart the game. Start with WiVRn and H.265. H.264 also works. This option requires root access for PocketXR and has been tested with KernelSU on a OnePlus PJZ110 and Quest 3. AV1, ALVR, ALXR and unavailable drivers fall back to MediaCodec. Check the active backend on the same page while connected. Video defaults apply to games that follow them. Custom profiles retain their own settings.
+
 **To update PocketXR**, install the new direct launch build signed with the same key. PocketXR automatically refreshes the bundled adapters for games with direct launch enabled. It keeps the original backup and defers changes while the game is running. Some phones block the update broadcast. To use the new libraries on the first run, tap **Launch** in PocketXR. Starting from the game icon may use the previous libraries once. PocketXR checks again when the game process exits.
 
 **Before updating the game or removing PocketXR**, close the game, tap **Home → Restore** and confirm. If it fails, keep the app and backups. Do not delete files manually.

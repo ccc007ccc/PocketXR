@@ -35,7 +35,8 @@ class PreviewScene : SceneActivity() {
 
 // Forward the Khronos loader's discovery query. Keep test settings, telemetry and
 // negotiated headset geometry in memory, isolated from all saved user profiles.
-internal data class RemoteVideo(val scale: Int, val hz: Int, val mbps: Int, val seconds: Int, val codec: Int)
+internal data class RemoteVideo(val scale: Int, val hz: Int, val mbps: Int, val seconds: Int, val codec: Int,
+                                val encoder: Int, val changeRate: Boolean)
 
 internal class PreviewProfile(private val host: Context, private val rotation: Int?,
                               private val highResolution: Boolean = false,
@@ -44,7 +45,8 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
     @Volatile var mode = if (rotation == null && remote == null) 1 else 0
     @Volatile var active = 0
     @Volatile var stopped = false
-    val requested get() = remote?.mbps ?: if (rotation != null) 30 else when (mode) { 1 -> 40; 2 -> 20; else -> 30 }
+    val requested get() = remote?.let { if (it.changeRate && samples.length() in 2..3) 40 else it.mbps }
+        ?: if (rotation != null) 30 else when (mode) { 1 -> 40; 2 -> 20; else -> 30 }
     val samples = JSONArray()
     val targets = mutableListOf<Int>()
     override fun onCreate() = true
@@ -67,6 +69,7 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
                 putInt("refresh_hz", remote.hz)
                 putInt("backend_id", 0)
                 putInt("video_codec",remote.codec)
+                putInt("encoder_backend",remote.encoder)
                 putInt("total_bitrate_mbps", remote.mbps)
             } else {
                 putInt("backend_id", 1)

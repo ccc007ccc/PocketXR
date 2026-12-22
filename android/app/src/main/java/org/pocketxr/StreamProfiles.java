@@ -21,7 +21,7 @@ final class StreamProfiles {
     }
     // Deliberately outside the Android package namespace.
     static final String GLOBAL="@picture";
-    private static final String[] PICTURE={"render_scale_percent","refresh_hz","total_bitrate_mbps","phone_preview"};
+    private static final String[] PICTURE={"render_scale_percent","refresh_hz","total_bitrate_mbps","phone_preview","encoder_backend"};
     static boolean isPictureKey(String key) {
         for(String item:PICTURE) if(item.equals(key)) return true;
         return false;
@@ -63,6 +63,8 @@ final class StreamProfiles {
             result.putInt("surface_producer",1);
         result.putInt("backend_id",prefs.getInt(game+":backend_id",3));
         result.putInt("video_codec",prefs.getInt(game+":video_codec",0));
+        result.putInt("encoder_backend",prefs.getInt(game+":encoder_backend",result.getBoolean("follow_picture")
+            ? prefs.getInt(GLOBAL+":encoder_backend",0) : 0));
         result.putInt("wivrn_decoders",prefs.getInt(game+":wivrn_decoders",0));
         result.putString("headset_address",prefs.getString(game+":headset_address",""));
         result.putInt("video_queue",prefs.getInt(game+":video_queue",2));
@@ -101,8 +103,10 @@ final class StreamProfiles {
             throw new IllegalArgumentException(context.getString(R.string.input_error));
         int backend=value.getInt("backend_id",previous.getInt("backend_id",3));
         int codec=value.getInt("video_codec",previous.getInt("video_codec"));
+        int encoder=value.getInt("encoder_backend",previous.getInt("encoder_backend",0));
         if(codec!=0 && codec!=VideoCodecs.HEVC && codec!=VideoCodecs.AVC && codec!=VideoCodecs.AV1)
             throw new IllegalArgumentException(context.getString(R.string.input_error));
+        if(encoder<0 || encoder>2) throw new IllegalArgumentException(context.getString(R.string.input_error));
         String address=value.getString("headset_address",previous.getString("headset_address","")).trim();
         if(backend<0 || backend>3) throw new IllegalArgumentException(context.getString(R.string.backend_error));
         if(!address.isEmpty() && (address.contains(":") || !InetAddresses.isNumericAddress(address)))

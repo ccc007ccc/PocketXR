@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "v4l2_encoder.h"
+#include "v4l2_channel.h"
+#include "surface_client.h"
+#include "layer_program.h"
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2ext.h>
+#include <android/hardware_buffer.h>
+#include <android/log.h>
+#include <chrono>
+#include <condition_variable>
+#include <fstream>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace pocketxr {
+namespace {
+using namespace v4l2;
+using namespace std::chrono_literals;
+using Clock=std::chrono::steady_clock;
+int64_t timestamp() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+}
+// Each invocation writes four luma samples on two rows and two averaged
+// chroma pairs. GL's lower-left origin is inverted for top-down NV12.
+constexpr char convert[]=R"gl(#version 310 es
+precision highp float;
+precision highp int;
+layout(local_size_x=16,local_size_y=8) in;
+layout(std430,binding=0) writeonly buffer YUV { uint dst[]; };
+layout(binding=0) uniform highp sampler2D source;
+uniform int pitch,rows;
+float luma(vec3 c) { return (16.+219.*dot(c,vec3(.2126,.7152,.0722)))/255.; }
+vec2 chroma(vec3 c) {
+    return (vec2(128.)+224.*vec2(dot(c,vec3(-.114572,-.385428,.5)),dot(c,vec3(.5,-.454153,-.045847))))/255.;
+}
+void main() {
+    ivec2 size=textureSize(source,0);
+    int x=int(gl_GlobalInvocationID.x), y=int(gl_GlobalInvocationID.y);
+    if(x*4>=size.x || y*2>=size.y) return;
+    ivec2 p=ivec2(x*4,size.y-1-y*2);
+    vec3 a=texelFetch(source,p,0).rgb, b=texelFetchOffset(source,p,0,ivec2(1,0)).rgb;
+    vec3 e=texelFetchOffset(source,p,0,ivec2(0,-1)).rgb, f=texelFetchOffset(source,p,0,ivec2(1,-1)).rgb;
+    p.x=min(p.x+2,size.x-2);
+    vec3 c=texelFetch(source,p,0).rgb, d=texelFetchOffset(source,p,0,ivec2(1,0)).rgb;
+    vec3 g=texelFetchOffset(source,p,0,ivec2(0,-1)).rgb, h=texelFetchOffset(source,p,0,ivec2(1,-1)).rgb;
+    dst[2*y*pitch+x]=packUnorm4x8(vec4(luma(a),luma(b),luma(c),luma(d)));
+    dst[(2*y+1)*pitch+x]=packUnorm4x8(vec4(luma(e),luma(f),luma(g),luma(h)));
+    dst[(rows+y)*pitch+x]=packUnorm4x8(vec4(chroma((a+b+e+f)*.25),chroma((c+d+g+h)*.25)));
+})gl";
+
+class V4L2Encoder final : public PocketXRVideoEncoder {
+    struct Slot {
+        GLuint storage=0;
+        AHardwareBuffer *buffer=nullptr;
+        bool queued=false;
+        int64_t pts=0,submitted_ns=0;
+        unsigned frame=0;
+        ~Slot() { if(buffer) AHardwareBuffer_release(buffer); }
+    } buffers[2][slots];
+    EGLDisplay display=EGL_NO_DISPLAY;
+    EGLContext context=EGL_NO_CONTEXT;
+    EGLSurface surface=EGL_NO_SURFACE;
+    GLuint rgba=0,fbo=0,program=0;
+    Config config;
+    Fd channel;
+    std::thread output;
+    mutable std::mutex mutex;
+    std::condition_variable changed;
+    std::string failure;
+    Kind rate=Applied;
+    bool force[2]{},finished=false,done=false;
+    unsigned pending[2]{};
+    Statistics stats{};
+    std::ofstream video[2],journal[2];
+    uint64_t offset[2]{};
+    const PocketXRCodecHooks &hooks;
+
+    void setup_gl() {
+        display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        EGLConfig cfg{}; EGLint count=0;
+        const EGLint attrs[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT|EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT_KHR,
+            EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+        require(eglInitialize(display,nullptr,nullptr) && eglChooseConfig(display,attrs,&cfg,1,&count) && count,"No EGL pbuffer config");
+        const EGLint ctx[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+        const EGLint pbuffer[]={EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE};
+        context=eglCreateContext(display,cfg,EGL_NO_CONTEXT,ctx);
+        surface=eglCreatePbufferSurface(display,cfg,pbuffer);
+        require(context && surface,"Cannot create V4L2 GL context");
+        with_context([&]{
+            GLuint cs=shader(GL_COMPUTE_SHADER,convert);
+            program=glCreateProgram(); glAttachShader(program,cs); glLinkProgram(program); glDeleteShader(cs);
+            GLint linked=0; glGetProgramiv(program,GL_LINK_STATUS,&linked);
+            require(linked,"NV12 compute shader link failed");
+            glGenTextures(1,&rgba); glBindTexture(GL_TEXTURE_2D,rgba);
+            glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,config.width,config.height);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+            glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,rgba,0);
+            require(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE && !glGetError(),"V4L2 render target unavailable");
+        });
+    }
+    void allocate(const Message &layout) {
+        const auto stride=layout.frame,rows=layout.flags;
+        require(layout.kind==Layout && stride>=config.width && !(stride%4) && rows>=config.height &&
+            rows<=4096 && uint64_t(stride)*rows*3/2<=layout.bytes && layout.bytes<=max_bytes,"Invalid NV12 layout");
+        auto native=reinterpret_cast<PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC>(eglGetProcAddress("eglGetNativeClientBufferANDROID"));
+        auto storage=reinterpret_cast<PFNGLBUFFERSTORAGEEXTERNALEXTPROC>(eglGetProcAddress("glBufferStorageExternalEXT"));
+        require(native && storage,"Missing external buffer extensions");
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program,"pitch"),stride/4);
+        glUniform1i(glGetUniformLocation(program,"rows"),rows);
+        for(auto &eye:buffers) for(auto &slot:eye) {
+            AHardwareBuffer_Desc desc{};
+            desc.width=layout.bytes; desc.height=desc.layers=1; desc.format=AHARDWAREBUFFER_FORMAT_BLOB;
+            desc.usage=AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER|AHARDWAREBUFFER_USAGE_CPU_READ_RARELY;
+            require(!AHardwareBuffer_allocate(&desc,&slot.buffer),"Cannot allocate GPU NV12 buffer");
+            glGenBuffers(1,&slot.storage); glBindBuffer(GL_SHADER_STORAGE_BUFFER,slot.storage);
+            storage(GL_SHADER_STORAGE_BUFFER,0,layout.bytes,native(slot.buffer),0);
+            require(!glGetError(),"Cannot import GPU NV12 buffer");
+            require(!AHardwareBuffer_sendHandleToUnixSocket(slot.buffer,channel.value),"Cannot send DMA-BUF to helper");
+        }
+    }
+    void drain() {
+        try {
+            std::vector<uint8_t> bytes;
+            for(;;) {
+                auto m=next(channel.value);
+                if(m.kind==Done) {
+                    std::lock_guard lock(mutex);
+                    done=true; changed.notify_all(); return;
+                }
+                if(m.kind==Applied || m.kind==Rejected) {
+                    std::lock_guard lock(mutex);
+                    rate=m.kind; changed.notify_all(); continue;
+                }
+                require(m.eye<2 && m.slot<slots,"Invalid V4L2 slot");
+                auto &slot=buffers[m.eye][m.slot];
+                if(m.kind==Release) {
+                    std::lock_guard lock(mutex);
+                    slot.queued=false; changed.notify_all(); continue;
+                }
+                require(m.kind==Encoded && m.bytes && m.bytes<=max_bytes,"Invalid V4L2 output");
+                bytes.resize(m.bytes); receive(channel.value,bytes.data(),m.bytes);
+                const auto end=timestamp();
+                {
+                    std::lock_guard lock(mutex);
+                    if(!slot.pts || slot.pts!=m.pts || slot.frame!=m.frame) {
+                        ++stats.unmatched[m.eye]; throw std::runtime_error("V4L2 output does not match input");
+                    }
+                    slot.pts=0; --pending[m.eye]; ++stats.output[m.eye]; changed.notify_all();
+                }
+                if(hooks.encoded) hooks.encoded({int(m.eye),int(m.frame),m.pts,m.pts*1000,end,m.flags,bytes.data(),m.bytes});
+                if(video[m.eye].is_open()) {
+                    video[m.eye].write(reinterpret_cast<const char *>(bytes.data()),m.bytes);
+                    journal[m.eye]<<"{\"frame\":"<<m.frame<<",\"pts_us\":"<<m.pts<<",\"received_ns\":"<<end
+                        <<",\"offset\":"<<offset[m.eye]<<",\"bytes\":"<<m.bytes<<",\"flags\":"<<m.flags<<"}\n";
+                    offset[m.eye]+=m.bytes;
+                    require(video[m.eye] && journal[m.eye],"V4L2 capture write failed");
+                }
+            }
+        } catch(const std::exception &e) {
+            std::lock_guard lock(mutex);
+            failure=e.what(); changed.notify_all();
+            __android_log_print(ANDROID_LOG_WARN,"PocketXRV4L2","Output: %s",e.what());
+        }
+    }
+    int available(unsigned eye) const {
+        if(pending[eye]>=3) return -1;
+        for(unsigned i=0;i<slots;++i) if(!buffers[eye][i].queued && !buffers[eye][i].pts) return int(i);
+        return -1;
+    }
+public:
+    V4L2Encoder(const pocketxr_stream_profile &p,const PocketXRCodecHooks &observer,bool hevc)
+        :config{.width=uint32_t(p.eye_width),.height=uint32_t(p.eye_height),.hz=uint32_t(p.refresh_hz),
+                .mbps=uint32_t(p.total_bitrate_mbps),.seconds=uint32_t(p.keyframe_seconds),.hevc=hevc},hooks(observer) {}
+    void start(const std::string &directory) {
+        require(config.valid(),"V4L2 settings out of range");
+        setup_gl();
+        {
+            int pair[2];
+            require(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair),"V4L2 socketpair failed");
+            channel.value=pair[0]; Fd remote; remote.value=pair[1];
+            timeouts(channel.value,3000);
+            require(launch_v4l2_helper(remote.value),"PocketXR rejected the V4L2 helper request");
+        }
+        transfer(channel.value,&config,sizeof(config));
+        auto layout=next(channel.value);
+        with_context([&]{allocate(layout);});
+        require(next(channel.value).kind==Ready,"V4L2 helper did not start both eyes");
+        if(!directory.empty()) for(int i=0;i<2;++i) {
+            auto base=directory+"/eye-"+std::to_string(i);
+            video[i].open(base+(config.hevc?".hevc":".h264"),std::ios::binary);
+            journal[i].open(base+"-packets.jsonl");
+            require(video[i] && journal[i],"Cannot open V4L2 capture files");
+        }
+        timeouts(channel.value,500);
+        timeval idle{32,0};
+        require(!setsockopt(channel.value,SOL_SOCKET,SO_RCVTIMEO,&idle,sizeof(idle)),"V4L2 receive timeout setup");
+        output=std::thread([this]{drain();});
+    }
+    ~V4L2Encoder() override {
+        finish();
+        if(surface) eglDestroySurface(display,surface);
+        if(context) eglDestroyContext(display,context);
+    }
+    void with_context(const std::function<void()> &operation) override {
+        require(eglMakeCurrent(display,surface,surface,context),"Cannot bind V4L2 context");
+        try { operation(); }
+        catch(...) { glFinish(); eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT); throw; }
+        eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+    }
+    bool can_submit(int) const override {
+        std::lock_guard lock(mutex);
+        if(!failure.empty()) throw EncoderDisconnected(failure);
+        // Bound the wait even if a hung helper keeps the socket open. A
+        // completed picture and a released DMA slot are separate events.
+        const auto now=timestamp();
+        for(const auto &eye:buffers) for(const auto &slot:eye)
+            if((slot.queued || slot.pts) && now-slot.submitted_ns>1'000'000'000)
+                throw EncoderDisconnected("V4L2 failed to return a buffer within one second");
+        return available(0)>=0 && available(1)>=0;
+    }
+    void submit(int frame,const std::function<void(int)> &draw) override {
+        Message messages[2];
+        {
+            std::unique_lock lock(mutex);
+            if(!changed.wait_for(lock,1s,[&]{return !failure.empty() || (available(0)>=0 && available(1)>=0);}))
+                throw EncoderDisconnected("V4L2 input timeout");
+            if(!failure.empty()) throw EncoderDisconnected(failure);
+            for(unsigned i=0;i<2;++i) messages[i]={Frame,i,unsigned(available(i)),unsigned(frame),force[i]};
+        }
+        with_context([&]{
+            for(auto &m:messages) {
+                glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+                glViewport(0,0,config.width,config.height);
+                draw(m.eye);
+                m.pts=timestamp()/1000;
+                glBindFramebuffer(GL_FRAMEBUFFER,0);
+                glUseProgram(program); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D,rgba);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,buffers[m.eye][m.slot].storage);
+                glDispatchCompute((config.width+63)/64,(config.height+15)/16,1);
+                glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT|GL_BUFFER_UPDATE_BARRIER_BIT);
+            }
+            // The driver consumes DMA-BUFs without an EGL fence. Synchronize
+            // both GPU writes together and keep the CPU off the pixel path.
+            glFinish();
+            if(glGetError()) throw EncoderDisconnected("GPU NV12 conversion failed");
+        });
+        for(auto &m:messages) {
+            {
+                std::lock_guard lock(mutex);
+                auto &slot=buffers[m.eye][m.slot];
+                slot.queued=true; slot.pts=m.pts; slot.frame=m.frame;
+                slot.submitted_ns=timestamp();
+                ++pending[m.eye]; ++stats.submitted[m.eye]; force[m.eye]=false;
+            }
+            try { post(channel.value,m); }
+            catch(const std::exception &e) { throw EncoderDisconnected(e.what()); }
+        }
+    }
+    bool request_keyframe(unsigned eye) override {
+        if(eye>=2 || finished) return false;
+        force[eye]=true; return true;
+    }
+    int64_t swap_wait_ns(int) const override { return 0; }
+    RateUpdate set_total_bitrate(int mbps) override {
+        if(finished || mbps<10 || mbps>200) return RateUpdate::Rejected;
+        std::unique_lock lock(mutex);
+        rate=Rate;
+        lock.unlock();
+        try { post(channel.value,{Rate,0,0,0,0,unsigned(mbps)}); }
+        catch(const std::exception &e) { throw EncoderDisconnected(e.what()); }
+        lock.lock();
+        if(!changed.wait_for(lock,500ms,[&]{return rate!=Rate || !failure.empty();}))
+            throw EncoderDisconnected("V4L2 bitrate acknowledgement timeout");
+        if(!failure.empty()) throw EncoderDisconnected(failure);
+        return rate==Applied?RateUpdate::Applied:RateUpdate::Rejected;
+    }
+    bool finish(bool disconnected=false) override {
+        if(!finished && output.joinable()) {
+            try {
+                post(channel.value,{Stop});
+                std::unique_lock lock(mutex);
+                changed.wait_for(lock,disconnected?50ms:1500ms,[&]{return done || !failure.empty();});
+            } catch(...) {}
+            shutdown(channel.value,SHUT_RDWR);
+            output.join();
+            for(int i=0;i<2;++i) stats.eos[i]=done && stats.submitted[i]==stats.output[i] && !stats.unmatched[i];
+        }
+        finished=true;
+        return stats.eos[0] && stats.eos[1];
+    }
+    Statistics statistics() const override { return stats; }
+};
+}
+std::unique_ptr<PocketXRVideoEncoder> create_v4l2_encoder(const pocketxr_stream_profile &profile,
+    const PocketXRCodecHooks &hooks,const std::string &directory,bool hevc) {
+    auto encoder=std::make_unique<V4L2Encoder>(profile,hooks,hevc);
+    encoder->start(directory);
+    return encoder;
+}
+}

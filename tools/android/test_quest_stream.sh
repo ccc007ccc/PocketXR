@@ -5,12 +5,15 @@ umask 077
 cd "$(dirname "$0")/../.."
 image_check=false
 if [ "${1:-}" = --images ]; then image_check=true; shift; fi
-if [ "$#" -ne 7 ] && [ "$#" -ne 8 ]; then
-    echo "Usage: $0 [--images] adb-serial phone-ipv4 openxr|vrapi scale-percent hz mbps seconds [auto|hevc|avc|av1]" >&2
+if [ "$#" -lt 7 ] || [ "$#" -gt 9 ]; then
+    echo "Usage: $0 [--images] adb-serial phone-ipv4 openxr|vrapi scale-percent hz mbps seconds [auto|hevc|avc|av1] [auto|mediacodec|v4l2]" >&2
     exit 2
 fi
 serial=$1; phone=$2; api=$3; scale=$4; hz=$5; mbps=$6; duration=$7
 case "${8:-auto}" in auto) codec=0 ;; hevc) codec=1 ;; avc) codec=2 ;; av1) codec=4 ;; *) exit 2 ;; esac
+case "${9:-auto}" in auto) encoder=0 ;; mediacodec) encoder=1 ;; v4l2) encoder=2 ;; *) exit 2 ;; esac
+case "${CHANGE_RATE:-false}" in true|false) ;; *) exit 2 ;; esac
+case "${EXPECT_RECOVERY:-false}" in true|false) ;; *) exit 2 ;; esac
 case "$phone" in ''|*[!0-9.]*) exit 2 ;; esac
 case "$api" in openxr|vrapi) ;; *) exit 2 ;; esac
 case "$hz" in 72|80|90|120) ;; *) exit 2 ;; esac
@@ -41,7 +44,7 @@ latest() {
     su -c "ls -td /data/user/0/org.pocketxr.scene/files/runs/offscreen-$api-* 2>/dev/null | head -1"
 }
 previous=$(latest)
-args="-e stream wivrn -e codec $codec -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
+args="-e stream wivrn -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
 timeout -k 3 "$((duration+70))" su -c "am instrument -w -r $args org.pocketxr.scene.test/org.pocketxr.test.OffscreenRunner" > "$output/checks.txt" 2>&1 &
 runner=$!
 cleanup_quest_trial() {

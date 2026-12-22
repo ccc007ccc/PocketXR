@@ -7,6 +7,7 @@
 #include "layer_program.h"
 #include "surface_client.h"
 #include "codec_probe.h"
+#include "v4l2_encoder.h"
 #include "util/comp_layer_accum.h"
 #include "util/comp_swapchain.h"
 #include "math/m_api.h"
@@ -106,7 +107,7 @@ struct SourceFence {
             wait_ns=now_ns()-start;
         }
     }
-    void wait(PocketXRSurfaceEncoder &encoder) {
+    void wait(PocketXRVideoEncoder &encoder) {
         if(sync==EGL_NO_SYNC) return;
         const auto start=now_ns();
         if(eglClientWaitSync(display,sync,0,EGL_FOREVER)!=EGL_CONDITION_SATISFIED)
@@ -124,7 +125,10 @@ class Renderer {
     std::unique_ptr<PhonePreview> preview;
     PreviewPacing preview_pacing;
     pocketxr::Keyframes keyframes;
-    std::unique_ptr<PocketXRSurfaceEncoder> encoder;
+    std::unique_ptr<PocketXRVideoEncoder> encoder;
+    bool v4l2=false, v4l2_failed=false, reserved=false;
+    int requested_backend=0;
+    const char *encoder_name() const { return v4l2?"v4l2":"mediacodec"; }
     std::unique_ptr<pocketxr::SurfaceClient> producer;
     bool local_only=false;
     int64_t last_producer_failure_ns=0;
@@ -282,9 +286,26 @@ public:
             };
         }
         const auto selected=pocketxr_video_encoder();
-        encoder = std::make_unique<PocketXRSurfaceEncoder>(profile.eye_width,profile.eye_height,profile.refresh_hz,
+        requested_backend=profile.encoder_backend;
+        v4l2=false;
+        if(requested_backend==2 && !v4l2_failed) {
+            try {
+                require(layout==PocketXRVideoLayout::IndependentEyes,"Packed stereo requires MediaCodec");
+                require(selected.codec==pocketxr::Codec::HEVC || selected.codec==pocketxr::Codec::AVC,
+                    "Negotiated codec requires MediaCodec");
+                encoder=pocketxr::create_v4l2_encoder(profile,hooks,segment_directory,selected.codec==pocketxr::Codec::HEVC);
+                v4l2=true;
+            } catch(const std::exception &e) {
+                v4l2_failed=true;
+                __android_log_print(ANDROID_LOG_WARN,"PocketXRV4L2","Using MediaCodec: %s",e.what());
+            }
+        }
+        if(!encoder) encoder=std::make_unique<PocketXRSurfaceEncoder>(eye_width,eye_height,refresh_hz,
             &hooks,segment_directory.empty()?nullptr:segment_directory.c_str(),bitrate_mbps*500000,
             layout==PocketXRVideoLayout::SideBySide,profile.keyframe_seconds,selected.mime(),selected.name.c_str());
+        pocketxr_encoder_backend(v4l2?2:1);
+        __android_log_print(ANDROID_LOG_INFO,"PocketXRRuntime","requested_encoder=%d encoder_backend=%s mime=%s",
+            requested_backend,encoder_name(),selected.mime());
         rejected_mbps=0;
         last_single_projection=last_submission_ns=0;
         pocketxr_encoder_bitrate(bitrate_mbps,0);
@@ -299,7 +320,7 @@ public:
         });
         if(!directory.empty()) {
             std::ofstream metadata(directory+"/active-backend.json");
-            metadata<<"{\"active_codec\":"<<bit(selected.codec)<<",\"backend\":\""<<backend_name<<"\",\"layout\":\""
+            metadata<<"{\"requested_encoder\":"<<requested_backend<<",\"encoder_backend\":\""<<encoder_name()<<"\",\"active_codec\":"<<bit(selected.codec)<<",\"backend\":\""<<backend_name<<"\",\"layout\":\""
                 <<(layout==PocketXRVideoLayout::SideBySide?"side_by_side":"independent_eyes")
                 <<"\",\"eye_width\":"<<eye_width<<",\"eye_height\":"<<eye_height
                 <<",\"refresh_hz\":"<<refresh_hz<<",\"capture_segment\":\""
@@ -316,7 +337,8 @@ public:
             <<"\",\"first_frame\":"<<segment_first_frame<<",\"frames\":"<<frames-segment_first_frame
             <<",\"eye_width\":"<<eye_width<<",\"eye_height\":"<<eye_height
             <<",\"refresh_hz\":"<<refresh_hz<<",\"end_bitrate_mbps\":"<<bitrate_mbps
-            <<",\"encoder_completed\":"<<(success?"true":"false")<<",\"streams\":[";
+            <<",\"encoder_completed\":"<<(success?"true":"false")<<",\"requested_encoder\":"<<requested_backend
+            <<",\"encoder_backend\":\""<<encoder_name()<<"\",\"streams\":[";
         for(int index=0;index<(layout==PocketXRVideoLayout::SideBySide?1:2);++index) {
             if(index) result<<',';
             result<<"{\"submitted\":"<<stats.submitted[index]<<",\"output\":"<<stats.output[index]
@@ -332,9 +354,21 @@ public:
             glUseProgram(0);
             for (auto &p : programs) { glDeleteProgram(p.id); p = {}; }
         });
-        textures.clear();encoder.reset();pocketxr_encoder_bitrate(0,0);
+        textures.clear();encoder.reset();pocketxr_encoder_backend(0);pocketxr_encoder_bitrate(0,0);
     }
     void render(const SourceFrame &frame) {
+        reserved=false;
+        try { render_frame(frame); }
+        catch(const pocketxr::EncoderDisconnected &e) {
+            __android_log_print(ANDROID_LOG_WARN,"PocketXRV4L2","Switching to MediaCodec: %s",e.what());
+            v4l2_failed=true;
+            close_encoder(true);
+            // Never reuse an ID whose pose has already been sent to the transport.
+            if(reserved) ++frames;
+            pocketxr_note_skipped_frame();
+        }
+    }
+    void render_frame(const SourceFrame &frame) {
         const bool offline=pocketxr_offline_test();
         if(!offline && !pocketxr_stream_connected()) {close_encoder();return;}
         if(!offline && frame.generation!=pocketxr_stream_generation()) return;
@@ -411,6 +445,7 @@ public:
             pocketxr_note_skipped_frame();
             return;
         }
+        reserved=!offline;
         if(!offline) keyframes.before_submit(static_cast<int>(frames),now,[&](unsigned stream) {
             return encoder->request_keyframe(stream);
         });
@@ -419,7 +454,7 @@ public:
         bool copy=false;
         SourceFence fence;
         if(producer) {
-            if(!producer->submit(*encoder,static_cast<int>(frames),projection,fence.wait_ns)) {
+            if(!producer->submit(static_cast<PocketXRSurfaceEncoder &>(*encoder),static_cast<int>(frames),projection,fence.wait_ns)) {
                 // Recreate both surfaces together. Try the replacement process
                 // once, then stay local if it also dies in quick succession.
                 local_only=last_producer_failure_ns && now-last_producer_failure_ns<30'000'000'000LL;
@@ -433,7 +468,8 @@ public:
                 return;
             }
         } else encoder->submit(static_cast<int>(frames), [&](int eye) {
-            glBindFramebuffer(GL_FRAMEBUFFER, 0); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST);
+            if(!v4l2) glBindFramebuffer(GL_FRAMEBUFFER,0);
+            glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST);
             if(layout==PocketXRVideoLayout::SideBySide) {glEnable(GL_SCISSOR_TEST);glScissor(eye*eye_width,0,eye_width,eye_height);}
             glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
             for (uint32_t i = 0; i < layers.layer_count; ++i) {

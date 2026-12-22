@@ -17,13 +17,18 @@ class OffscreenRunner : OffscreenSuite() {
     private var highResolution = false
     private var remote: RemoteVideo? = null
     private var imageCheck = false
+    private var expectRecovery = false
 
     override fun onCreate(arguments: Bundle?) {
         if (arguments?.getString("stream") == "wivrn") {
             imageCheck = arguments.getString("image_check") == "true"
+            expectRecovery = arguments.getString("expect_recovery") == "true"
             fun parameter(key: String) = checkNotNull(arguments.getString(key)?.toIntOrNull()) { key }
             remote = RemoteVideo(parameter("render_scale"), parameter("hz"), parameter("mbps"), parameter("seconds"),
-                arguments.getString("codec", "0").toInt()).also {
+                arguments.getString("codec", "0").toInt(), arguments.getString("encoder","0").toInt(),
+                arguments.getString("change_rate")=="true").also {
+                require(it.encoder in 0..2 && (!it.changeRate || (it.seconds>=7 && it.mbps!=40)))
+                require(!expectRecovery || (it.encoder==2 && !it.changeRate && it.seconds>=7))
                 require(it.scale in 50..250 && it.hz in listOf(72, 80, 90, 120) &&
                     it.mbps in 10..200 && it.seconds in 3..120 && it.codec in listOf(0,1,2,4))
             }
@@ -257,12 +262,29 @@ class OffscreenRunner : OffscreenSuite() {
                         val codec=JSONObject(File(folder,"active-backend.json").readText()).getInt("active_codec")
                         if(video!=null) {
                             check(video.codec==0 || codec==video.codec) { "Requested "+video.codec+", negotiated "+codec }
-                            check(settings.targets==listOf(video.mbps)) { "Unexpected bitrate targets "+settings.targets }
+                            val targets=if(video.changeRate) listOf(video.mbps,40,video.mbps) else listOf(video.mbps)
+                            check(settings.targets==targets) { "Unexpected bitrate targets "+settings.targets }
+                            val summary=JSONObject(File(folder,"encoder-summary.json").readText())
+                            val expected=if(video.encoder==2 && codec!=4) "v4l2" else "mediacodec"
+                            check(summary.getInt("requested_encoder")==video.encoder &&
+                                summary.getString("encoder_backend")==expected) { summary.toString() }
                         }
                         val suffix=mapOf(1 to "hevc",2 to "h264",4 to "obu").getValue(codec)
                         for (eye in 0..1) check(File(folder, "eye-$eye.$suffix").length() > 0)
                         val compositor = JSONObject(File(folder, "compositor-summary.json").readText())
-                        check(compositor.getBoolean("encoder_completed") && compositor.getInt("projection_frames") > 0)
+                        check(compositor.getInt("projection_frames") > 0)
+                        if (expectRecovery) {
+                            // The interrupted segment must stay visible in the integrity report.
+                            val segments=compositor.getJSONArray("segments")
+                            check(segments.length()==2 && segments.getJSONObject(0).getString("encoder_backend")=="v4l2")
+                            val recovered=segments.getJSONObject(1)
+                            check(recovered.getString("encoder_backend")=="mediacodec" &&
+                                recovered.getBoolean("encoder_completed") && recovered.getInt("frames")>30)
+                            check((0 until settings.samples.length()).any {
+                                val sample=settings.samples.getJSONObject(it)
+                                sample.optInt("active_encoder")==1 && sample.optInt("client_fps")>0
+                            })
+                        } else check(compositor.getBoolean("encoder_completed"))
                     } else check(folder.walk().none { it.extension in setOf("hevc", "h264", "obu", "ppm", "jsonl") })
                     if (trial != null) {
                         val wake = JSONObject(File(folder, "wake-summary.json").readText())

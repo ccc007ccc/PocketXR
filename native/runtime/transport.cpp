@@ -33,7 +33,7 @@ std::atomic<uint64_t> encoded_frames{},encoded_bytes{},encode_time_us{};
 std::atomic<uint64_t> app_deliveries{},fresh_projections{},reused_projections{};
 std::atomic<uint64_t> swap_peak_ns{},fence_peak_ns{},skipped_frames{};
 std::atomic<uint64_t> broker_replies{};
-std::atomic<int> encoder_target{},rejected_target{};
+std::atomic<int> encoder_target{},rejected_target{},active_encoder{};
 std::jthread telemetry;
 std::condition_variable_any telemetry_wake;
 std::mutex telemetry_mutex;
@@ -44,7 +44,7 @@ std::shared_ptr<PocketXRStreamBackend> stream;
 std::shared_ptr<PocketXRStreamBackend> probe;
 struct ProbeConfig {
     PocketXRBackendConfig backend;
-    int protocol, deadzone, scale, video_codec;
+    int protocol, deadzone, scale, video_codec, encoder_backend;
     bool operator==(const ProbeConfig &) const = default;
 };
 ProbeConfig probe_config{};
@@ -123,6 +123,8 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     write("fresh_fps",std::lround(fresh*1.0e9/ns));
                     write("reuse_fps",std::lround(reused*1.0e9/ns));
                     write("active_codec",bit(backend->video_encoder().codec));
+                    write("active_encoder",active_encoder.load());
+                    write("requested_encoder",p.encoder_backend);
                     write("encoder_target",encoder_target.load());
                     write("rejected_target",rejected_target.load());
                     write("preview_mode",phone.mode);
@@ -272,6 +274,7 @@ std::string files_directory(const xrt_instance_info *info) {
 }
 }
 
+void pocketxr_encoder_backend(int backend) { active_encoder=backend; }
 void pocketxr_encoder_bitrate(int active,int rejected) {
     encoder_target=active;
     rejected_target=rejected;
@@ -327,7 +330,7 @@ void pocketxr_start_stream(const xrt_instance_info *info) {
     config.game_audio=profile.game_audio;config.headset_mic=profile.headset_mic;
     config.eye_width=profile.eye_width;config.eye_height=profile.eye_height;config.refresh_hz=profile.refresh_hz;
     config.total_bitrate_mbps=profile.total_bitrate_mbps;config.pairing_pin=pin?pin:"";
-    ProbeConfig current_config{config,profile.backend,profile.stick_deadzone,profile.render_scale_percent,profile.video_codec};
+    ProbeConfig current_config{config,profile.backend,profile.stick_deadzone,profile.render_scale_percent,profile.video_codec,profile.encoder_backend};
     if(probe && probe->connected() && probe->name()=="wivrn" && current_config==probe_config) {
         created=std::move(probe);
         __android_log_print(ANDROID_LOG_INFO,"PocketXRStream","Reused initial VrApi probe connection");

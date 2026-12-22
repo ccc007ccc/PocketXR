@@ -8,6 +8,7 @@
 class PocketXRSurfaceEncoder;
 struct comp_layer;
 namespace pocketxr {
+bool launch_v4l2_helper(int pipe);
 // One outstanding pair, sent directly from the render worker. The registered
 // Android application owns the two EGL window surfaces, never the codecs.
 class SurfaceClient {
