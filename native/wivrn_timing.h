@@ -6,6 +6,56 @@
 #include <utility>
 
 namespace pocketxr {
+// Serialized by the session mutex. Keep space for encoder outputs already
+// in flight while a large picture is being sent. Once packets leave the
+// socket, use frame assembly reports to detect a backlog in the Wi-Fi path.
+class DeliveryWindow {
+    struct Eye {
+        int latest=-1, acknowledged=-1;
+        int64_t progress=0;
+    } eyes[2];
+    int sending=-1;
+    int64_t last_input=0;
+    struct Submission { int frame=-1; int64_t time=0; };
+    std::array<Submission,4> submitted{};
+public:
+    void start(unsigned eye,int frame,int64_t now) {
+        auto &e=eyes[eye];
+        if(e.latest==e.acknowledged) e.progress=now;
+        e.latest=sending=frame;
+    }
+    void finish() { sending=-1; }
+    void received(unsigned eye,uint64_t frame,int64_t now) {
+        auto &e=eyes[eye];
+        if(frame<=INT32_MAX && int(frame)>e.acknowledged && int(frame)<=e.latest) {
+            e.acknowledged=int(frame);
+            e.progress=now;
+        }
+    }
+    bool admit(int frame,int64_t now,size_t queued,size_t limit) {
+        // Skip before encoding, without advancing the wire ID or breaking a
+        // reference chain. Keep probing if feedback is late or goes missing.
+        if(last_input && now-last_input<75'000'000) {
+            if(queued>=limit || (sending>=0 && frame-sending>int(limit))) return false;
+            // Reserve space for both eyes even if a large IDR is still in
+            // the codec. Allow short bursts on fast displays.
+            const int oldest=frame-int(limit);
+            const auto &slot=submitted[unsigned(oldest)%submitted.size()];
+            for(const auto &e:eyes) {
+                if(oldest>e.latest && slot.frame==oldest && now-slot.time>=32'000'000 &&
+                   now-slot.time<75'000'000) return false;
+                // Probe at least every 42 ms during an assembly stall. A
+                // missing feedback channel must not throttle video forever.
+                if(e.acknowledged>=0 && e.latest-e.acknowledged>=3 && now-last_input<42'000'000 &&
+                   now-e.progress>=45'000'000 && now-e.progress<250'000'000) return false;
+            }
+        }
+        submitted[unsigned(frame)%submitted.size()]={frame,now};
+        last_input=now;
+        return true;
+    }
+};
+
 // A delayed control reply should not move every pose and video timestamp.
 // Use the median offset among the quickest recent round trips. A rolling
 // window follows drift without accumulating a session's worth of samples.

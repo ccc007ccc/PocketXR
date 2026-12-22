@@ -84,7 +84,7 @@ class PeerSession {
     PocketXRRemoteCallbacks callbacks;
     std::atomic<bool> live{true};
     std::atomic<bool> time_synced{false};
-    std::atomic<bool> request_keyframe{false};
+    std::atomic<unsigned> keyframe_requests{0};
     std::atomic<int64_t> offset{0};
     std::atomic<int64_t> last_rtt{0};
     std::atomic<uint64_t> tracking_count{0}, input_count{0}, feedback_count{0}, displayed_count{0}, sent_count{0}, dropped_count{0};
@@ -102,6 +102,8 @@ class PeerSession {
     std::array<int64_t,2> last_keyframe{-1,-1};
     std::array<size_t,2> queued{};
     PocketXRStreamMetrics timings{};
+    pocketxr::DeliveryWindow delivery;
+    uint64_t network_skips=0;
     pocketxr::ClockOffset clock_offset;
     pocketxr::DisplayTiming display_timing;
     int64_t last_display=0;
@@ -182,12 +184,14 @@ class PeerSession {
             auto &previous=entry->second;
             const auto &f=*feedback;
             if(f.stream_index<2) {
+                if(!previous.received_last_packet && f.received_last_packet>0)
+                    delivery.received(f.stream_index,f.frame_index,now_ns());
                 // The client sends multiple reports per picture, including
                 // repeat displays. Sample each stage only on its first report.
                 if(first && !f.sent_to_decoder && !f.received_last_packet &&
                     f.frame_index<=INT32_MAX && int64_t(f.frame_index)>=last_keyframe[f.stream_index]) {
                     ++timings.loss_events;
-                    request_keyframe=true;
+                    keyframe_requests.fetch_or(1u<<f.stream_index);
                 }
                 if(!previous.received_last_packet) sample(timings.network_ns,f.send_begin,f.received_last_packet);
                 if(!previous.received_from_decoder)
@@ -268,6 +272,7 @@ class PeerSession {
         std::array<Shard,batch_size> shards{};
         size_t count=0;
         for (size_t position=0,part=0; position<frame.bytes.size(); ++part) {
+            if(!count && (!live || cancellation)) return;
             auto &shard=shards[count];
             shard.view_info.reset();
             if(position==0) shard.view_info=frame.views;
@@ -293,6 +298,7 @@ class PeerSession {
         }
         const auto end=now_ns();
         std::lock_guard lock(mutex);
+        delivery.finish();
         sample(timings.queue_ns,frame.queued,begin);
         sample(timings.send_ns,begin,end);
         ++sent_count;
@@ -308,6 +314,7 @@ class PeerSession {
                     if (pending.empty()) continue;
                     frame=std::move(pending.front()); pending.pop_front();
                     --queued[frame.eye];
+                    delivery.start(frame.eye,frame.index,now_ns());
                 }
                 send_frame(frame);
                 changed.notify_all();
@@ -445,6 +452,11 @@ public:
     bool begin_frame(int index, const Views& application_views) {
         if (!live || cancellation || !time_synced) return false;
         std::lock_guard lock(mutex);
+        if(stream.get_fd()>=0 && !delivery.admit(index,now_ns(),std::max(queued[0],queued[1]),
+                                                 std::clamp<size_t>(callbacks.video_queue,1,4))) {
+            ++network_skips;
+            return false;
+        }
         Views views=application_views;
         views.display_time=display_timing.target(index,views.display_time+offset.load(),frame_period());
         frame_views[index]=std::move(views);
@@ -452,7 +464,7 @@ public:
         return true;
     }
     bool healthy() const { return live && !cancellation; }
-    bool take_keyframe_request() { return request_keyframe.exchange(false); }
+    unsigned take_keyframe_request() { return keyframe_requests.exchange(0); }
     uint64_t video_drops() const { return dropped_count.load(std::memory_order_relaxed); }
     PocketXRStreamMetrics metrics() const {
         std::lock_guard lock(mutex);
@@ -501,7 +513,7 @@ public:
         auto &waiting=waiting_for_idr[packet.eye];
         auto view=frame_views.find(packet.frame);
         if (view==frame_views.end()) {
-            ++dropped_count; waiting=true; request_keyframe=true; return;
+            ++dropped_count; waiting=true; keyframe_requests.fetch_or(1u<<packet.eye); return;
         }
         // The two video streams have independent reference chains. Keep already
         // queued pictures intact and suppress dependent pictures on the lost eye.
@@ -515,12 +527,14 @@ public:
             depth-=removed;
         }
         if (depth>=limit) {
-            ++dropped_count; waiting=true; request_keyframe=true; return;
+            ++dropped_count; waiting=true; keyframe_requests.fetch_or(1u<<packet.eye); return;
         }
         waiting=false;
         Frame frame{packet.eye,packet.frame,packet.encode_begin_ns,packet.encode_end_ns,now_ns(),view->second,{}};
         if (key) {
             last_keyframe[packet.eye]=packet.frame;
+            // An IDR already queued for this eye covers any unconsumed loss.
+            keyframe_requests.fetch_and(~(1u<<packet.eye));
             frame.bytes.reserve(configuration[packet.eye].size()+packet.bytes);
             frame.bytes=configuration[packet.eye];
         }
@@ -549,7 +563,7 @@ public:
         int64_t p95=rtts.empty() ? -1 : rtts[(rtts.size()-1)*95/100];
         result<<"{\"tracking_packets\":"<<tracking_count<<",\"input_values\":"<<input_count
               <<",\"feedback_packets\":"<<feedback_count<<",\"displayed_feedback\":"<<displayed_count
-              <<",\"video_frames_sent\":"<<sent_count<<",\"queue_drops\":"<<dropped_count
+              <<",\"video_frames_sent\":"<<sent_count<<",\"queue_drops\":"<<dropped_count<<",\"network_skips\":"<<network_skips
               <<",\"pending_video_frames\":"<<pending.size()<<",\"clock_offset_ns\":"<<offset
               <<",\"queue_ns\":"<<timings.queue_ns<<",\"send_ns\":"<<timings.send_ns
               <<",\"network_ns\":"<<timings.network_ns<<",\"loss_events\":"<<timings.loss_events
@@ -696,8 +710,8 @@ void PocketXRStream::encoded(const PocketXRCodecPacket& packet) {
     // creates fresh encoders and can negotiate a different bitstream.
     if (impl->is_connected) if (auto peer=impl->current()) peer->encoded(packet);
 }
-bool PocketXRStream::take_keyframe_request() {
-    auto peer=impl->current(); return peer && peer->take_keyframe_request();
+unsigned PocketXRStream::take_keyframe_request() {
+    auto peer=impl->current(); return peer ? peer->take_keyframe_request() : 0;
 }
 uint64_t PocketXRStream::video_drops() const {
     auto peer=impl->current(); return peer ? peer->video_drops() : 0;

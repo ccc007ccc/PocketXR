@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime_bridge.h"
+#include "keyframes.h"
 #include "transport.h"
 #include "profile.h"
 #include "preview.h"
@@ -122,8 +123,7 @@ class Renderer {
     PocketXRCodecHooks hooks;
     std::unique_ptr<PhonePreview> preview;
     PreviewPacing preview_pacing;
-    int64_t keyframe_after=0;
-    bool need_keyframe=false;
+    pocketxr::Keyframes keyframes;
     std::unique_ptr<PocketXRSurfaceEncoder> encoder;
     std::unique_ptr<pocketxr::SurfaceClient> producer;
     bool local_only=false;
@@ -257,8 +257,10 @@ public:
         refresh_hz=profile.refresh_hz;
         bitrate_mbps=profile.total_bitrate_mbps;
         stream_generation=pocketxr_stream_generation();backend_name=pocketxr_stream_name();
-        keyframe_after=0; need_keyframe=false;
-        hooks.encoded=[generation=stream_generation,format=layout](const auto &packet) {
+        keyframes.reset(!pocketxr_offline_test() && layout==PocketXRVideoLayout::IndependentEyes
+                        ? refresh_hz*profile.keyframe_seconds : 0);
+        hooks.encoded=[this,generation=stream_generation,format=layout](const auto &packet) {
+            if(packet.flags&1) keyframes.encoded(packet.eye,packet.frame);
             if(pocketxr_stream_connected() && generation==pocketxr_stream_generation() && format==pocketxr_stream_layout())
                 pocketxr_stream_encoded(packet);
         };
@@ -390,12 +392,12 @@ public:
             create_encoder();
         }
         if(!offline) {
-            need_keyframe|=pocketxr_stream_keyframe_requested();
+            keyframes.request(pocketxr_stream_keyframe_requested());
             // WiVRn can reproject the last decoded pair locally. Retain a 10 Hz
             // heartbeat, changes to other layers, and explicit recovery requests.
             if(layout==PocketXRVideoLayout::IndependentEyes && (single>0 || layers.layer_count==0) &&
                (single>0 ? single : -1)==last_single_projection &&
-               !need_keyframe && now-last_submission_ns<100'000'000) {
+               !keyframes.needed() && now-last_submission_ns<100'000'000) {
                 ++coalesced;
                 return;
             }
@@ -409,10 +411,9 @@ public:
             pocketxr_note_skipped_frame();
             return;
         }
-        if(!offline && need_keyframe && now>=keyframe_after) {
-            keyframe_after=now+100'000'000;
-            need_keyframe=!encoder->request_keyframe();
-        }
+        if(!offline) keyframes.before_submit(static_cast<int>(frames),now,[&](unsigned stream) {
+            return encoder->request_keyframe(stream);
+        });
         static constexpr std::array<float,16> fullscreen{-1,-1,0,1, 1,-1,0,1, -1,1,0,1, 1,1,0,1};
         const auto start=output.window?Clock::now():Clock::time_point{};
         bool copy=false;

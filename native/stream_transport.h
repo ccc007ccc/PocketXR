@@ -47,7 +47,7 @@ public:
     bool haptic(int hand, int64_t duration_ns, float frequency, float amplitude);
     bool speaker(std::span<const uint8_t> pcm,int64_t timestamp_ns);
     bool microphone(bool enabled);
-    bool take_keyframe_request();
+    unsigned take_keyframe_request();
     uint64_t video_drops() const;
     PocketXRStreamMetrics metrics() const;
     std::string statistics() const;

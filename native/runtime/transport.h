@@ -20,5 +20,5 @@ bool pocketxr_stream_connected();
 PocketXRVideoLayout pocketxr_stream_layout();
 pocketxr::VideoEncoder pocketxr_video_encoder();
 std::string pocketxr_stream_name();
-bool pocketxr_stream_keyframe_requested();
+unsigned pocketxr_stream_keyframe_requested();
 xrt_result_t pocketxr_stream_haptic(int hand, int64_t duration, float frequency, float amplitude);

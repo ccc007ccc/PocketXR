@@ -275,8 +275,21 @@ public:
         m=server.metrics();
         require(m.stereo_displays==1 && m.pipeline_ns==24'000'000 && m.decoder_queue_ns==3'000'000,
                 "Reprojection distorted stereo timing");
-        stream.send(wivrn::from_headset::feedback{.frame_index=17});
-        until([&]{return server.take_keyframe_request();},"Missing IDR request on remote loss");
+        wivrn::from_headset::feedback loss{};
+        loss.frame_index=17;
+        loss.stream_index=1;
+        stream.send(wivrn::from_headset::feedback(loss));
+        until([&]{return server.metrics().loss_events==1;},"Missing right eye loss");
+        require(server.take_keyframe_request()==2 && !server.take_keyframe_request(),
+                "Loss must refresh only the right eye once");
+        stream.send(wivrn::from_headset::feedback(loss));
+        loss.frame_index=18;
+        stream.send(wivrn::from_headset::feedback(loss));
+        loss.stream_index=0;
+        stream.send(wivrn::from_headset::feedback(loss));
+        until([&]{return server.metrics().feedback_packets==reports.size()+7;},"Missing loss reports");
+        require(server.metrics().loss_events==3 && server.take_keyframe_request()==3,
+                "Loss reports must coalesce per eye");
     }
 };
 
@@ -325,7 +338,7 @@ int main(int argc,char **argv) {
             require(server->video_drops()==0,"Drops leaked across connections");
             // Submit an encoded picture without a corresponding pose. Never send it to the peer.
             server->encoded({0,9999,0,0,0,0,payload.data(),payload.size()});
-            require(server->video_drops()==1 && server->take_keyframe_request(),"Dropped reference did not request an IDR");
+            require(server->video_drops()==1 && server->take_keyframe_request()==1,"Wrong stream for dropped reference");
             PocketXRFrameViews dependent{};dependent.source_timestamp_ns=123456789;
             require(server->begin_frame(10000,dependent),"Dependent frame has no view");
             server->encoded({0,10000,0,0,0,0,payload.data(),payload.size()});
@@ -339,7 +352,7 @@ int main(int argc,char **argv) {
             require(server->video_layout()==PocketXRVideoLayout::SideBySide,"Stereo layout mismatch");
             require(server->microphone(true),"Microphone enable failed");
             until([&]{return tracking==stamp && button>=round && mics>=round && centers>=round;},"Missing incoming media or input");
-            require(valid && server->take_keyframe_request(),"Invalid tracking, microphone or IDR");
+            require(valid && server->take_keyframe_request()==1,"Invalid tracking, microphone or packed IDR");
             check_drop();
             require(server->speaker(speaker,now_ns()) && server->haptic(0,10000000,80,.25f)
                     && server->haptic(1,20000000,100,.5f),"Outgoing media rejected");
@@ -368,6 +381,14 @@ int main(int argc,char **argv) {
         server->encoded({0,10001,0,0,0,1,payload.data(),32});
         auto left=client.take<wivrn::to_headset::video_stream_data_shard>();
         require(left.stream_item_idx==0 && left.frame_idx==10001,"WiVRn did not recover on IDR");
+        server->encoded({1,9999,0,0,0,0,payload.data(),32});
+        require(server->take_keyframe_request()==2,"Auto selector lost right eye recovery");
+        server->encoded({0,9999,0,0,0,0,payload.data(),32});
+        server->encoded({1,9999,0,0,0,0,payload.data(),32});
+        server->encoded({1,10001,0,0,0,1,payload.data(),32});
+        right=client.take<wivrn::to_headset::video_stream_data_shard>();
+        require(right.stream_item_idx==1 && right.frame_idx==10001 && server->take_keyframe_request()==1,
+                "Queued IDR did not clear precisely its own request");
         require(server->haptic(1,20000000,100,.5f),"WiVRn haptic failed");
         require(client.take<wivrn::to_headset::haptics>().amplitude==.5f,"Wrong WiVRn haptic");
         // Observe a real connection attempt rather than using the selector's name as proof.

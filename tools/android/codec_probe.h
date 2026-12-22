@@ -56,7 +56,7 @@ public:
     // Called by the single producer, before reserving a wire frame number.
     bool can_submit(int frame) const;
     int64_t swap_wait_ns(int stream) const;
-    bool request_keyframe();
+    bool request_keyframe(unsigned stream);
     // Call between frames on the producer thread. Both layouts take the total for two eyes.
     enum class RateUpdate { Applied, Rejected, Inconsistent };
     RateUpdate set_total_bitrate(int mbps);

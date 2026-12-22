@@ -77,7 +77,7 @@ public:
     bool haptic(int h,int64_t d,float f,float a) override { return stream->haptic(h,d,f,a); }
     bool speaker(std::span<const uint8_t> p,int64_t t) override { return stream->speaker(p,t); }
     bool microphone(bool value) override { return stream->microphone(value); }
-    bool take_keyframe_request() override { return stream->take_keyframe_request(); }
+    unsigned take_keyframe_request() override { return stream->take_keyframe_request(); }
     uint64_t video_drops() const override { return stream->video_drops(); }
     PocketXRStreamMetrics metrics() const override { return stream->metrics(); }
     void set_enabled(bool value) override { stream->set_enabled(value); }
@@ -147,7 +147,7 @@ public:
     bool haptic(int h,int64_t d,float f,float a) override { return pxr_alvr_haptic(handle,h,d,f,a); }
     bool speaker(std::span<const uint8_t> p,int64_t) override { return pxr_alvr_speaker(handle,p.data(),p.size()); }
     bool microphone(bool value) override { return pxr_alvr_microphone(handle,value); }
-    bool take_keyframe_request() override { return pxr_alvr_take_keyframe_request(handle); }
+    unsigned take_keyframe_request() override { return pxr_alvr_take_keyframe_request(handle); }
     uint64_t video_drops() const override { return pxr_alvr_video_drops(handle); }
     PocketXRStreamMetrics metrics() const override {
         PocketXRStreamMetrics result{};
@@ -255,7 +255,7 @@ public:
     bool haptic(int h,int64_t d,float f,float a) override {auto b=active();return b && b->haptic(h,d,f,a);}
     bool speaker(std::span<const uint8_t> p,int64_t t) override {auto b=active();return b && b->speaker(p,t);}
     bool microphone(bool value) override {auto b=active();return b && b->microphone(value);}
-    bool take_keyframe_request() override {auto b=active();return b && b->take_keyframe_request();}
+    unsigned take_keyframe_request() override {auto b=active();return b ? b->take_keyframe_request() : 0;}
     uint64_t video_drops() const override {auto b=active();return b?b->video_drops():0;}
     PocketXRStreamMetrics metrics() const override {auto b=active();return b?b->metrics():PocketXRStreamMetrics{};}
     void set_enabled(bool value) override {{std::lock_guard lock(callback_mutex);enabled=value;}wake.notify_all();}

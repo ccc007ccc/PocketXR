@@ -389,15 +389,12 @@ bool PocketXRSurfaceEncoder::can_submit(int frame) const {
 int64_t PocketXRSurfaceEncoder::swap_wait_ns(int stream) const {
     return impl->encoders.at(stream)->last_swap_ns;
 }
-bool PocketXRSurfaceEncoder::request_keyframe() {
-    if (impl->finished) return false;
+bool PocketXRSurfaceEncoder::request_keyframe(unsigned stream) {
+    if (impl->finished || stream>=impl->encoders.size()) return false;
     std::unique_ptr<AMediaFormat,decltype(&AMediaFormat_delete)> parameters(AMediaFormat_new(),AMediaFormat_delete);
     if (!parameters) return false;
     AMediaFormat_setInt32(parameters.get(),"request-sync",0);
-    bool ok=true;
-    for (auto &encoder : impl->encoders)
-        ok=(AMediaCodec_setParameters(encoder->codec,parameters.get())==AMEDIA_OK) && ok;
-    return ok;
+    return AMediaCodec_setParameters(impl->encoders[stream]->codec,parameters.get())==AMEDIA_OK;
 }
 PocketXRSurfaceEncoder::RateUpdate PocketXRSurfaceEncoder::set_total_bitrate(int mbps) {
     if (impl->finished || mbps<10 || mbps>200) return RateUpdate::Rejected;

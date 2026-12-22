@@ -442,4 +442,4 @@ pocketxr::VideoEncoder pocketxr_video_encoder() {
     return transport ? transport->video_encoder() : pocketxr::VideoEncoder{};
 }
 std::string pocketxr_stream_name() {auto value=current_stream();return value?value->name():"offline";}
-bool pocketxr_stream_keyframe_requested() {auto value=current_stream();return value && value->take_keyframe_request();}
+unsigned pocketxr_stream_keyframe_requested() {auto value=current_stream();return value ? value->take_keyframe_request() : 0;}

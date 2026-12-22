@@ -92,7 +92,8 @@ public:
     virtual bool haptic(int,int64_t,float,float)=0;
     virtual bool speaker(std::span<const uint8_t>,int64_t)=0;
     virtual bool microphone(bool)=0;
-    virtual bool take_keyframe_request()=0;
+    // Bit i requests a sync frame for encoder i. Packed stereo uses bit 0.
+    virtual unsigned take_keyframe_request()=0;
     // Discarded encoded pictures since this connection began (one per eye for WiVRn).
     virtual uint64_t video_drops() const=0;
     virtual PocketXRStreamMetrics metrics() const=0;
