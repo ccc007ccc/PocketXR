@@ -36,7 +36,8 @@ class PreviewScene : SceneActivity() {
 // Forward the Khronos loader's discovery query. Keep test settings, telemetry and
 // negotiated headset geometry in memory, isolated from all saved user profiles.
 internal data class RemoteVideo(val scale: Int, val hz: Int, val mbps: Int, val seconds: Int, val codec: Int,
-                                val encoder: Int, val changeRate: Boolean, val live: Boolean, val sizes: Boolean, val receiver: String)
+                                val encoder: Int, val changeRate: Boolean, val live: Boolean, val sizes: Boolean, val receiver: String,
+                                val gameFocus: Int, val liveFocus: Boolean)
 
 internal class PreviewProfile(private val host: Context, private val rotation: Int?,
                               private val highResolution: Boolean = false,
@@ -66,6 +67,7 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
             }
             if (remote != null) {
                 putInt("surface_producer", 1)
+                putInt("game_foveation",remote.gameFocus)
                 putInt("render_scale_percent", remote.scale)
                 putInt("stream_limit_percent",if(remote.live) 75 else 100)
                 putInt("refresh_hz", remote.hz)
@@ -114,6 +116,16 @@ internal class PreviewProfile(private val host: Context, private val rotation: I
             Bundle().apply {
                 putInt("phone_preview", mode)
                 putInt("total_bitrate_mbps", requested)
+                if(remote?.liveFocus==true) {
+                    val level=when(samples.length()) {
+                        in 2..3 -> 1
+                        in 4..5 -> 2
+                        in 6..7 -> 3
+                        in 8..9 -> 4
+                        else -> 0
+                    }
+                    putInt("game_foveation",level)
+                }
                 if(remote?.live==true) {
                     val step=samples.length()
                     val tuned=step in 2..12

@@ -11,6 +11,7 @@ internal enum class Timing(val label:Int) {
 // connection until it ends, including games still running an older runtime.
 internal enum class Setting(val label:Int, val value:(GameProfile)->Any) {
     Bitrate(R.string.bitrate,{it.mbps}), Preview(R.string.preview,{it.preview}),
+    GameFoveation(R.string.game_foveation,{it.gameFoveation}),
     Queue(R.string.queue,{it.queue}), Interval(R.string.interval,{it.interval}),
     Haptics(R.string.haptics,{it.haptic}), Deadzone(R.string.deadzone,{it.deadzone}),
     Audio(R.string.stream_sound,{it.audio}), Mic(R.string.mic,{it.mic}),
@@ -24,6 +25,7 @@ internal enum class Setting(val label:Int, val value:(GameProfile)->Any) {
     fun timing(p:GameProfile, session:Session?):Timing {
         if(this==Bitrate || this==Preview) return Timing.Live
         if(session?.liveControls==false) return Timing.Restart
+        if(this==GameFoveation && session!=null && session.gameFoveation<0) return Timing.Restart
         val packed=session?.let { it.name=="ALVR" || it.name=="ALXR" } ?: (p.backend in 1..2)
         return when(this) {
             Protocol, Address, Transport, Scale -> Timing.Restart

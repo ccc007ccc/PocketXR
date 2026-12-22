@@ -315,6 +315,7 @@ internal fun Picture(panel:Panel,p:GameProfile,showPresets:Boolean,edit:(GamePro
     Choices(rates.map(Int::toString),rates.indexOf(p.hz),stringResource(R.string.refresh)){edit(p.copy(hz=rates[it]))}
     Bitrate(p,live,edit)
     if(video!=null) Caption(stringResource(R.string.pixel_rate,video.width*video.height*2L*p.hz/1_000_000))
+    FoveationSettings(p,live,edit)
     Section(stringResource(R.string.preview),Lucide.Monitor,stringResource(R.string.apply_live))
     Choices(listOf(stringResource(R.string.preview_disabled),stringResource(R.string.right),stringResource(R.string.side_by_side)),p.preview,stringResource(R.string.preview)){edit(p.copy(preview=it))}
     Caption(when(p.preview) {
@@ -327,6 +328,22 @@ internal fun Picture(panel:Panel,p:GameProfile,showPresets:Boolean,edit:(GamePro
         if(live!=null && showPresets) PreviewStatus(live)
     }
     if(showPresets) Presets(p,edit)
+}
+
+@Composable
+private fun FoveationSettings(p:GameProfile,live:Session?,edit:(GameProfile)->Unit) {
+    val levels=listOf(stringResource(R.string.off_state),stringResource(R.string.focus_low),
+        stringResource(R.string.focus_medium),stringResource(R.string.focus_high),stringResource(R.string.focus_high_top))
+    val title=stringResource(R.string.game_foveation)
+    Section(title,Lucide.Eye,stringResource(Setting.GameFoveation.timing(p,live).label))
+    Choices(levels,p.gameFoveation,title){ edit(p.copy(gameFoveation=it)) }
+    Caption(stringResource(R.string.game_foveation_hint),Modifier.padding(top=6.dp))
+    if(live!=null && live.requestedGameFoveation>0 && live.gameFoveation==0)
+        Caption(stringResource(R.string.game_focus_inactive),tint=Gold)
+    if(p.gameFoveation==4)
+        Caption(stringResource(R.string.high_top_hint),Modifier.padding(top=6.dp))
+    if(live!=null && live.gameFoveation in 0..4)
+        Caption(stringResource(R.string.focus_active,levels[live.gameFoveation]),tint=Aqua)
 }
 
 @Composable

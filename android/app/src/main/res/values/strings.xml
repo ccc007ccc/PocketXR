@@ -29,7 +29,7 @@
     <string name="discard">Discard</string>
     <string name="cancel">Cancel</string>
     <string name="profiles">Game profiles</string>
-    <string name="global_list">Render scale, stream limit, downsampling device, refresh rate, bitrate, preview and encoder backend</string>
+    <string name="global_list">Render scale, stream limit, downsampling device, refresh rate, bitrate, fixed foveation, preview and encoder backend</string>
     <string name="package_label">Other game package name</string>
     <string name="load">Load profile</string>
     <string name="close">Close</string>
@@ -167,6 +167,15 @@
     <string name="scale_hint">The phone downsamples before encoding. The game still renders at full size.</string>
     <string name="scale">Render scale</string>
     <string name="target_refresh">Target refresh rate</string>
+    <string name="game_foveation">Fixed foveated rendering</string>
+    <string name="game_foveation_hint">Reduce peripheral shading on supported Qualcomm GLES eye textures. Results depend on the game and driver. No eye tracking required.</string>
+    <string name="focus_low">Low</string>
+    <string name="focus_medium">Medium</string>
+    <string name="focus_high">High</string>
+    <string name="focus_high_top">Very High</string>
+    <string name="high_top_hint">Very High shifts the sharp area slightly upward while keeping the same size as High.</string>
+    <string name="game_focus_inactive">Hardware foveation is inactive.</string>
+    <string name="focus_active">Rendering profile %1$s</string>
     <string name="refresh">Refresh rate</string>
     <string name="preview_max">Up to 24 fps</string>
     <string name="side_by_side">Side by side</string>

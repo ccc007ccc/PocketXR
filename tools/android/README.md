@@ -38,6 +38,17 @@ python3 tools/android/report_benchmark.py RUN
 python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-only
 ```
 
+### 固定注视点渲染
+
+`GAME_FFR` 默认 0。0 到 4 对应关、低、中、高、极高。`LIVE_FFR=true` 需要至少 15 秒，会循环切换游戏渲染档位，并检查头显有画面、档位生效、编码器连续和最终关闭。`FFR_CHART=true` 需要 `--images`，仅在测试场景使用 4× MSAA 和单像素交替条纹。
+
+```sh
+FFR_CHART=true LIVE_FFR=true sh tools/android/test_quest_stream.sh --images QUEST_SERIAL PHONE_IP openxr 100 90 40 19 hevc mediacodec
+FFR_CHART=true LIVE_FFR=true sh tools/android/test_quest_stream.sh --images QUEST_SERIAL PHONE_IP vrapi 100 90 40 19 hevc v4l2
+```
+
+在 Ubuntu 对每个输出目录执行 `python3 -B tools/android/verify_foveation.py RUN`。它要求源图和编码尺寸相同，验证双眼源图的中心条纹、外围降采样和关闭恢复，在游戏注视点关闭时对齐合成帧并解码核对视频。驱动没有实际降低着色率也会失败。测性能时去掉 `--images` 和 `FFR_CHART`。
+
 ### 在线调整与分辨率对照
 
 在 Termux 运行下列隔离场景。第一组固定游戏 150%、90 Hz 和 100 Mbps，按 100% → 120% → Quest 原图 → 100% 切换上限。第二组验证 75% 的游戏不会被自动放大。最后一组固定 100% 游戏画面，联合切换串流分辨率、刷新率、格式、后端、码率、队列、关键帧间隔、声音和手柄参数。V4L2 测试需要已授权的兼容设备。各轮之间等待上一轮退出。

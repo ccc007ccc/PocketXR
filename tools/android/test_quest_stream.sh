@@ -19,6 +19,12 @@ serial=$1; phone=$2; api=$3; scale=$4; hz=$5; mbps=$6; duration=$7
 case "${8:-auto}" in auto) codec=0 ;; hevc) codec=1 ;; avc) codec=2 ;; av1) codec=4 ;; *) exit 2 ;; esac
 case "${9:-auto}" in auto) encoder=0 ;; mediacodec) encoder=1 ;; v4l2) encoder=2 ;; *) exit 2 ;; esac
 case "${SLOW_SOURCE:-false}" in true|false) ;; *) exit 2 ;; esac
+case "${FFR_CHART:-false}" in false) ;; true) [ "$image_check" = true ] || exit 2 ;; *) exit 2 ;; esac
+case "${GAME_FFR:-0}:${LIVE_FFR:-false}" in
+    [0-4]:false) ;;
+    [0-4]:true) [ "$duration" -ge 15 ] || exit 2 ;;
+    *) exit 2 ;;
+esac
 case "${CHANGE_RATE:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${LIVE_SETTINGS:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${LIVE_SIZES:-false}" in true|false) ;; *) exit 2 ;; esac
@@ -50,11 +56,15 @@ if ! su -c 'dumpsys activity activities' | grep -E '(mResumedActivity:|topResume
 fi
 uri=content://org.khronos.openxr.runtime_broker/openxr/1/abi/arm64-v8a/runtimes/active
 timeout 10 su -c "content query --uri $uri --projection package_name:so_filename" | grep -q 'package_name=org.pocketxr,'
+# ColorOS may reject a second, cold provider lookup by the background
+# instrumentation even if it is in the same process as the Khronos broker.
+timeout 10 su -c 'content query --uri content://org.pocketxr.platform' >/dev/null
 latest() {
     su -c "ls -td /data/user/0/org.pocketxr.scene/files/runs/offscreen-$api-* 2>/dev/null | head -1"
 }
 previous=$(latest)
 args="-e stream $receiver -e slow_source ${SLOW_SOURCE:-false} -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
+args="$args -e game_ffr ${GAME_FFR:-0} -e live_ffr ${LIVE_FFR:-false} -e focus_chart ${FFR_CHART:-false}"
 timeout -k 3 "$((duration+70))" su -c "am instrument -w -r $args org.pocketxr.scene.test/org.pocketxr.test.OffscreenRunner" > "$output/checks.txt" 2>&1 &
 runner=$!
 cleanup_quest_trial() {

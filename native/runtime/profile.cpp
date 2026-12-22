@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "profile.h"
 #include "resolution.h"
+#include "foveation.h"
+#include "game_foveation.h"
 #include "runtime_bridge.h"
 #include "xrt/xrt_instance.h"
 #include <jni.h>
@@ -16,7 +18,7 @@
 
 namespace {
 std::mutex mutex;
-constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,4,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,100,0,0};
+constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,4,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,100,0,0,0};
 pocketxr_stream_profile profile=defaults;
 pocketxr::VideoSettings requested=pocketxr::video_settings(defaults);
 std::atomic<int> refresh{defaults.refresh_hz};
@@ -117,7 +119,9 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                                              read("video_queue",2),read("keyframe_seconds",1),read("haptic_percent",100),
                                              read("stick_deadzone",0),read("game_audio",1),read("headset_mic",1),read("transport_tcp",0),
                                              read("phone_preview",0),0,0,read("stream_limit_percent",100),
-                                             read("wivrn_decoders",0),read("encoder_backend",0)};
+                                             read("wivrn_decoders",0),read("encoder_backend",0),
+                                             read("game_foveation",0)};
+                    if(!pocketxr::valid_foveation(p.game_foveation)) p.game_foveation=0;
                     auto get_string=env->GetMethodID(bundle_type,"getString","(Ljava/lang/String;)Ljava/lang/String;");
                     auto address=get_string?static_cast<jstring>(env->CallObjectMethod(reply,get_string,env->NewStringUTF("headset_address"))):nullptr;
                     if(address && !env->ExceptionCheck()) {
@@ -159,6 +163,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
               <<",\"reference_width\":"<<selected.reference_width<<",\"reference_height\":"<<selected.reference_height
               <<",\"render_scale_percent\":"<<selected.render_scale_percent<<",\"basis\":\"cached_geometry\""
               <<",\"stream_limit_percent\":"<<selected.stream_limit_percent
+              <<",\"game_foveation\":"<<selected.game_foveation
               <<",\"total_bitrate_mbps\":"<<selected.total_bitrate_mbps<<",\"backend_id\":"<<selected.backend<<",\"video_codec\":"<<selected.video_codec<<",\"encoder_backend\":"<<selected.encoder_backend
               <<",\"headset_address\":"<<std::quoted(selected.headset_address)<<"}\n";
     }
@@ -188,6 +193,7 @@ extern "C" bool pocketxr_profile_headset(int width,int height,const char *model,
               <<(native?"native_panel":"client_reported")<<"\",\"reference_width\":"<<width<<",\"reference_height\":"<<height
               <<",\"render_scale_percent\":"<<profile.render_scale_percent<<",\"eye_width\":"<<profile.eye_width
               <<",\"stream_limit_percent\":"<<profile.stream_limit_percent
+              <<",\"game_foveation\":"<<profile.game_foveation
               <<",\"eye_height\":"<<profile.eye_height<<",\"refresh_hz\":"<<profile.refresh_hz
               <<",\"render_width\":"<<profile.render_width<<",\"render_height\":"<<profile.render_height
               <<",\"total_bitrate_mbps\":"<<profile.total_bitrate_mbps<<",\"backend_id\":"<<profile.backend<<",\"video_codec\":"<<profile.video_codec<<",\"encoder_backend\":"<<profile.encoder_backend
@@ -238,6 +244,7 @@ void update_live(const pocketxr_stream_profile &p) {
     std::lock_guard lock(mutex);
     if(p.total_bitrate_mbps>=10 && p.total_bitrate_mbps<=200) profile.total_bitrate_mbps=p.total_bitrate_mbps;
     if(p.phone_preview>=0 && p.phone_preview<=2) profile.phone_preview=p.phone_preview;
+    if(valid_foveation(p.game_foveation)) profile.game_foveation=p.game_foveation;
     if(p.video_queue>=1 && p.video_queue<=4) profile.video_queue=p.video_queue;
     if(p.haptic_percent>=0 && p.haptic_percent<=100) profile.haptic_percent=p.haptic_percent;
     if(p.stick_deadzone>=0 && p.stick_deadzone<=30) profile.stick_deadzone=p.stick_deadzone;
@@ -261,6 +268,7 @@ void commit_video(const pocketxr_stream_profile &p) {
 }
 }
 extern "C" void pocketxr_clear_profile() {
+    pocketxr_reset_foveation();
     std::lock_guard lock(mutex);
     JNIEnv *env=nullptr; bool attached=false;
     if(context_vm && context_ref) {

@@ -29,7 +29,7 @@
     <string name="discard">放弃修改</string>
     <string name="cancel">取消</string>
     <string name="profiles">游戏配置</string>
-    <string name="global_list">渲染比例、串流上限、缩放位置、刷新率、双眼码率、手机预览、编码后端</string>
+    <string name="global_list">渲染比例、串流上限、缩放位置、刷新率、双眼码率、固定注视点、手机预览、编码后端</string>
     <string name="package_label">其他游戏包名</string>
     <string name="load">加载配置</string>
     <string name="close">关闭</string>
@@ -167,6 +167,15 @@
     <string name="scale_hint">手机合成时缩小画面，再编码发送。游戏渲染负载不变。</string>
     <string name="scale">渲染比例</string>
     <string name="target_refresh">目标刷新率</string>
+    <string name="game_foveation">固定注视点渲染</string>
+    <string name="game_foveation_hint">无需眼动追踪。支持的高通 GLES 游戏可减少边缘着色，实际效果取决于游戏的渲染方式和驱动。</string>
+    <string name="focus_low">低</string>
+    <string name="focus_medium">中</string>
+    <string name="focus_high">高</string>
+    <string name="focus_high_top">极高</string>
+    <string name="high_top_hint">极高与高档的清晰区大小相同，位置略微上移。</string>
+    <string name="game_focus_inactive">当前未启用硬件注视点渲染。</string>
+    <string name="focus_active">渲染配置 %1$s</string>
     <string name="refresh">刷新率</string>
     <string name="preview_max">最高 24 fps</string>
     <string name="side_by_side">双眼并排</string>

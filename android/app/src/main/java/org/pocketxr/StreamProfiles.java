@@ -20,7 +20,8 @@ final class StreamProfiles {
     // Deliberately outside the Android package namespace.
     static final String GLOBAL="@picture";
     private static final String[] PICTURE={"render_scale_percent","stream_scale_percent","auto_stream","headset_scaling",
-        "refresh_hz","total_bitrate_mbps","phone_preview","encoder_backend"};
+        "refresh_hz","total_bitrate_mbps","phone_preview","encoder_backend",
+        "game_foveation"};
     static int streamLimit(int manual,boolean automatic,boolean headset) {
         return headset ? MAX_SCALE : automatic ? 100 : manual;
     }
@@ -58,6 +59,7 @@ final class StreamProfiles {
         result.putInt("stream_scale_percent",stream);
         result.putInt("auto_stream",automatic);
         result.putInt("headset_scaling",headset);
+        result.putInt("game_foveation",prefs.getInt(picture+":game_foveation",0));
         // Runtime applies the limit to the active game's startup render size.
         result.putInt("stream_limit_percent",limit);
         result.putInt("reference_width",width); result.putInt("reference_height",height);
@@ -108,6 +110,9 @@ final class StreamProfiles {
         int width=previous.getInt("reference_width"),height=previous.getInt("reference_height");
         int automatic=value.getInt("auto_stream",previous.getInt("auto_stream"));
         int headset=value.getInt("headset_scaling",previous.getInt("headset_scaling"));
+        int gameFocus=value.getInt("game_foveation",previous.getInt("game_foveation"));
+        if(gameFocus<0 || gameFocus>4)
+            throw new IllegalArgumentException(context.getString(R.string.input_error));
         if(((automatic|headset)&~1)!=0) throw new IllegalArgumentException(context.getString(R.string.input_error));
         int limit=streamLimit(stream,automatic==1,headset==1);
         if(videoScale(width,height,scale,hz)==0 || videoScale(width,height,Math.min(scale,limit),hz)==0)

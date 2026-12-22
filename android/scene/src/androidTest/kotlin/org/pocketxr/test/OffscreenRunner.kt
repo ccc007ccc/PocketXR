@@ -19,17 +19,23 @@ class OffscreenRunner : OffscreenSuite() {
     private var imageCheck = false
     private var expectRecovery = false
     private var slowSource = false
+    private var focusChart = false
 
     override fun onCreate(arguments: Bundle?) {
         if (arguments != null && arguments.getString("stream") in listOf("wivrn","pocketxr")) {
             slowSource = arguments.getString("slow_source")=="true"
             imageCheck = arguments.getString("image_check") == "true"
+            focusChart = arguments.getString("focus_chart") == "true"
+            require(!focusChart || imageCheck)
             expectRecovery = arguments.getString("expect_recovery") == "true"
             fun parameter(key: String) = checkNotNull(arguments.getString(key)?.toIntOrNull()) { key }
             remote = RemoteVideo(parameter("render_scale"), parameter("hz"), parameter("mbps"), parameter("seconds"),
                 arguments.getString("codec", "0").toInt(), arguments.getString("encoder","0").toInt(),
                 arguments.getString("change_rate")=="true",arguments.getString("live")=="true",
-                arguments.getString("sizes")=="true",arguments.getString("stream","pocketxr")).also {
+                arguments.getString("sizes")=="true",arguments.getString("stream","pocketxr"),
+                arguments.getString("game_ffr","0").toInt(),arguments.getString("live_ffr")=="true").also {
+                require(it.gameFocus in 0..4)
+                if(it.liveFocus) require(it.seconds>=15 && !it.live && !it.sizes && !expectRecovery)
                 if(slowSource) require(arguments.getString("api")=="openxr" && !it.live && !it.sizes && !imageCheck)
                 if(it.live) require(it.scale==100 && it.hz==72 && it.seconds>=17 && it.codec==1 && it.encoder==1 && !expectRecovery)
                 if(it.sizes) require(!it.live && !it.changeRate && !expectRecovery && it.scale==150 &&
@@ -213,11 +219,13 @@ class OffscreenRunner : OffscreenSuite() {
         // The standard UI suite verifies pixels. Keep performance trials unpaced.
         val images = capture && (imageCheck || (remote == null && trial == null && !highResolution))
         if (slowSource) android.system.Os.setenv("POCKETXR_SCENE_10FPS", "1", true)
+        if (focusChart) android.system.Os.setenv("POCKETXR_FOCUS_CHART", "1", true)
         if (images) android.system.Os.setenv("POCKETXR_SCENE_IMAGE_CHECK", "1", true)
         return try {
             captureScene(api, capture, trial, images)
         } finally {
             if (slowSource) android.system.Os.unsetenv("POCKETXR_SCENE_10FPS")
+            if (focusChart) android.system.Os.unsetenv("POCKETXR_FOCUS_CHART")
             if (images) android.system.Os.unsetenv("POCKETXR_SCENE_IMAGE_CHECK")
         }
     }
@@ -260,6 +268,7 @@ class OffscreenRunner : OffscreenSuite() {
                         check(fps in 9.0..10.5) { "Slow-source test produced $fps fps" }
                         summary.writeText(result.put("source_fps_limit",10).toString())
                     }
+                    if (focusChart) result.put("focus_chart",true)
                     if (images) summary.writeText(result.put("image_check", true).toString())
                     if (video != null) {
                         File(folder, "stream-info.json").delete()
@@ -287,7 +296,15 @@ class OffscreenRunner : OffscreenSuite() {
                         for (eye in 0..1) check(File(folder, "eye-$eye.$suffix").length() > 0)
                         val compositor = JSONObject(File(folder, "compositor-summary.json").readText())
                         check(compositor.getInt("projection_frames") > 0)
-                        if(video?.sizes==true) {
+                        if(video?.liveFocus==true) {
+                            val rows=(0 until settings.samples.length()).map { settings.samples.getJSONObject(it) }
+                            check(compositor.getBoolean("encoder_completed") && compositor.getJSONArray("segments").length()==1)
+                            for(level in 0..4) check(rows.any {
+                                it.getInt("active_game_foveation")==level &&
+                                    it.getInt("client_fps")>0 && it.getInt("video_rejected")==0
+                            }) { "Missing active FFR level $level" }
+                            check(rows.last().getInt("active_game_foveation")==0)
+                        } else if(video?.sizes==true) {
                             val rows=(0 until settings.samples.length()).map { settings.samples.getJSONObject(it) }
                             check(rows.all { it.getInt("render_width")==3096 && it.getInt("render_height")==3312 &&
                                 it.getInt("video_rejected")==0 && it.getInt("active_codec")==1 })

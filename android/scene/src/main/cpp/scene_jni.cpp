@@ -3,6 +3,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <android/log.h>
@@ -63,6 +64,10 @@ struct Resources {
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
     GLuint fbo = 0, capture_fbo = 0, depth = 0, program = 0, vao = 0, buffer = 0;
+    bool focus_chart=false;
+    GLuint chart_fbo=0, chart_depth=0;
+    PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC attach_msaa=nullptr;
+    PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC attach_views=nullptr;
     void destroy_xr() {
         for (auto &hand : hand_spaces) if (hand) { xrDestroySpace(hand); hand = XR_NULL_HANDLE; }
         if (space) { xrDestroySpace(space); space = XR_NULL_HANDLE; }
@@ -75,6 +80,8 @@ struct Resources {
         try { destroy_xr(); } catch (...) {}
         if (context != EGL_NO_CONTEXT) {
             eglMakeCurrent(display, surface, surface, context);
+            glDeleteFramebuffers(1,&chart_fbo);
+            glDeleteTextures(1,&chart_depth);
             for(auto &capture:captures) glDeleteTextures(1,&capture.texture);
             glDeleteFramebuffers(1,&capture_fbo);
             glDeleteFramebuffers(1, &fbo); glDeleteRenderbuffers(1, &depth); glDeleteProgram(program);
@@ -85,7 +92,7 @@ struct Resources {
         if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
         if (display != EGL_NO_DISPLAY) eglTerminate(display);
     }
-    void graphics(int width, int height) {
+    void graphics(int width, int height, bool array=false) {
         if(width<1 || height<1 || width>8192 || height>8192)
             throw std::runtime_error("Unsupported recommended eye dimensions");
         display = eglGetDisplay(EGL_DEFAULT_DISPLAY); egl_check(display != EGL_NO_DISPLAY, "eglGetDisplay");
@@ -121,6 +128,39 @@ struct Resources {
         const char *fs = R"(#version 300 es
             precision highp float; in vec3 color; out vec4 result;
             void main() { result=vec4(color,1.0); })";
+        focus_chart=capture_enabled && std::getenv("POCKETXR_FOCUS_CHART");
+        if(focus_chart) {
+            // Exercise the common Quest 4x MSAA path only in this test.
+            // Some Adreno drivers skip scaled bins for small 1x render targets.
+            glGenFramebuffers(1,&chart_fbo);
+            if(array) {
+                attach_views=reinterpret_cast<PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC>(
+                    eglGetProcAddress("glFramebufferTextureMultisampleMultiviewOVR"));
+                if(!attach_views) throw std::runtime_error("Missing OVR multiview MSAA");
+                glGenTextures(1,&chart_depth);
+                glBindTexture(GL_TEXTURE_2D_ARRAY,chart_depth);
+                glTexStorage3D(GL_TEXTURE_2D_ARRAY,1,GL_DEPTH_COMPONENT24,width,height,2);
+            } else {
+                attach_msaa=reinterpret_cast<PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC>(
+                    eglGetProcAddress("glFramebufferTexture2DMultisampleEXT"));
+                if(!attach_msaa) throw std::runtime_error("Missing EXT render-to-texture MSAA");
+                glRenderbufferStorageMultisample(GL_RENDERBUFFER,4,GL_DEPTH_COMPONENT24,width,height);
+            }
+            vs=R"(#version 300 es
+                void main() { gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.); })";
+            if(array) vs=R"(#version 300 es
+                #extension GL_OVR_multiview2 : require
+                layout(num_views=2) in;
+                void main() { gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.); })";
+            fs=R"(#version 300 es
+                precision highp float;
+                out vec4 result;
+                void main() {
+                    vec2 p=floor(gl_FragCoord.xy);
+                    vec2 stripe=mod(p,2.);
+                    result=vec4(vec3(.1+.4*(stripe.x+stripe.y)),1.);
+                })";
+        }
         GLuint shaders[2]{};
         for (int i=0;i<2;++i) {
             shaders[i]=glCreateShader(i==0?GL_VERTEX_SHADER:GL_FRAGMENT_SHADER);
@@ -282,6 +322,32 @@ void draw_view(Resources &r,const Matrix &view_projection,int frame,int eye,int 
 void draw(Resources &r,const XrView &view,int frame,int eye,int width,int height,const Controls &controls) {
     draw_view(r,multiply(projection(view.fov),inverse_pose(view.pose)),frame,eye,width,height,controls);
 }
+void draw_chart(Resources &r,GLuint texture,int eye) {
+    if(!r.attach_views || eye==0) {
+        glBindFramebuffer(GL_FRAMEBUFFER,r.chart_fbo);
+        if(r.attach_views) {
+            r.attach_views(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,texture,0,4,0,2);
+            r.attach_views(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,r.chart_depth,0,4,0,2);
+        } else {
+            r.attach_msaa(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0,4);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,r.depth);
+        }
+        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("FFR chart framebuffer incomplete");
+        glViewport(0,0,r.width,r.height);
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glUseProgram(r.program);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        const GLenum discard=GL_DEPTH_ATTACHMENT;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER,1,&discard);
+    }
+    // Read each resolved layer separately, never from a multiview framebuffer.
+    glBindFramebuffer(GL_FRAMEBUFFER,r.fbo);
+    if(r.attach_views) glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,texture,0,eye);
+    else glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
+    if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("FFR chart rendering failed");
+}
 void capture(Resources &r,int frame,int eye) {
     // Stagger full-size readbacks across the two eyes: resolving both render
     // targets in one display slot can cause that application frame to be missed.
@@ -372,7 +438,7 @@ std::string run(JNIEnv *env,jobject activity,const std::string &directory,int se
               "xrEnumerateViewConfigurationViews");
         if(config_count!=2) throw std::runtime_error("Expected two stereo views");
         const int width=config[0].recommendedImageRectWidth, height=config[0].recommendedImageRectHeight;
-        r.graphics(width,height); stage="session";
+        r.graphics(width,height,array); stage="session";
         XrGraphicsBindingOpenGLESAndroidKHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR}; binding.display=r.display; binding.config=r.config; binding.context=r.context;
         XrSessionCreateInfo session{XR_TYPE_SESSION_CREATE_INFO}; session.next=&binding; session.systemId=system;
         check(xrCreateSession(r.instance,&session,&r.session),"xrCreateSession");
@@ -439,12 +505,16 @@ std::string run(JNIEnv *env,jobject activity,const std::string &directory,int se
                 }
                 for(int eye=0;eye<2;++eye) {
                     int chain=array?0:eye; GLuint texture=images[chain][indices[chain]].image;
-                    glBindFramebuffer(GL_FRAMEBUFFER,r.fbo);
-                    if(array) glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,texture,0,eye);
-                    else glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
-                    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,r.depth);
-                    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("Swapchain framebuffer incomplete");
-                    draw(r,views[eye],static_cast<int>(frames),eye,width,height,controls); capture(r,static_cast<int>(frames),eye);
+                    if(r.focus_chart) draw_chart(r,texture,eye);
+                    else {
+                        glBindFramebuffer(GL_FRAMEBUFFER,r.fbo);
+                        if(array) glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,texture,0,eye);
+                        else glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
+                        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,r.depth);
+                        if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("Swapchain framebuffer incomplete");
+                        draw(r,views[eye],static_cast<int>(frames),eye,width,height,controls);
+                    }
+                    capture(r,static_cast<int>(frames),eye);
                     auto &p=projections[eye]; p.pose=views[eye].pose; p.fov=views[eye].fov; p.subImage.swapchain=r.swapchains[chain];
                     p.subImage.imageArrayIndex=array?eye:0; p.subImage.imageRect={{0,0},{width,height}};
                 }
@@ -641,12 +711,15 @@ std::string run_vrapi(JNIEnv *env,jobject activity,const std::string &directory,
                 m[0][0]=0.5f*p[0][0]; m[1][1]=0.5f*p[1][1]; m[0][2]=0.5f*p[0][2]-0.5f; m[1][2]=0.5f*p[1][2]-0.5f; m[2][2]=-1;
                 GLuint name=api.GetTextureSwapChainHandle(session.chains[eye],texture.index);
                 if(!name) throw std::runtime_error("Invalid VrApi texture handle");
-                glBindFramebuffer(GL_FRAMEBUFFER,graphics.fbo);
-                glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,name,0);
-                glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,graphics.depth);
-                if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("VrApi framebuffer incomplete");
-                draw_view(graphics,multiply(vrapi_matrix(tracking.eye[eye].projection),vrapi_matrix(tracking.eye[eye].view)),
-                    static_cast<int>(frames),eye,width,height,controls);
+                if(graphics.focus_chart) draw_chart(graphics,name,eye);
+                else {
+                    glBindFramebuffer(GL_FRAMEBUFFER,graphics.fbo);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,name,0);
+                    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,graphics.depth);
+                    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) throw std::runtime_error("VrApi framebuffer incomplete");
+                    draw_view(graphics,multiply(vrapi_matrix(tracking.eye[eye].projection),vrapi_matrix(tracking.eye[eye].view)),
+                        static_cast<int>(frames),eye,width,height,controls);
+                }
                 capture(graphics,static_cast<int>(frames),eye);
             }
             glBindFramebuffer(GL_FRAMEBUFFER,0); glFlush();

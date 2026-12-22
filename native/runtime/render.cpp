@@ -613,6 +613,7 @@ public:
                     << ",\"left_swap_ns\":" << left_swap << ",\"right_swap_ns\":" << right_swap
                     << ",\"swap_ns\":" << swap_ns << ",\"fence_wait_ns\":" << fence.wait_ns
                     << ",\"encoder_target\":" << bitrate_mbps
+                    << ",\"game_foveation\":" << profile.game_foveation
                     << ",\"source_width\":" << source.size().width << ",\"source_height\":" << source.size().height
                     << ",\"layer_count\":" << layers.layer_count << "}\n";
             require(static_cast<bool>(journal), "Cannot write compositor frame journal");

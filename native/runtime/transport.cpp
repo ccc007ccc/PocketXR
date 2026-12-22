@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "transport.h"
+#include "game_foveation.h"
 #include "audio.h"
 #include "phone_panel.h"
 #include "preview.h"
@@ -128,6 +129,8 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     write("active_codec",bit(backend->video_encoder().codec));
                     write("active_encoder",active_encoder.load());
                     write("requested_encoder",p.encoder_backend);
+                    write("game_foveation",p.game_foveation);
+                    write("active_game_foveation",pocketxr_game_foveation_active());
                     write("live_controls",1);write("video_rejected",video_rejected.load());
                     write("render_width",p.render_width);write("render_height",p.render_height);
                     write("render_scale_percent",p.render_scale_percent);
@@ -186,6 +189,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     auto p=pocketxr_current_profile();
                     p.total_bitrate_mbps=jni->CallIntMethod(reply,get,bitrate,p.total_bitrate_mbps);
                     p.phone_preview=jni->CallIntMethod(reply,get,preview,mode);
+                    p.game_foveation=read("game_foveation",p.game_foveation);
                     p.video_queue=read("video_queue",p.video_queue);
                     p.haptic_percent=read("haptic_percent",p.haptic_percent);
                     p.stick_deadzone=read("stick_deadzone",p.stick_deadzone);

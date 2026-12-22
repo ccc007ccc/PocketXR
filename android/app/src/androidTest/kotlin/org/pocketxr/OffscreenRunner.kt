@@ -206,6 +206,15 @@ class OffscreenRunner : OffscreenSuite() {
                 await { StreamProfiles.read(isolated,game).getInt("encoder_backend")==1 }
             }
             StreamProfiles.save(isolated,GLOBAL,GameProfile().bundle())
+            display(412,892,{ TestConsole(game,1) }) {
+                await { has("固定注视点渲染 · 关") }
+                click("固定注视点渲染 · 极高")
+                click("保存")
+                await { GameProfile.from(StreamProfiles.read(isolated,game))==GameProfile(gameFoveation=4) }
+                click("跟随全局画面")
+                click("保存")
+                await { GameProfile.from(StreamProfiles.read(isolated,game))==GameProfile(follow=true) }
+            }
             display(412,892,{ TestConsole(game,2) }) {
                 await { has("视频编码 · 自动") && has("兼容其他串流协议") && !has("留空时在局域网自动发现") }
                 for((id,label) in listOf(1 to "H.265",2 to "H.264",4 to "AV1")) {
@@ -334,7 +343,8 @@ class OffscreenRunner : OffscreenSuite() {
                 val actual = GameProfile.from(StreamProfiles.read(isolated, game))
                 check(actual == GameProfile(89,90,41,3,"192.0.2.10",3,2,95,10,false,false,true,preview=2,streamScale=120)) { "Setting round trip failed $actual" }
                 for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
-                    actual.copy(streamScale=49),actual.copy(streamScale=251),
+                    actual.copy(streamScale=49),actual.copy(streamScale=251),actual.copy(gameFoveation=-1),
+                    actual.copy(gameFoveation=5),
                     actual.copy(codec=3), actual.copy(encoderBackend=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
                     val error = runCatching { StreamProfiles.save(isolated, game, invalid.bundle()) }.exceptionOrNull()
                     check(error is IllegalArgumentException)
@@ -347,7 +357,7 @@ class OffscreenRunner : OffscreenSuite() {
                 await { has("已保存") }
                 val defaultGame=actual.inherit(GameProfile(100,72,50,preview=1))
                 check(defaultGame == GameProfile.from(StreamProfiles.read(isolated, game)))
-                val custom=GameProfile(80,80,65,autoStream=false,streamScale=60)
+                val custom=GameProfile(80,80,65,autoStream=false,streamScale=60,gameFoveation=1)
                 StreamProfiles.save(isolated,GLOBAL,custom.bundle())
                 check(defaultGame.inherit(custom)==GameProfile.from(StreamProfiles.read(isolated,game)))
                 check(StreamProfiles.read(isolated,game).getInt("stream_limit_percent")==60)
@@ -371,19 +381,20 @@ class OffscreenRunner : OffscreenSuite() {
             check(Session.read(targetContext.packageName) == Session("ALVR",1548,1656,72,38900,2400,72,2,
                 previewMode=2,previewFps=12,previewLimit=12))
             val oldSession=checkNotNull(Session.read(targetContext.packageName))
-            val wivrn=oldSession.copy(name="WiVRn",liveControls=true)
+            val wivrn=oldSession.copy(name="WiVRn",liveControls=true,gameFoveation=0)
             val receiver=wivrn.copy(name="PocketXR")
             val packed=wivrn.copy(name="ALXR")
             val defaults=GameProfile()
-            check(Setting.entries.size==18)
+            check(Setting.entries.size==19)
+            check(Setting.GameFoveation.timing(defaults,oldSession.copy(liveControls=true))==Timing.Restart)
             check(Setting.entries.count { it.timing(defaults,oldSession)!=Timing.Restart }==2)
-            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==7)
+            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==8)
             check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Rebuild }==7)
             check(Setting.entries.all { it.timing(defaults,wivrn)==it.timing(defaults,receiver) })
             check(Setting.Scale.timing(defaults,wivrn)==Timing.Restart)
             check(Setting.StreamScale.timing(defaults,wivrn)==Timing.Rebuild)
-            check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==6)
-            check(Setting.entries.count { it.timing(defaults,packed.copy(initialAudio=true,initialMic=true))!=Timing.Restart }==8)
+            check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==7)
+            check(Setting.entries.count { it.timing(defaults,packed.copy(initialAudio=true,initialMic=true))!=Timing.Restart }==9)
             check(Setting.Refresh.timing(defaults.copy(backend=2),wivrn)==Timing.Rebuild)
             check(Setting.Codec.timing(defaults.copy(backend=0),packed)==Timing.Restart)
             val mixed=defaults.copy(queue=1,scale=100,tcp=true,headsetScaling=true).savedMessage(targetContext,defaults,wivrn)

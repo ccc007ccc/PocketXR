@@ -16,6 +16,7 @@ struct pocketxr_stream_profile {
     int render_width,render_height; // Recommended OpenXR / VrApi application size per eye.
     int stream_limit_percent,wivrn_decoders; // 100 for panel, 250 for headset-side scaling.
     int encoder_backend; // 0 automatic, 1 MediaCodec, 2 experimental V4L2
+    int game_foveation; // 0 off, 1 low, 2 medium, 3 high, 4 high top
 };
 void pocketxr_load_profile(const struct xrt_instance_info *);
 bool pocketxr_use_surface_producer(void);
