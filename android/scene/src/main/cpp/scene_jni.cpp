@@ -412,6 +412,7 @@ std::string run(JNIEnv *env,jobject activity,const std::string &directory,int se
             if(!running) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         if(!running) throw std::runtime_error("Session did not become READY"); stage="frame loop";
+        const bool slow_source = capture_enabled && !offline && std::getenv("POCKETXR_SCENE_10FPS");
         std::ofstream journal;
         if(capture_enabled) journal.open(directory+"/application-frames.jsonl");
         auto started=std::chrono::steady_clock::now(); auto finish=started+std::chrono::seconds(seconds);
@@ -466,6 +467,10 @@ std::string run(JNIEnv *env,jobject activity,const std::string &directory,int se
                 if(!journal) throw std::runtime_error("Application journal write failed");
             }
             ++frames;
+            // Pace only the synthetic game. The phone compositor and headset keep
+            // their own clocks, including when the same image is reprojected.
+            if (slow_source)
+                std::this_thread::sleep_until(started + std::chrono::milliseconds(100 * frames));
         }
         if (scene_stop) throw std::runtime_error("Scene test was cancelled");
         if (rendered == 0 || valid_poses == 0) throw std::runtime_error("Scene produced no rendered frames or valid poses");

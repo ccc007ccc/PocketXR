@@ -97,3 +97,97 @@ text=text.replace('the PC.', 'the phone.').replace('电脑', '手机').replace('
 text=text.replace('display the WiVRn window','display the PocketXR window').replace('显示 WiVRn 窗口','显示 PocketXR 窗口')
 text=text.replace("WiVRn can't directly", "PocketXR can't directly").replace('WiVRn 无法直接','PocketXR 无法直接')
 write(po,text)
+
+# The render loop is forked only in the private receiver tree. Keep the original
+# checkout and the phone's stock WiVRn backend unchanged.
+write('client/scenes/stereo_frames.h', (root/'receiver/stereo_frames.h').read_text())
+patch('client/scenes/stream.h',
+      ('common_frame(XrTime display_time);', 'common_frame();\n\tbool reset_stereo = true;'))
+stream = (upstream/'client/scenes/stream.cpp').read_text()
+start = stream.index('std::array<std::shared_ptr<shard_accumulator::blit_handle>, 3> scenes::stream::common_frame(')
+end = stream.index('std::shared_ptr<shard_accumulator::blit_handle> scenes::stream::accumulator_images::frame(',start)
+stream = stream[:start] + (root/'receiver/stream_frame.cpp.inc').read_text() + stream[end:]
+
+def replace_once(source, old, new):
+    if source.count(old) != 1:
+        raise RuntimeError('Review pinned client change: '+old)
+    return source.replace(old, new)
+
+stream = replace_once(stream, '#include "stream.h"', '#include "stream.h"\n#include "stereo_frames.h"')
+stream = replace_once(stream, 'video_stream_description = description;', 'video_stream_description = description;\n\treset_stereo = true;')
+stream = replace_once(stream, 'not frame_state.shouldRender or decoders[0].empty() or decoders[1].empty() or state_ == state::shutdown',
+                      'not frame_state.shouldRender or state_ == state::shutdown')
+stream = replace_once(stream, "\t// We don't need those after vkWaitForFences\n\tcurrent_blit_handles.fill(nullptr);\n\n", '')
+stream = replace_once(stream, '\tsession.begin_frame();\n\n#if WIVRN_FEATURE_RENDERDOC', '#if WIVRN_FEATURE_RENDERDOC')
+start = stream.index('\t// Search for frame with desired display time')
+end = stream.index('\tstd::array<XrPosef, view_count> pose;',start)
+stream = stream[:start] + '''\t// Sample only after xrBeginFrame and the previous GPU work have completed.
+    session.begin_frame();
+    current_blit_handles = common_frame();
+    if (!current_blit_handles[0])
+    {
+        session.end_frame(frame_state.predictedDisplayTime, {});
+        return;
+    }
+''' + stream[end:]
+# Re-submit the last released projection on repeats instead of abandoning the
+# OpenXR frame. The original pose and FOV must accompany the released image.
+stream = replace_once(stream, '\tif (max_width > 0 and max_height > 0)',
+                      '\tconst XrSwapchain previous_swapchain = swapchain;\n\tif (max_width > 0 and max_height > 0)')
+start = stream.index('#if WIVRN_FEATURE_RENDERDOC\n\trenderdoc_begin')
+end = stream.index('\tbool use_alpha = false;',start)
+record = stream[start:end]
+stream = stream[:start] + '''    if (!swapchain)
+    {
+        session.end_frame(frame_state.predictedDisplayTime, {});
+        return;
+    }
+    const auto &left = current_blit_handles[0];
+    const bool reuse = pocketxr::reuse_projection(
+        left->feedback.times_displayed != 0, previous_swapchain == XrSwapchain(swapchain),
+        left->view_info.alpha, gui_status == stream_tab::hidden && next_gui_status == stream_tab::hidden,
+        dimming != 0, foveation_center.supports_meta());
+    if (!reuse)
+    {
+''' + record + '''    }
+''' + stream[end:]
+stream = replace_once(stream, '\t\tuse_alpha = blit_handle->view_info.alpha;',
+    '''        use_alpha = blit_handle->view_info.alpha;
+        if (reuse)
+        {
+            pose[i] = blit_handle->view_info.pose[i];
+            continue;
+        }''')
+start = stream.index('\t// Allow the headset to time warp')
+end = stream.index('\t\tfoveation_center.update(', start)
+stream = stream[:start] + '''    for (auto &extent : extents)
+    {
+        extent.width = std::min(extent.width, swapchain.width());
+        extent.height = std::min(extent.height, swapchain.height());
+    }
+
+    if (!reuse)
+    {
+''' + stream[end:]
+stream = replace_once(stream, '\t\tswapchain.release();',
+    '''        swapchain.release();
+    }
+    {
+        // Keep submitting and polling inputs at the headset cadence, even for a 10 FPS game.''')
+stream = replace_once(stream, '\tquery_pool_filled = true;', '\tquery_pool_filled = !reuse;')
+write('client/scenes/stream.cpp',stream)
+
+patch('client/decoder/android/android_decoder.cpp',
+      ('#include <android/hardware_buffer.h>', '#include <android/hardware_buffer.h>\n#include <android/api-level.h>'),
+      ('\t\t// AMediaFormat_setInt32(format.get(), "vendor.qti-ext-dec-low-latency.enable", 1); // Qualcomm low\n\t\t// latency mode\n',''),
+      ('check(AMediaCodec_start(media_codec.get()), "AMediaCodec_start");',
+       '''check(AMediaCodec_start(media_codec.get()), "AMediaCodec_start");
+        // Request the standard Android 11+ parameter on the running decoder.
+        // An unsupported hint must never prevent codec startup.
+        if (android_get_device_api_level() >= 30)
+        {
+            AMediaFormat_ptr options(AMediaFormat_new());
+            AMediaFormat_setInt32(options.get(), "low-latency", 1);
+            auto result = AMediaCodec_setParameters(media_codec.get(), options.get());
+            spdlog::info("PocketXR decoder {} low-latency request status {}", stream_index, int(result));
+        }'''))

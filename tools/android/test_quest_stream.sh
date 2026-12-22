@@ -18,6 +18,7 @@ fi
 serial=$1; phone=$2; api=$3; scale=$4; hz=$5; mbps=$6; duration=$7
 case "${8:-auto}" in auto) codec=0 ;; hevc) codec=1 ;; avc) codec=2 ;; av1) codec=4 ;; *) exit 2 ;; esac
 case "${9:-auto}" in auto) encoder=0 ;; mediacodec) encoder=1 ;; v4l2) encoder=2 ;; *) exit 2 ;; esac
+case "${SLOW_SOURCE:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${CHANGE_RATE:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${LIVE_SETTINGS:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${LIVE_SIZES:-false}" in true|false) ;; *) exit 2 ;; esac
@@ -53,7 +54,7 @@ latest() {
     su -c "ls -td /data/user/0/org.pocketxr.scene/files/runs/offscreen-$api-* 2>/dev/null | head -1"
 }
 previous=$(latest)
-args="-e stream $receiver -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
+args="-e stream $receiver -e slow_source ${SLOW_SOURCE:-false} -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
 timeout -k 3 "$((duration+70))" su -c "am instrument -w -r $args org.pocketxr.scene.test/org.pocketxr.test.OffscreenRunner" > "$output/checks.txt" 2>&1 &
 runner=$!
 cleanup_quest_trial() {

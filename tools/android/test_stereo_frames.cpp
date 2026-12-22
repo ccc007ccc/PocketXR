@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../../receiver/stereo_frames.h"
+#include <array>
+#include <cassert>
+#include <iostream>
+#include <memory>
+
+namespace {
+struct Image {
+    struct { uint64_t frame_index; int64_t received_from_decoder; } feedback;
+    struct { bool alpha; } view_info;
+};
+using Frame = std::shared_ptr<Image>;
+using Frames = std::array<Frame, 3>;
+struct Decoder {
+    Frames latest_frames{};
+    Frame frame(uint64_t id) const {
+        auto image = latest_frames[id % latest_frames.size()];
+        return image && image->feedback.frame_index == id ? image : nullptr;
+    }
+    void put(uint64_t id, int64_t time, bool alpha=false) {
+        latest_frames[id % latest_frames.size()] = std::make_shared<Image>(Image{{id, time}, {alpha}});
+    }
+};
+constexpr int64_t ms = 1'000'000;
+}
+
+int main() {
+    std::array<Decoder, 3> rings{};
+    Frames previous{};
+    auto pair = [&](uint64_t id, int64_t at, bool alpha=false) {
+        rings[0].put(id, at-ms, alpha);
+        rings[1].put(id, at, alpha);
+    };
+    auto select = [&](int64_t now, uint64_t expected) {
+        previous = pocketxr::take_stereo(rings, previous, now, 10*ms);
+        assert(previous[0] && previous[1]);
+        assert(previous[0]->feedback.frame_index == expected);
+        assert(previous[1]->feedback.frame_index == expected);
+        assert(!rings[0].frame(expected) && !rings[1].frame(expected));
+    };
+    rings[0].put(0, ms);
+    rings[1].put(1, 2*ms);
+    assert(!pocketxr::take_stereo(rings, previous, 3*ms, 10*ms)[0]);
+    rings[1].put(0, 4*ms);
+    select(5*ms, 0);
+    // One eye can lap the entire ring. Reproject without mismatched views.
+    for (unsigned i=2; i<=5; ++i) rings[0].put(i, i*10*ms);
+    select(60*ms, 0);
+    rings[1].put(5, 62*ms);
+    select(62*ms, 5);
+    pair(4, 65*ms);
+    select(70*ms, 5);
+    // A 10 FPS source is never held for another input.
+    select(150*ms, 5);
+    pair(6, 162*ms);
+    select(162*ms, 6);
+    // Two recent pairs can be displayed in order. Old backlogs are skipped.
+    pair(7, 173*ms);
+    pair(8, 181*ms);
+    select(182*ms, 7);
+    select(192*ms, 8);
+    pair(9, 194*ms);
+    pair(10, 210*ms);
+    select(211*ms, 10);
+    pair(11, 215*ms);
+    pair(13, 222*ms);
+    select(222*ms, 13);
+    pair(14, 232*ms, true);
+    select(234*ms, 13);
+    rings[2].put(14, 235*ms, true);
+    select(236*ms, 14);
+    assert(previous[2] && previous[2]->feedback.frame_index == 14);
+    rings = {};
+    previous = {};
+    pair(0, 240*ms);
+    select(241*ms, 0);
+    assert(!previous[2]);
+    for (unsigned flags=0; flags<64; ++flags)
+        assert(pocketxr::reuse_projection(flags&1, flags&2, flags&4, flags&8, flags&16, flags&32)
+               == (flags == 11));
+    std::cout << "Receiver stereo pairing, burst and repeat handling passed\n";
+}

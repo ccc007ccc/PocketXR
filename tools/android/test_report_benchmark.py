@@ -21,6 +21,23 @@ class StereoReport(unittest.TestCase):
         self.assertEqual(result['stereo_intervals_over_50ms_excess'], 1)
         self.assertEqual(result['stereo_interval_excess_ms']['p50'], 0)
 
+    def test_reuse_regression_and_pair_latency(self):
+        ms = 1_000_000
+        frames = [dict(frame=i, source_display_time_ns=i+1) for i in range(3)]
+        slots = {t*ms: dict(enumerate(pair)) for t, pair in (
+            (100, (0, 0)), (110, (0, 0)), (120, (1,)), (130, (1, 2)),
+            (180, (1, 1)), (190, (0, 0)), (200, (2, 2)))}
+        feedback = {(eye, i): dict(encode_begin=(60+eye+10*i)*ms,
+                                    received_last_packet=(80+eye+75*i)*ms)
+                    for i in (0, 1) for eye in (0, 1)}
+        result = stereo_feedback(slots, frames, feedback)
+        for counter in ('incomplete_eye_slots', 'mismatched_eye_slots',
+                        'repeated_stereo_slots', 'regressed_stereo_slots'):
+            self.assertEqual(result[counter], 1)
+        self.assertEqual(result['unique_displayed_sources'], 3)
+        self.assertEqual(result['stereo_encode_to_first_predicted_display_ms']['p50'], 40)
+        self.assertEqual(result['last_packet_gaps_during_over_50ms_excess_ms']['p50'], 75)
+
     def test_incomplete_or_reversed_stage(self):
         stages = stage_timings({0: dict(send_begin=1, received_last_packet=4_000_001),
                                 1: dict(send_begin=10, received_last_packet=5),

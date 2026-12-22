@@ -18,9 +18,11 @@ class OffscreenRunner : OffscreenSuite() {
     private var remote: RemoteVideo? = null
     private var imageCheck = false
     private var expectRecovery = false
+    private var slowSource = false
 
     override fun onCreate(arguments: Bundle?) {
         if (arguments != null && arguments.getString("stream") in listOf("wivrn","pocketxr")) {
+            slowSource = arguments.getString("slow_source")=="true"
             imageCheck = arguments.getString("image_check") == "true"
             expectRecovery = arguments.getString("expect_recovery") == "true"
             fun parameter(key: String) = checkNotNull(arguments.getString(key)?.toIntOrNull()) { key }
@@ -28,6 +30,7 @@ class OffscreenRunner : OffscreenSuite() {
                 arguments.getString("codec", "0").toInt(), arguments.getString("encoder","0").toInt(),
                 arguments.getString("change_rate")=="true",arguments.getString("live")=="true",
                 arguments.getString("sizes")=="true",arguments.getString("stream","pocketxr")).also {
+                if(slowSource) require(arguments.getString("api")=="openxr" && !it.live && !it.sizes && !imageCheck)
                 if(it.live) require(it.scale==100 && it.hz==72 && it.seconds>=17 && it.codec==1 && it.encoder==1 && !expectRecovery)
                 if(it.sizes) require(!it.live && !it.changeRate && !expectRecovery && it.scale==150 &&
                     it.hz==90 && it.seconds>=23 && it.codec==1 && it.encoder in 1..2)
@@ -209,10 +212,12 @@ class OffscreenRunner : OffscreenSuite() {
     private fun runScene(api: String, capture: Boolean, trial: String? = null): JSONObject {
         // The standard UI suite verifies pixels. Keep performance trials unpaced.
         val images = capture && (imageCheck || (remote == null && trial == null && !highResolution))
+        if (slowSource) android.system.Os.setenv("POCKETXR_SCENE_10FPS", "1", true)
         if (images) android.system.Os.setenv("POCKETXR_SCENE_IMAGE_CHECK", "1", true)
         return try {
             captureScene(api, capture, trial, images)
         } finally {
+            if (slowSource) android.system.Os.unsetenv("POCKETXR_SCENE_10FPS")
             if (images) android.system.Os.unsetenv("POCKETXR_SCENE_IMAGE_CHECK")
         }
     }
@@ -250,6 +255,11 @@ class OffscreenRunner : OffscreenSuite() {
                     val result = JSONObject(summary.readText())
                     check(result.optBoolean("success") && result.optString("api") == api) { result.toString() }
                     check(result.getString("mode") == if (video == null) "offline_test" else "remote")
+                    if (slowSource) {
+                        val fps=result.getInt("rendered") / result.getDouble("elapsed_seconds")
+                        check(fps in 9.0..10.5) { "Slow-source test produced $fps fps" }
+                        summary.writeText(result.put("source_fps_limit",10).toString())
+                    }
                     if (images) summary.writeText(result.put("image_check", true).toString())
                     if (video != null) {
                         File(folder, "stream-info.json").delete()

@@ -10,7 +10,7 @@ done
 "${PYTHON:-python3}" -B tools/check_project.py
 "${PYTHON:-python3}" -B tools/android/test_verify_preview_loopback.py
 "${PYTHON:-python3}" -B tools/android/test_report_benchmark.py
-for test in resolution wake_margin link_quality wivrn_timing video_codec v4l2_channel; do
+for test in resolution wake_margin link_quality wivrn_timing stereo_frames video_codec v4l2_channel; do
     "${CXX:-c++}" -std=c++23 -Wall -Wextra -Werror "tools/android/test_$test.cpp" -o "$tmp/$test"
     "$tmp/$test"
 done

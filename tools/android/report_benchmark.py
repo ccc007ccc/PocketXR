@@ -47,9 +47,20 @@ def stereo_feedback(slots, compositions, feedback=None):
     # even when it was encoded multiple times or reprojected by the client.
     sources = {c['frame']: c.get('source_display_time_ns', 0) for c in compositions}
     first = {}
+    incomplete = mismatched = repeats = regressions = 0
+    last = None
     for timestamp, eyes in sorted(slots.items()):
-        if 0 in eyes and eyes[0] == eyes.get(1):
-            first.setdefault(eyes[0], timestamp)
+        if 0 not in eyes or 1 not in eyes:
+            incomplete += 1
+        elif eyes[0] != eyes[1]:
+            mismatched += 1
+        else:
+            frame = eyes[0]
+            if last is not None:
+                repeats += frame == last
+                regressions += frame < last
+            last = frame
+            first.setdefault(frame, timestamp)
     active = {}
     for frame, timestamp in first.items():
         if sources.get(frame):
@@ -60,6 +71,8 @@ def stereo_feedback(slots, compositions, feedback=None):
     # headset. A pause in the game alone should not count as a stream stall.
     # Use only consecutive, first-use stereo pairs with both timestamps.
     excess = []
+    pair_latency = []
+    receive_gaps = []
     previous = None
     for frame, timestamp in first.items():
         if not sources.get(frame):
@@ -67,11 +80,25 @@ def stereo_feedback(slots, compositions, feedback=None):
             continue
         starts = [(feedback or {}).get((eye, frame), {}).get('encode_begin', 0) for eye in (0, 1)]
         start = min(starts)
+        if 0 < start <= timestamp:
+            pair_latency.append((timestamp-start)/1e6)
+        received = [(feedback or {}).get((eye, frame), {}).get('received_last_packet', 0) for eye in (0, 1)]
+        ready = max(received) if min(received) > 0 else 0
         if previous and start > previous[1] and frame > previous[2]:
             excess.append(max(0, (timestamp-previous[0])-(start-previous[1]))/1e6)
-        previous = (timestamp, start, frame) if start else None
+            if excess[-1] > 50 and previous[3] and ready > previous[3]:
+                # Same headset clock at both endpoints. This includes sender
+                # stalls and reassembly, so cannot isolate radio latency.
+                receive_gaps.append((ready-previous[3])/1e6)
+        previous = (timestamp, start, frame, ready) if start else None
     return {
         'feedback_display_slots': len(slots),
+        'incomplete_eye_slots': incomplete,
+        'mismatched_eye_slots': mismatched,
+        'repeated_stereo_slots': repeats,
+        'regressed_stereo_slots': regressions,
+        'stereo_encode_to_first_predicted_display_ms': percentiles(pair_latency),
+        'last_packet_gaps_during_over_50ms_excess_ms': percentiles(receive_gaps),
         'unique_stereo_frames': len(first),
         'unique_displayed_sources': len(times),
         'source_display_span_seconds': round(span, 3),
