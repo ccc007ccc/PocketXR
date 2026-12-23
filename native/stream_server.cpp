@@ -2,6 +2,10 @@
 // The handshake follows WiVRn v26.11's server/driver/wivrn_connection.cpp.
 // Copyright (C) 2022 Guillaume Meunier and Patrick Nicolas (upstream handshake).
 #include "receiver_protocol.h"
+#include "notification.h"
+#ifndef POCKETXR_STREAM_LIBRARY
+#include "wivrn_input.h"
+#endif
 #include "wivrn_sockets.h"
 #include "secrets.h"
 #include "smp.h"
@@ -159,6 +163,8 @@ class PeerSession {
                 tracking=std::move(*pose);
                 changed.notify_all();
             }
+        } else if (auto* hand=std::get_if<wivrn::from_headset::hand_tracking>(&packet)) {
+            if (info.hand_tracking && time_synced && callbacks.hand) callbacks.hand(*hand,offset.load());
         } else if (auto* sync=std::get_if<wivrn::from_headset::timesync_response>(&packet)) {
             auto received=now_ns();
             if(!clock_offset.update(sync->query,received,sync->response)) return;
@@ -426,10 +432,15 @@ public:
         if (microphone_available) audio.microphone=wivrn::to_headset::audio_stream_description::device{1,48000};
         control.send(std::move(audio));
         control.send(wivrn::to_headset::refresh_rate_change{refresh_hz});
-        control.send(wivrn::to_headset::tracking_control{
+        wivrn::to_headset::tracking_control request{
             {{wivrn::device_id::HEAD,35'000'000},{wivrn::device_id::LEFT_GRIP,35'000'000},
              {wivrn::device_id::RIGHT_GRIP,35'000'000},{wivrn::device_id::LEFT_AIM,35'000'000},
-             {wivrn::device_id::RIGHT_AIM,35'000'000}},35'000'000});
+             {wivrn::device_id::RIGHT_AIM,35'000'000}},35'000'000};
+        if (info.hand_tracking && callbacks.hand) {
+            request.pattern.push_back({wivrn::device_id::LEFT_HAND,request.motions_to_photons});
+            request.pattern.push_back({wivrn::device_id::RIGHT_HAND,request.motions_to_photons});
+        }
+        control.send(std::move(request));
         control.send(wivrn::to_headset::stream_tab_change{wivrn::stream_tab::hidden});
         receiver=std::thread([this]{receive_loop();});
         try { sender=std::thread([this]{send_loop();}); } catch (...) { stop(); throw; }
@@ -488,7 +499,8 @@ public:
         XrPosef head{{0,0,0,1},{0,0,0}};
         for (const auto& pose:tracking->device_poses) if (pose.device==wivrn::device_id::HEAD) head=pose.pose;
         Views views{};
-        views.display_time=tracking->timestamp;
+        // The diagnostic path receives timestamps in the headset clock already.
+        views.display_time=display_timing.target(index,tracking->timestamp,frame_period());
         for (int eye=0;eye<2;++eye) {
             views.pose[eye]=compose(head,tracking->views[eye].pose);
             views.fov[eye]=tracking->views[eye].fov;
@@ -530,6 +542,9 @@ public:
     }
     void notification(std::string message) {
         if (!pocketxr_client || !healthy()) return;
+        auto notification=pocketxr::parse_notification(message);
+        if(!notification) return;
+        if(info.variant!=pocketxr::notification_variant) message=notification->preview();
         try {
             control.send(wivrn::to_headset::server_message{
                 .kind = wivrn::to_headset::server_message::kind::toast_urgent,
@@ -820,11 +835,12 @@ void PocketXRStream::stop() { impl->stop(); }
 #ifndef POCKETXR_STREAM_LIBRARY
 int main(int argc,char** argv) {
     try {
-        if (argc>3) throw std::runtime_error("Usage: pocketxr_stream_server [PIN [SECONDS]]");
+        const bool check_receiver=argc>=2 && std::string_view(argv[1])=="--receiver-check";
+        if (argc>3) throw std::runtime_error("Usage: pocketxr_stream_server [PIN|--receiver-check [SECONDS]]");
         uint32_t entropy;
         if (RAND_bytes(reinterpret_cast<unsigned char*>(&entropy),sizeof(entropy))!=1) throw std::runtime_error("PIN entropy unavailable");
         std::ostringstream random; random<<std::setw(6)<<std::setfill('0')<<(entropy%1000000);
-        std::string pin=argc>1 ? argv[1] : random.str();
+        std::string pin=argc>1 && !check_receiver ? argv[1] : random.str();
         if (pin.size()!=6 || pin.find_first_not_of("0123456789")!=std::string::npos) throw std::runtime_error("PIN must contain six digits");
         int seconds=argc>2 ? std::stoi(argv[2]) : 20;
         if (seconds<1 || seconds>300) throw std::runtime_error("Duration must be 1..300 seconds");
@@ -838,15 +854,51 @@ int main(int argc,char** argv) {
             if (result<0) { if (errno==EINTR) continue; throw std::system_error(errno,std::generic_category()); }
             if (!(fd.revents&POLLIN)) continue;
             auto [tcp,address]=listener.accept();
-            PeerSession session(std::move(tcp),pin,"private/stream-server",interrupted);
+            // Counts only. No game, real notifications, microphone or pose recording.
+            PocketXRRemoteCallbacks callbacks;
+            unsigned hand_packets=0, optical=0, contact_frames=0;
+            bool cards=false;
+            if (check_receiver) {
+                callbacks.receivers=PocketXRRemoteCallbacks::Receivers::PocketXR;
+                callbacks.configure_video=[&](auto &,auto &,float &,const auto &info,int) {
+                    cards=info.variant==pocketxr::notification_variant;
+                    return pocketxr::Codec::HEVC;
+                };
+                callbacks.hand=[&](const auto &packet,int64_t offset) {
+                    auto hand=pocketxr::decode_hand(packet,offset);
+                    if (!hand) return;
+                    ++hand_packets;
+                    if (hand->active && !hand->controller) ++optical;
+                };
+                callbacks.inputs=[&](const auto &packet,int64_t offset) {
+                    for (const auto &input:pocketxr::decode_inputs(packet,offset)) {
+                        if (input.id>=PocketXRInputId::LeftTriggerTouch && input.id<=PocketXRInputId::YTouch && input.value>0.5f) {
+                            ++contact_frames;
+                            break;
+                        }
+                    }
+                };
+            }
+            PeerSession session(std::move(tcp),pin,"private/stream-server",interrupted,std::move(callbacks));
             session.start();
             PocketXRCodecHooks hooks;
-            hooks.begin_frame=[&](int frame){return session.begin_frame(frame);};
+            hooks.begin_frame=[&](int frame) {
+                if (check_receiver && frame==72)
+                    session.notification("PXN1\torg.test\t周末骑行 🚲\t明天九点在东门集合，记得带上头盔和水。\t");
+                if (check_receiver && frame==288)
+                    session.notification("PXN1\torg.test\tPocketXR · 100%\t通知显示测试完成。\t");
+                return session.begin_frame(frame);
+            };
             hooks.encoded=[&](const PocketXRCodecPacket& packet){session.encoded(packet);};
             std::vector<std::string> arguments={"pocketxr","video/hevc","1280","1280","72",std::to_string(seconds),"2"};
             std::vector<char*> raw; for (auto& argument:arguments) raw.push_back(argument.data());
             int status=pocketxr_run_codec_probe(raw.size(),raw.data(),true,&hooks);
             session.stop(); session.statistics(); session.feedback_statistics();
+            if (check_receiver) {
+                std::cout<<"{\"cards_supported\":"<<(cards?"true":"false")<<",\"hand_packets\":"<<hand_packets
+                         <<",\"optical_samples\":"<<optical<<",\"contact_frames\":"<<contact_frames<<"}\n";
+                if (!cards || session.metrics().stereo_displays==0) return 1;
+            }
             return status;
         }
         throw std::runtime_error("No headset connected before deadline");

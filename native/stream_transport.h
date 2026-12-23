@@ -14,6 +14,7 @@ struct PocketXRRemoteCallbacks {
     // Timestamps in these packets are in the headset's clock. Subtract offset
     // to obtain the server's CLOCK_MONOTONIC domain.
     std::function<void(const wivrn::from_headset::tracking &, int64_t offset)> tracking;
+    std::function<void(const wivrn::from_headset::hand_tracking &, int64_t offset)> hand;
     std::function<void(const wivrn::from_headset::inputs &, int64_t offset)> inputs;
     // A single flagged packet can arrive before valid tracking or system
     // creation. Retry with the same headset request ID until it is handled.

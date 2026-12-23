@@ -34,6 +34,8 @@ struct pocketxr_tracking {
     float trigger[2], squeeze[2];
     struct xrt_vec2 stick[2];
     bool a, b, x, y, menu, stick_click[2];
+    bool a_touch, b_touch, x_touch, y_touch;
+    bool trigger_touch[2], stick_touch[2], rest_touch[2], trigger_near[2], thumb_near[2];
 };
 void pocketxr_update_tracking(const struct pocketxr_tracking *);
 void pocketxr_get_tracking(struct pocketxr_tracking *);
@@ -44,4 +46,6 @@ uint64_t pocketxr_tracking_source_for_time(int64_t query_time);
 }
 #include <string>
 std::string pocketxr_capture_directory();
+struct PocketXRHand;
+void pocketxr_update_hand(const PocketXRHand &);
 #endif

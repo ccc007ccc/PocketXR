@@ -22,6 +22,12 @@ If distant text looks soft, keep the game at 150%, choose **Phone**, turn off th
 
 **To choose an encoder backend**, open **Stream → Encoder backend**. Auto uses MediaCodec. To try **V4L2 (beta)**, select it and save. Start with PocketXR Receiver and H.265. H.264 also works. This option requires root access for PocketXR and has been tested with KernelSU on a OnePlus PJZ110 and Quest 3. AV1, ALVR, ALXR and unavailable drivers fall back to MediaCodec. Check the active backend on the same page while connected. Video defaults apply to games that follow them. Custom profiles retain their own settings.
 
+**To adjust controller position**, open **Settings → Touch controllers → Grip position** for the current game. If the grips appear too far forward, try +5 mm, save and check the result in the headset. The range is −100 to +100 mm. Zero restores the original position. The adjustment moves both grips together and leaves aim rays and bare hands in place.
+
+**To check gestures**, rest your thumb on the stick or a face button, then lift it. For bare hands, enable hand tracking on Quest and in the receiver, put the controllers down and hold your hands in view. Gestures and hand tracking depend on game support.
+
+**To mirror notifications**, open **Settings → Phone notifications**, grant Android notification access and enable mirroring for the selected game. Only enable this for a game you trust. Its process relays titles, text and icons. Update both apps to v0.7.0 for notification cards. Older receivers get short text previews.
+
 **To update PocketXR**, install the new direct launch build signed with the same key. PocketXR automatically refreshes the bundled adapters for the supported VRChat build with direct launch enabled. It keeps the original backup and defers changes while the game is running. Some phones block the update broadcast. To use the new libraries on the first run, tap **Launch** in PocketXR. Starting from the game icon may use the previous libraries once. PocketXR checks again when the game process exits.
 
 **Before updating the game or removing PocketXR**, close the game, tap **Home → Manage game (…) → Restore** and confirm. If it fails, keep the app and backups. Do not delete files manually.

@@ -38,7 +38,7 @@ fn controls(ctx: &Context, packet: ClientControlPacket) {
             ctx.request_idr()
         }
         ClientControlPacket::Buttons(entries) => {
-            const PATHS: [&str; 15] = [
+            const PATHS: [&str; 25] = [
                 "/user/hand/left/input/trigger/value",
                 "/user/hand/right/input/trigger/value",
                 "/user/hand/left/input/squeeze/value",
@@ -54,6 +54,16 @@ fn controls(ctx: &Context, packet: ClientControlPacket) {
                 "/user/hand/left/input/x/click",
                 "/user/hand/left/input/y/click",
                 "/user/hand/left/input/menu/click",
+                "/user/hand/left/input/trigger/touch",
+                "/user/hand/right/input/trigger/touch",
+                "/user/hand/left/input/thumbstick/touch",
+                "/user/hand/right/input/thumbstick/touch",
+                "/user/hand/left/input/thumbrest/touch",
+                "/user/hand/right/input/thumbrest/touch",
+                "/user/hand/right/input/a/touch",
+                "/user/hand/right/input/b/touch",
+                "/user/hand/left/input/x/touch",
+                "/user/hand/left/input/y/touch",
             ];
             let inputs: Vec<_> = entries
                 .into_iter()

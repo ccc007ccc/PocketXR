@@ -125,7 +125,7 @@
     <string name="about">关于 PocketXR</string>
     <string name="version_info">版本 %1$s · 构建 %2$d</string>
     <string name="phone_notifications">手机通知</string>
-    <string name="phone_notifications_hint">在头显中镜像通知标题和图标，需要在 Android 中授予通知访问权限。</string>
+    <string name="phone_notifications_hint">在头显中显示通知标题、正文和图标。请先授予 Android 通知访问权限，再为当前游戏开启镜像。</string>
     <string name="notifications_allow_game">为 %1$s 镜像通知</string>
     <string name="notifications_allow_game_hint">串流时由所选游戏进程转发通知标题、正文和图标。请只为你信任的游戏开启。</string>
     <string name="notifications_install_game">请先安装这个游戏，再开启通知镜像。</string>
@@ -262,6 +262,8 @@
     <string name="mono">48 kHz · 单声道</string>
     <string name="touch">Touch 手柄</string>
     <string name="haptics">振动强度</string>
+    <string name="grip_offset">握把前后校准</string>
+    <string name="grip_offset_hint">正值向掌根，负值向指尖。两手同步，设为 0 恢复原位。仅移动握把，瞄准射线和裸手位置保持不变。</string>
     <string name="deadzone">摇杆死区</string>
     <string name="online_status">在线 · %1$s</string>
     <string name="reset_hint">%1$s 的已识别头显和账号会保留，保存后生效。</string>

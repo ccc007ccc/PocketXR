@@ -496,11 +496,15 @@ class OffscreenRunner : OffscreenSuite() {
                 click("串流游戏声音")
                 click("降低振动强度")
                 setProgress("摇杆死区", 10f)
+                setProgress("握把前后校准", -25f)
+                click("提高握把前后校准")
+                await { has("-20 mm") }
                 click("保存")
                 await { has("已保存") }
                 val actual = GameProfile.from(StreamProfiles.read(isolated, game))
-                check(actual == GameProfile(89,90,41,3,"192.0.2.10",3,2,95,10,false,false,true,preview=2,streamScale=120)) { "Setting round trip failed $actual" }
+                check(actual == GameProfile(89,90,41,3,"192.0.2.10",3,2,95,10,false,false,true,preview=2,streamScale=120,gripOffsetMm=-20)) { "Setting round trip failed $actual" }
                 for (invalid in listOf(actual.copy(scale=49), actual.copy(scale=251), actual.copy(address="999.20."), actual.copy(queue=5),
+                    actual.copy(gripOffsetMm=-101), actual.copy(gripOffsetMm=101),
                     actual.copy(streamScale=49),actual.copy(streamScale=251),actual.copy(gameFoveation=-1),
                     actual.copy(gameFoveation=5),actual.copy(cap=9),actual.copy(cap=201),actual.copy(goal=9),actual.copy(goal=130,cap=120),
                     actual.copy(codec=3), actual.copy(encoderBackend=3), actual.copy(preview=3), actual.copy(deadzone=31), actual.copy(interval=0), actual.copy(hz=88))) {
@@ -539,27 +543,30 @@ class OffscreenRunner : OffscreenSuite() {
             check(Session.read(targetContext.packageName) == Session("ALVR",1548,1656,72,38900,2400,72,2,
                 previewMode=2,previewFps=12,previewLimit=12))
             val oldSession=checkNotNull(Session.read(targetContext.packageName))
-            val wivrn=oldSession.copy(name="WiVRn",liveControls=true,gameFoveation=0,autoCap=0)
+            val wivrn=oldSession.copy(name="WiVRn",liveControls=true,gameFoveation=0,autoCap=0,gripOffsetMm=0)
             val receiver=wivrn.copy(name="PocketXR")
             val packed=wivrn.copy(name="ALXR")
             val defaults=GameProfile()
-            check(Setting.entries.size==22)
+            check(Setting.entries.size==23)
+            check(Setting.GripOffset.timing(defaults,oldSession.copy(liveControls=true))==Timing.Restart)
+            check(Setting.GripOffset.timing(defaults,receiver)==Timing.Live)
             check(Setting.AutoRate.timing(defaults,oldSession.copy(liveControls=true))==Timing.Restart)
             check(Setting.GameFoveation.timing(defaults,oldSession.copy(liveControls=true))==Timing.Restart)
             check(Setting.entries.count { it.timing(defaults,oldSession)!=Timing.Restart }==2)
-            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==11)
+            check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Live }==12)
             check(Setting.entries.count { it.timing(defaults,wivrn)==Timing.Rebuild }==7)
             check(Setting.entries.all { it.timing(defaults,wivrn)==it.timing(defaults,receiver) })
             check(Setting.Scale.timing(defaults,wivrn)==Timing.Restart)
             check(Setting.StreamScale.timing(defaults,wivrn)==Timing.Rebuild)
-            check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==10)
-            check(Setting.entries.count { it.timing(defaults,packed.copy(initialAudio=true,initialMic=true))!=Timing.Restart }==12)
+            check(Setting.entries.count { it.timing(defaults,packed)!=Timing.Restart }==11)
+            check(Setting.entries.count { it.timing(defaults,packed.copy(initialAudio=true,initialMic=true))!=Timing.Restart }==13)
             check(Setting.Refresh.timing(defaults.copy(backend=2),wivrn)==Timing.Rebuild)
             check(Setting.Codec.timing(defaults.copy(backend=0),packed)==Timing.Restart)
             val mixed=defaults.copy(queue=1,scale=100,tcp=true,headsetScaling=true).savedMessage(targetContext,defaults,wivrn)
             for(id in listOf(R.string.apply_live,R.string.apply_video,R.string.apply_restart,R.string.scaling_device))
                 check(mixed.contains(targetContext.getString(id)))
             data.putInt("live_controls",1)
+            data.putInt("grip_offset_mm",25)
             data.putInt("video_queue",2)
             data.putInt("keyframe_seconds",1)
             data.putInt("render_width",1548)
@@ -577,6 +584,7 @@ class OffscreenRunner : OffscreenSuite() {
             data.putInt("input_skips", 4)
             data.putInt("reuse_fps", 18)
             resolver.call(broker, "session_sample", "alvr", data)
+            check(Session.read(targetContext.packageName)?.gripOffsetMm==25)
             check(Session.read(game) == null)
             display(1280, 800, { TestConsole(targetContext.packageName, 3) }) {
                 await { has("60 fps") && has("49 fps") && has("预计延迟") && has("32.1 ms") }

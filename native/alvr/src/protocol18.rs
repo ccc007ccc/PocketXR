@@ -37,7 +37,7 @@ fn tracking(ctx: &Context, packet: WireInput) {
             grip[1] = motion(value);
         }
     }
-    let mut inputs = Vec::with_capacity(15);
+    let mut inputs = Vec::with_capacity(25);
     let timestamp_ns = now_ns();
     for (hand, controller) in packet.legacy.controllers.iter().enumerate() {
         if !controller.enabled {
@@ -59,20 +59,20 @@ fn tracking(ctx: &Context, packet: WireInput) {
         ];
         inputs.extend(values.into_iter().map(|(id, value)| Input {
             id,
-            value,
+            value: if controller.enabled { value } else { 0. },
             timestamp_ns,
         }));
-        for (id, bit) in if hand == 0 {
-            [(12, 13), (13, 15), (14, 1)]
+        // ALVR_INPUT from the pinned ALXR packet_types.h. Unlike ALVR 20,
+        // these are complete state snapshots, including disabled controllers.
+        let bits: &[(u32, u32)] = if hand == 0 {
+            &[(12, 13), (13, 15), (14, 1), (15, 36), (17, 30), (19, 41), (23, 14), (24, 16)]
         } else {
-            [(10, 9), (11, 11), (14, 0)]
-        } {
-            if hand == 1 && id == 14 {
-                continue;
-            }
+            &[(10, 9), (11, 11), (16, 36), (18, 30), (20, 41), (21, 10), (22, 12)]
+        };
+        for &(id, bit) in bits {
             inputs.push(Input {
                 id,
-                value: if controller.buttons & (1 << bit) != 0 {
+                value: if controller.enabled && controller.buttons & (1 << bit) != 0 {
                     1.
                 } else {
                     0.

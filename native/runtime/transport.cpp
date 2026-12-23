@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "transport.h"
+#include "controller.h"
 #include "game_foveation.h"
 #include "auto_bitrate.h"
 #include "audio.h"
@@ -151,6 +152,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     write("render_scale_percent",p.render_scale_percent);
                     write("stream_limit_percent",p.stream_limit_percent);
                     write("video_queue",p.video_queue);write("keyframe_seconds",p.keyframe_seconds);
+                    write("grip_offset_mm",p.grip_offset_mm);
                     write("stick_deadzone",p.stick_deadzone);write("haptic_percent",p.haptic_percent);
                     write("game_audio",p.game_audio);write("headset_mic",p.headset_mic);
                     write("initial_audio",initial.game_audio);write("initial_mic",initial.headset_mic);
@@ -211,6 +213,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     p.video_queue=read("video_queue",p.video_queue);
                     p.haptic_percent=read("haptic_percent",p.haptic_percent);
                     p.stick_deadzone=read("stick_deadzone",p.stick_deadzone);
+                    p.grip_offset_mm=read("grip_offset_mm",p.grip_offset_mm);
                     p.game_audio=read("game_audio",p.game_audio);
                     p.headset_mic=read("headset_mic",p.headset_mic);
                     p.keyframe_seconds=read("keyframe_seconds",p.keyframe_seconds);
@@ -263,35 +266,21 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
         vm->DetachCurrentThread();
     });
 }
-xrt_pose pose(const XrPosef &p) {
-    return {{p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w},
-            {p.position.x,p.position.y,p.position.z}};
-}
 XrPosef pose(const xrt_pose &p) {
     return {{p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w},
             {p.position.x,p.position.y,p.position.z}};
-}
-xrt_space_relation relation(const PocketXRPose &p) {
-    xrt_space_relation result{}; result.pose=pose(p.pose);
-    result.linear_velocity={p.linear_velocity.x,p.linear_velocity.y,p.linear_velocity.z};
-    result.angular_velocity={p.angular_velocity.x,p.angular_velocity.y,p.angular_velocity.z};
-    uint32_t flags=0;
-    if(p.flags&(1u<<0)) flags|=XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
-    if(p.flags&(1u<<1)) flags|=XRT_SPACE_RELATION_POSITION_VALID_BIT;
-    if(p.flags&(1u<<2)) flags|=XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT;
-    if(p.flags&(1u<<3)) flags|=XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
-    if(p.flags&(1u<<4)) flags|=XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
-    if(p.flags&(1u<<5)) flags|=XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
-    result.relation_flags=static_cast<xrt_space_relation_flags>(flags); return result;
 }
 void tracking(const PocketXRTracking &packet) {
     std::lock_guard lock(sample_mutex);
     pocketxr_tracking state{}; pocketxr_get_tracking(&state);
     state.timestamp_ns=packet.timestamp_ns; state.source_timestamp_ns=packet.source_timestamp_ns;
+    using pocketxr::relation;
+    const int grip_offset=pocketxr_current_profile().grip_offset_mm;
     state.head=relation(packet.head);
     for(int eye=0;eye<2;++eye) {
         state.grip[eye]=relation(packet.grip[eye]); state.aim[eye]=relation(packet.aim[eye]);
-        state.eyes[eye]=pose(packet.eyes[eye]);
+        pocketxr::adjust_grip(state.grip[eye],grip_offset);
+        state.eyes[eye]=pocketxr::pose(packet.eyes[eye]);
         const auto &f=packet.fov[eye]; state.fov[eye]={f.angleLeft,f.angleRight,f.angleUp,f.angleDown};
     }
     state.connected=(state.head.relation_flags&XRT_SPACE_RELATION_ORIENTATION_VALID_BIT)!=0;
@@ -300,31 +289,7 @@ void tracking(const PocketXRTracking &packet) {
 void inputs(std::span<const PocketXRInput> packet,float deadzone) {
     std::lock_guard lock(sample_mutex);
     pocketxr_tracking state{}; pocketxr_get_tracking(&state);
-    for(const auto &v:packet) {
-        if(!std::isfinite(v.value)) continue;
-        state.input_timestamp_ns=std::max(state.input_timestamp_ns,v.timestamp_ns);
-        const float analog=std::clamp(v.value,0.f,1.f);
-        const float axis=std::copysign(std::clamp((std::abs(v.value)-deadzone)/(1.f-deadzone),0.f,1.f),v.value);
-        const bool button=v.value>0.5f;
-        switch(v.id) {
-        case PocketXRInputId::LeftTrigger: state.trigger[0]=analog; break;
-        case PocketXRInputId::RightTrigger: state.trigger[1]=analog; break;
-        case PocketXRInputId::LeftSqueeze: state.squeeze[0]=analog; break;
-        case PocketXRInputId::RightSqueeze: state.squeeze[1]=analog; break;
-        case PocketXRInputId::LeftStickX: state.stick[0].x=axis; break;
-        case PocketXRInputId::LeftStickY: state.stick[0].y=axis; break;
-        case PocketXRInputId::RightStickX: state.stick[1].x=axis; break;
-        case PocketXRInputId::RightStickY: state.stick[1].y=axis; break;
-        case PocketXRInputId::LeftStickClick: state.stick_click[0]=button; break;
-        case PocketXRInputId::RightStickClick: state.stick_click[1]=button; break;
-        case PocketXRInputId::A: state.a=button; break;
-        case PocketXRInputId::B: state.b=button; break;
-        case PocketXRInputId::X: state.x=button; break;
-        case PocketXRInputId::Y: state.y=button; break;
-        case PocketXRInputId::Menu: state.menu=button; break;
-        default: break;
-        }
-    }
+    pocketxr::apply_inputs(state,packet,deadzone);
     pocketxr_update_tracking(&state);
 }
 std::string files_directory(const xrt_instance_info *info) {
@@ -394,6 +359,7 @@ void pocketxr_start_stream(const xrt_instance_info *info) {
         pocketxr_profile_headset(info.eye_width,info.eye_height,info.model.c_str(),info.wivrn_decoders,nullptr);
     };
     callbacks.tracking=tracking;
+    callbacks.hand=pocketxr_update_hand;
     callbacks.inputs=[](auto packet){inputs(packet,pocketxr_current_profile().stick_deadzone/100.f);};
     callbacks.recenter=pocketxr_recenter_spaces;
     callbacks.connection=[](bool connected) {

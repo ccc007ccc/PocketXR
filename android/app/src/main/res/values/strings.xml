@@ -125,7 +125,7 @@
     <string name="about">About PocketXR</string>
     <string name="version_info">Version %1$s · build %2$d</string>
     <string name="phone_notifications">Phone notifications</string>
-    <string name="phone_notifications_hint">Mirror notification titles and icons in the headset. Android must grant Notification access.</string>
+    <string name="phone_notifications_hint">Show notification titles, text and icons in the headset. Grant Android notification access, then enable mirroring for this game.</string>
     <string name="notifications_allow_game">Mirror notifications for %1$s</string>
     <string name="notifications_allow_game_hint">The selected game process relays titles, text and icons to the headset. Enable this only for a game you trust.</string>
     <string name="notifications_install_game">Install this game before enabling notification mirroring.</string>
@@ -262,6 +262,8 @@
     <string name="mono">48 kHz · Mono</string>
     <string name="touch">Touch controllers</string>
     <string name="haptics">Haptic strength</string>
+    <string name="grip_offset">Grip position</string>
+    <string name="grip_offset_hint">Positive moves both grips toward the wrists, negative toward the fingertips. Zero restores the original position. Aim rays and bare hands stay in place.</string>
     <string name="deadzone">Stick dead zone</string>
     <string name="online_status">Online · %1$s</string>
     <string name="reset_hint">%1$s keeps the headset and account. Save to apply.</string>

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime_bridge.h"
+#include "controller.h"
+#include "b_hand_tracker.h"
 #include "transport.h"
 #include "audio.h"
 #include "profile.h"
@@ -31,6 +33,7 @@
 namespace {
 std::mutex state_mutex;
 pocketxr_tracking state{};
+std::array<pocketxr::HandSample,2> hands{};
 std::map<int64_t,uint64_t> tracking_samples;
 bool offline = false;
 std::string capture;
@@ -107,26 +110,15 @@ xrt_result_t update_inputs(xrt_device *dev) {
         auto &input = dev->inputs[i]; input.active = s.connected;
         input.timestamp = s.input_timestamp_ns ? s.input_timestamp_ns : s.timestamp_ns;
         if (self->hand < 0) continue;
-        int h = self->hand;
-        switch (input.name) {
-        case XRT_INPUT_TOUCH_TRIGGER_VALUE: input.value.vec1.x = s.trigger[h]; break;
-        case XRT_INPUT_TOUCH_SQUEEZE_VALUE: input.value.vec1.x = s.squeeze[h]; break;
-        case XRT_INPUT_TOUCH_THUMBSTICK: input.value.vec2 = s.stick[h]; break;
-        case XRT_INPUT_TOUCH_THUMBSTICK_CLICK: input.value.boolean = s.stick_click[h]; break;
-        case XRT_INPUT_TOUCH_A_CLICK: input.value.boolean = s.a; break;
-        case XRT_INPUT_TOUCH_B_CLICK: input.value.boolean = s.b; break;
-        case XRT_INPUT_TOUCH_X_CLICK: input.value.boolean = s.x; break;
-        case XRT_INPUT_TOUCH_Y_CLICK: input.value.boolean = s.y; break;
-        case XRT_INPUT_TOUCH_MENU_CLICK: input.value.boolean = s.menu; break;
-        default: break;
-        }
+        pocketxr::set_input(input,s,self->hand);
     }
     return XRT_SUCCESS;
 }
 Device *make_device(int hand) {
     auto flags = hand < 0 ? static_cast<u_device_alloc_flags>(U_DEVICE_ALLOC_HMD | U_DEVICE_ALLOC_TRACKING_NONE)
                           : U_DEVICE_ALLOC_TRACKING_NONE;
-    auto *device = U_DEVICE_ALLOCATE(Device, flags, hand < 0 ? 1 : 11, hand < 0 ? 0 : 1);
+    const auto names = pocketxr::device_inputs(hand);
+    auto *device = U_DEVICE_ALLOCATE(Device, flags, names.size(), hand < 0 ? 0 : 1);
     if (!device) return nullptr;
     auto &dev = device->base;
     device->hand = hand;
@@ -154,11 +146,14 @@ Device *make_device(int hand) {
     } else {
         dev.name = XRT_DEVICE_TOUCH_CONTROLLER;
         dev.device_type = hand == 0 ? XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER : XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER;
-        const xrt_input_name names[] = {XRT_INPUT_TOUCH_GRIP_POSE, XRT_INPUT_TOUCH_AIM_POSE,
-            XRT_INPUT_TOUCH_TRIGGER_VALUE, XRT_INPUT_TOUCH_SQUEEZE_VALUE, XRT_INPUT_TOUCH_THUMBSTICK,
-            XRT_INPUT_TOUCH_THUMBSTICK_CLICK, XRT_INPUT_TOUCH_A_CLICK, XRT_INPUT_TOUCH_B_CLICK,
-            XRT_INPUT_TOUCH_X_CLICK, XRT_INPUT_TOUCH_Y_CLICK, XRT_INPUT_TOUCH_MENU_CLICK};
-        for (unsigned i = 0; i < 11; ++i) dev.inputs[i].name = names[i];
+        for (size_t i = 0; i < names.size(); ++i) dev.inputs[i].name = names[i];
+        dev.supported.hand_tracking = true;
+        dev.get_hand_tracking = [](xrt_device *dev, xrt_input_name name, int64_t,
+                                   xrt_hand_joint_set *out, int64_t *timestamp) {
+            const int h = reinterpret_cast<Device *>(dev)->hand;
+            std::lock_guard lock(state_mutex);
+            return hands[h].locate(h,name,state.connected,os_monotonic_get_ns(),*out,*timestamp);
+        };
         dev.outputs[0].name = XRT_OUTPUT_NAME_TOUCH_HAPTIC;
         dev.set_output = [](xrt_device *device, xrt_output_name name, const xrt_output_value *value) {
             if (name != XRT_OUTPUT_NAME_TOUCH_HAPTIC) return XRT_ERROR_INPUT_UNSUPPORTED;
@@ -177,6 +172,7 @@ struct Devices : xrt_system_devices {
             for (uint32_t i = 0; i < ptr->static_xdev_count; ++i) xrt_device_destroy(&ptr->static_xdevs[i]);
             delete static_cast<Devices *>(ptr);
         });
+        create_hand_tracker = b_hand_tracker_create;
     }
 };
 struct Instance : xrt_instance {
@@ -202,6 +198,9 @@ struct Instance : xrt_instance {
                 devices->static_xdevs[devices->static_xdev_count++] = &dev->base;
             }
             devices->static_roles.head = devices->static_xdevs[0];
+            auto &ht = devices->static_roles.hand_tracking;
+            ht.unobstructed.left = ht.conforming.left = devices->static_xdevs[1];
+            ht.unobstructed.right = ht.conforming.right = devices->static_xdevs[2];
             auto *spaces = b_space_overseer_create(&system->broadcast);
             if (!spaces) { xrt_system_devices *base = devices; xrt_system_devices_destroy(&base); b_system_destroy(&system); return XRT_ERROR_ALLOCATION; }
             pocketxr_tracking tracking{};
@@ -244,6 +243,7 @@ struct Instance : xrt_instance {
 extern "C" void pocketxr_configure_runtime(int test, const char *directory) {
     std::lock_guard lock(state_mutex); offline = test != 0; capture = directory ? directory : "";
     tracking_samples.clear();
+    hands = {};
     if (offline) {
         state = {}; state.connected = true;
         state.head.pose = XRT_POSE_IDENTITY; state.head.pose.position.y = 1.6f;
@@ -260,8 +260,13 @@ extern "C" void pocketxr_configure_runtime(int test, const char *directory) {
 extern "C" bool pocketxr_runtime_available() { std::lock_guard lock(state_mutex); return state.connected; }
 extern "C" bool pocketxr_offline_test() { std::lock_guard lock(state_mutex); return offline; }
 extern "C" void pocketxr_update_tracking(const pocketxr_tracking *value) { std::lock_guard lock(state_mutex); if (!offline) {
-    state = *value; if(!state.connected) tracking_samples.clear();
+    state = *value;
+    if(!state.connected) { tracking_samples.clear(); hands = {}; }
 } }
+void pocketxr_update_hand(const PocketXRHand &sample) {
+    std::lock_guard lock(state_mutex);
+    if (!offline && state.connected && sample.side>=0 && sample.side<2) hands[sample.side].update(sample);
+}
 extern "C" void pocketxr_note_tracking_sample(int64_t time,uint64_t source) {
     if(time<=0 || !source) return;
     std::lock_guard lock(state_mutex);tracking_samples[time]=source;

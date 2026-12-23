@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stream_backend.h"
 #include "stream_transport.h"
+#include "wivrn_input.h"
 #include "runtime/link_quality.h"
 #include "alvr/bridge.h"
 #include <android/log.h>
@@ -15,19 +16,7 @@
 #include <thread>
 
 namespace {
-// The WiVRn wire format orders velocity validity before pose tracking.
-// PocketXRPose uses the opposite order for both head and controller poses.
-constexpr uint32_t pose_flags(uint8_t wire) {
-    using namespace wivrn::from_headset;
-    return ((wire & orientation_valid) ? 1u : 0u) |
-           ((wire & position_valid) ? 2u : 0u) |
-           ((wire & orientation_tracked) ? 4u : 0u) |
-           ((wire & position_tracked) ? 8u : 0u) |
-           ((wire & linear_velocity_valid) ? 16u : 0u) |
-           ((wire & angular_velocity_valid) ? 32u : 0u);
-}
-static_assert(pose_flags(wivrn::from_headset::orientation_tracked | wivrn::from_headset::position_tracked)==12);
-static_assert(pose_flags(wivrn::from_headset::linear_velocity_valid | wivrn::from_headset::angular_velocity_valid)==48);
+using pocketxr::pose_flags;
 class WiVRnBackend final : public PocketXRStreamBackend {
     std::unique_ptr<PocketXRStream> stream;
     static PocketXRPose convert(const wivrn::from_headset::tracking::pose &p) {
@@ -55,18 +44,11 @@ public:
             for(int eye=0;eye<2;++eye) { state.eyes[eye]=packet.views[eye].pose; state.fov[eye]=packet.views[eye].fov; }
             if(observer.tracking) observer.tracking(state);
         };
-        cb.inputs=[observer](const auto &packet,int64_t offset) {
-            static const std::pair<wivrn::device_id,PocketXRInputId> ids[]={
-                {wivrn::device_id::LEFT_TRIGGER_VALUE,PocketXRInputId::LeftTrigger},{wivrn::device_id::RIGHT_TRIGGER_VALUE,PocketXRInputId::RightTrigger},
-                {wivrn::device_id::LEFT_SQUEEZE_VALUE,PocketXRInputId::LeftSqueeze},{wivrn::device_id::RIGHT_SQUEEZE_VALUE,PocketXRInputId::RightSqueeze},
-                {wivrn::device_id::LEFT_THUMBSTICK_X,PocketXRInputId::LeftStickX},{wivrn::device_id::LEFT_THUMBSTICK_Y,PocketXRInputId::LeftStickY},
-                {wivrn::device_id::RIGHT_THUMBSTICK_X,PocketXRInputId::RightStickX},{wivrn::device_id::RIGHT_THUMBSTICK_Y,PocketXRInputId::RightStickY},
-                {wivrn::device_id::LEFT_THUMBSTICK_CLICK,PocketXRInputId::LeftStickClick},{wivrn::device_id::RIGHT_THUMBSTICK_CLICK,PocketXRInputId::RightStickClick},
-                {wivrn::device_id::A_CLICK,PocketXRInputId::A},{wivrn::device_id::B_CLICK,PocketXRInputId::B},
-                {wivrn::device_id::LEFT_X_CLICK,PocketXRInputId::X},{wivrn::device_id::LEFT_Y_CLICK,PocketXRInputId::Y},{wivrn::device_id::LEFT_MENU_CLICK,PocketXRInputId::Menu}};
-            std::vector<PocketXRInput> values;
-            for(const auto &value:packet.values) for(auto [wire,id]:ids) if(value.id==wire) values.push_back({id,value.value,value.last_change_time-offset});
-            if(observer.inputs) observer.inputs(values);
+        if(observer.hand) cb.hand=[notify=observer.hand](const auto &packet,int64_t offset) {
+            if(auto sample=pocketxr::decode_hand(packet,offset)) notify(*sample);
+        };
+        cb.inputs=[notify=observer.inputs](const auto &packet,int64_t offset) {
+            if(notify) notify(pocketxr::decode_inputs(packet,offset));
         };
         cb.allow_mic=config.headset_mic;
         cb.microphone=[observer](const auto &packet,int64_t) { if(observer.microphone) observer.microphone(packet.payload,packet.timestamp); };
@@ -145,7 +127,7 @@ public:
         };
         callbacks.inputs=[](void *user,const pxr_input *p,size_t count) {
             auto &self=*static_cast<AlvrBackend *>(user);std::vector<PocketXRInput> input;
-            for(size_t i=0;i<count;++i) if(p[i].id<=static_cast<uint32_t>(PocketXRInputId::Menu)) input.push_back({static_cast<PocketXRInputId>(p[i].id),p[i].value,p[i].timestamp_ns});
+            for(size_t i=0;i<count;++i) if(p[i].id<static_cast<uint32_t>(PocketXRInputId::Count)) input.push_back({static_cast<PocketXRInputId>(p[i].id),p[i].value,p[i].timestamp_ns});
             if(self.observer.inputs) self.observer.inputs(input);
         };
         callbacks.connection=[](void *user,bool value) {auto &self=*static_cast<AlvrBackend *>(user);if(self.observer.connection) self.observer.connection(value);};
@@ -229,6 +211,10 @@ class AutoBackend final : public PocketXRStreamBackend {
             wake.notify_all();
         };
         result.tracking=[this,id](const auto &state) {std::lock_guard lock(callback_mutex);if(selected==id && callbacks.tracking) callbacks.tracking(state);};
+        if(callbacks.hand) result.hand=[this,id](const auto &sample) {
+            std::lock_guard lock(callback_mutex);
+            if(selected==id) callbacks.hand(sample);
+        };
         result.inputs=[this,id](auto input) {std::lock_guard lock(callback_mutex);if(selected==id && callbacks.inputs) callbacks.inputs(input);};
         result.microphone=[this,id](auto input,int64_t stamp) {std::lock_guard lock(callback_mutex);if(selected==id && callbacks.microphone) callbacks.microphone(input,stamp);};
         result.recenter=[this,id](int64_t stamp) {std::lock_guard lock(callback_mutex);return selected==id && callbacks.recenter && callbacks.recenter(stamp);};

@@ -32,7 +32,7 @@ public final class RuntimeProvider extends ContentProvider {
                 "render_width","render_height","source_width","source_height","render_scale_percent","stream_limit_percent","initial_audio","initial_mic"})
             data.putInt(key,sample.getInt(key));
         if(sample.containsKey("client_fps")) data.putInt("client_fps",sample.getInt("client_fps"));
-        for(String key:new String[]{"active_game_foveation","game_foveation","game_foveation_blocked","auto_bitrate_cap","auto_bitrate_goal"})
+        for(String key:new String[]{"active_game_foveation","game_foveation","game_foveation_blocked","auto_bitrate_cap","auto_bitrate_goal","grip_offset_mm"})
             if(sample.containsKey(key)) data.putInt(key,sample.getInt(key));
         if(sample.containsKey("fresh_fps") && sample.containsKey("reuse_fps")) {
             data.putInt("fresh_fps",sample.getInt("fresh_fps"));

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.meumeu.wivrn;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.util.Base64;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+
+/** Draw synthetic cards on Android. Writes one PNG to stdout. */
+public final class NotificationCardProbe {
+    public static void main(String[] args) throws Exception {
+        // app_process starts outside Zygote. Newer Android versions defer
+        // font initialization to application startup, which it skips.
+        if (android.graphics.Typeface.DEFAULT == null) {
+            android.graphics.Typeface.class.getMethod("loadPreinstalledSystemFontMap").invoke(null);
+        }
+        Bitmap icon = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(0xffffffff);
+        Canvas canvas = new Canvas(icon);
+        canvas.drawCircle(32, 32, 26, paint);
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        icon.compress(Bitmap.CompressFormat.PNG, 100, png);
+        String data = Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP | Base64.URL_SAFE | Base64.NO_PADDING);
+        String[] samples = {
+            "PXN1\torg.test\t周末骑行小组 🚲\t明天九点在东门集合。记得带上头盔和水，我们沿河骑到公园，再去咖啡店休息一下。\t",
+            "PXN1\torg.test\tMusic · 100%\t\t" + data,
+            "PXN1\torg.test\t会议提醒 · Team sync 🗓️\t设计评审将在 5 分钟后开始\tbad-base64!",
+            "PXN1\torg.test\t" + "💬长标题".repeat(32) + "\t" + "unbroken".repeat(32) + "\t"};
+        if (NotificationCard.render("PXN1\tbad".getBytes(StandardCharsets.UTF_8)) != null) throw new AssertionError();
+        Bitmap sheet = Bitmap.createBitmap(680, 680, Bitmap.Config.ARGB_8888);
+        Canvas target = new Canvas(sheet);
+        target.drawColor(0xff697785);
+        int y = 16;
+        for (String message : samples) {
+            byte[] bytes = NotificationCard.render(message.getBytes(StandardCharsets.UTF_8));
+            Bitmap card = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (card.getWidth() != 640 || card.getHeight() > 185 || card.getHeight() < 108) throw new AssertionError();
+            target.drawBitmap(card, 20, y, null);
+            y += card.getHeight() + 16;
+        }
+        Bitmap result = Bitmap.createBitmap(sheet, 0, 0, 680, y);
+        if (!result.compress(Bitmap.CompressFormat.PNG, 100, System.out)) throw new AssertionError();
+        System.out.flush();
+    }
+}

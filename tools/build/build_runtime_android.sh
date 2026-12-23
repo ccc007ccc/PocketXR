@@ -9,4 +9,4 @@ cmake -S native/runtime -B .cache/build/runtime-android -G Ninja \
     -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DEigen3_DIR=/usr/share/eigen3/cmake
 cmake --build .cache/build/runtime-android --target \
-    pocketxr_openxr openxr_loader pocketxr_recenter_probe -j8
+    pocketxr_openxr openxr_loader pocketxr_recenter_probe pocketxr_input_probe -j8

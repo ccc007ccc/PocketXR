@@ -131,10 +131,21 @@ fn peer20(socket: TcpStream, abort: bool, scene: Option<&std::path::Path>) {
             ..Default::default()
         })
         .unwrap();
-    tx.send(&ClientControlPacket::Buttons(vec![ButtonEntry {
-        path_id: common20::hash_string("/user/hand/right/input/a/click"),
-        value: ButtonValue::Binary(true),
-    }]))
+    tx.send(&ClientControlPacket::Buttons(
+        [
+            "/user/hand/right/input/a/click",
+            "/user/hand/right/input/a/touch",
+            "/user/hand/left/input/thumbstick/touch",
+            "/user/hand/left/input/thumbrest/touch",
+            "/user/hand/right/input/trigger/touch",
+        ]
+        .into_iter()
+        .map(|path| ButtonEntry {
+            path_id: common20::hash_string(path),
+            value: ButtonValue::Binary(true),
+        })
+        .collect(),
+    ))
     .unwrap();
     tx.send(&ClientControlPacket::RequestIdr).unwrap();
     let mut data = mic.get_buffer(&()).unwrap();
@@ -362,7 +373,8 @@ async fn peer18(socket: TcpStream) {
     for hand in &mut sample.legacy.controllers {
         hand.enabled = true;
     }
-    sample.legacy.controllers[1].buttons = 1 << 9;
+    sample.legacy.controllers[0].buttons = (1 << 30) | (1 << 41);
+    sample.legacy.controllers[1].buttons = (1 << 9) | (1 << 10) | (1 << 36);
     let mut input = SenderBuffer::new(INPUT, 1024).unwrap();
     input.encode(&sample).unwrap();
     track.send_buffer_ref(&mut input).await.unwrap();

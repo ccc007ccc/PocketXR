@@ -3,6 +3,8 @@
 // or validate a headset's microphone, speakers, decoder or display.
 #include "stream_transport.h"
 #include "receiver_protocol.h"
+#include "notification.h"
+#include "wivrn_input.h"
 #include "wivrn_sockets.h"
 #include "secrets.h"
 #include "smp.h"
@@ -57,6 +59,7 @@ class Client {
     Control control;
     Stream stream{-1};
     bool scene_tracking=false;
+    bool hands_requested=false;
     Incoming receive(std::chrono::milliseconds timeout = 5000ms) {
         const auto deadline = Clock::now() + timeout;
         while (Clock::now() < deadline) {
@@ -123,7 +126,8 @@ public:
         return value;
     }
     Client(crypto::key &key, const std::string &pin, bool paired, bool udp=false, bool av1_only=false,
-           uint64_t version=wivrn::protocol_version, bool expect_rejection=false, bool scene=false) : control(address()) {
+           uint64_t version=wivrn::protocol_version, bool expect_rejection=false, bool scene=false,
+           bool cards=false) : control(address()) {
         control.send(wivrn::from_headset::crypto_handshake{
             .protocol_version = version,
             .public_key = key.public_key(), .name = "PocketXR explicit loopback probe"});
@@ -166,6 +170,10 @@ public:
         info.speaker = wivrn::from_headset::headset_info_packet::audio_description{2, 48000};
         info.microphone = wivrn::from_headset::headset_info_packet::audio_description{1, 48000};
         info.system_name = "phone-only synthetic loopback";
+        if(cards) {
+            info.variant=pocketxr::notification_variant;
+            info.hand_tracking=true;
+        }
         if (scene) {
             scene_tracking=true;
             info.render_eye_width = info.stream_eye_width = 2064;
@@ -226,10 +234,33 @@ public:
         require(audio.speaker && audio.microphone && audio.speaker->sample_rate == 48000 &&
                 audio.speaker->num_channels == 2 && audio.microphone->sample_rate == 48000 &&
                 audio.microphone->num_channels == 1, "PCM format negotiation did not match the devices");
-        take<wivrn::to_headset::tracking_control>();
+        const auto request=take<wivrn::to_headset::tracking_control>();
+        auto count=[&](auto device) {
+            return std::count_if(request.pattern.begin(),request.pattern.end(),[&](auto item) {
+                return item.device==device && item.prediction_ns==request.motions_to_photons;
+            });
+        };
+        hands_requested=count(wivrn::device_id::LEFT_HAND)==1 && count(wivrn::device_id::RIGHT_HAND)==1;
         auto packet = receive();
         while (!service(packet)) packet = receive();
         until([&] { return server.connected(); }, "Server did not accept synchronized loopback tracking");
+    }
+    void check_controls(PocketXRStream &server,bool cards) {
+        require(hands_requested==cards,"Hand tracking capability ignored");
+        const std::string sample="PXN1\torg.test\t单车 🚲\t出发啦！\tiVBORw0KGgo";
+        server.notification("PXN1\tmalformed");
+        server.notification(sample);
+        auto toast=take<wivrn::to_headset::server_message>();
+        require(toast.msg==(cards?sample:"单车 🚲\n出发啦！"),"Notification format or UTF-8 mismatch");
+        if(!cards) return;
+        using Hand=wivrn::from_headset::hand_tracking;
+        Hand hand{}; hand.hand=Hand::right; hand.production_timestamp=now_ns(); hand.timestamp=now_ns()+35'000'000;
+        for(auto &joint:hand.joints.emplace()) {
+            joint.position.y=1.3f; joint.orientation=pack({0,0,0,1}); joint.flags=51; joint.radius=87;
+        }
+        stream.send(std::move(hand));
+        stream.send(wivrn::from_headset::inputs{{{wivrn::device_id::LEFT_THUMBSTICK_TOUCH,1,now_ns()},
+                                                {wivrn::device_id::RIGHT_TRIGGER_TOUCH,1,now_ns()}}});
     }
     void microphone(std::span<uint8_t> data, int64_t timestamp) {
         // WiVRn encrypts spans in place; keep the comparison reference intact.
@@ -371,7 +402,15 @@ int main(int argc,char **argv) {
             }
         };
         cb.inputs=[&](auto inputs) {
-            for(auto &entry:inputs) if(entry.id==PocketXRInputId::A && entry.value==1.f) ++button;
+            using enum PocketXRInputId;
+            auto down=[&](PocketXRInputId id) {
+                return std::any_of(inputs.begin(),inputs.end(),[id](auto &v){ return v.id==id && v.value==1.f; });
+            };
+            if(down(A)) {
+                if(!down(ATouch) || !down(LeftStickTouch) || !down(LeftRestTouch) || !down(RightTriggerTouch) ||
+                   down(LeftStickClick) || down(RightStickTouch) || down(LeftTriggerTouch)) valid=false;
+                ++button;
+            }
         };
         cb.microphone=[&](auto bytes,int64_t time) {
             if(time<=0 || bytes.size()!=960 || !std::all_of(bytes.begin(),bytes.end(),[](auto b){return b==0x55;})) valid=false;
@@ -404,7 +443,7 @@ int main(int argc,char **argv) {
             require(server->video_layout()==PocketXRVideoLayout::SideBySide,"Stereo layout mismatch");
             require(server->microphone(true),"Microphone enable failed");
             until([&]{return tracking==stamp && button>=round && mics>=round && centers>=round;},"Missing incoming media or input");
-            require(valid && server->take_keyframe_request()==1,"Invalid tracking, microphone or packed IDR");
+            require(valid && server->take_keyframe_request()==1,"Invalid tracking, touch, microphone or packed IDR");
             check_drop();
             require(server->speaker(speaker,now_ns()) && server->haptic(0,10000000,80,.25f)
                     && server->haptic(1,20000000,100,.5f),"Outgoing media rejected");
@@ -467,7 +506,7 @@ int main(int argc,char **argv) {
         server->stop();
         std::cout<<"{\"success\":true,\"mode\":\"local_auto_loopback\",\"aborted_handshake_recovered\":true,"
             "\"exclusive_and_resumed_both_directions\":true,\"drop_counter_and_idr_checked\":true,"
-            "\"dependent_images_suppressed\":true,\"independent_eye_recovery\":true,"
+            "\"dependent_images_suppressed\":true,\"independent_eye_recovery\":true,\"alvr_alxr_touch\":true,"
             "\"order\":[\"alvr\",\"alxr\",\"wivrn\",\"pocketxr\"],\"microphone_packets\":"<<mics<<",\"recenter_requests\":"<<centers
             <<",\"transport\":"<<server->statistics()<<"}\n";
         return 0;
@@ -579,21 +618,36 @@ int main(int argc, char **argv) {
         server.stop();
         require(connects == 2 && disconnects >= 2, "Connection callbacks did not complete");
         callbacks.receivers=PocketXRRemoteCallbacks::Receivers::PocketXR;
+        std::atomic<bool> hand_seen=false,touch_seen=false;
+        callbacks.hand=[&](const auto &wire,int64_t offset) {
+            auto hand=pocketxr::decode_hand(wire,offset);
+            hand_seen=hand && hand->side==1 && hand->active && !hand->controller &&
+                      hand->joints[25].pose.pose.position.y==1.3f && hand->joints[25].pose.flags==15;
+        };
+        callbacks.inputs=[&](const auto &wire,int64_t offset) {
+            auto inputs=pocketxr::decode_inputs(wire,offset);
+            touch_seen=inputs[size_t(PocketXRInputId::LeftStickTouch)].value==1 &&
+                       inputs[size_t(PocketXRInputId::RightTriggerTouch)].value==1 &&
+                       !inputs[size_t(PocketXRInputId::LeftStickClick)].value;
+        };
         PocketXRStream exclusive{state.path.string(),callbacks,"583102"};
         for (auto version : {wivrn::protocol_version, uint64_t{0}}) {
             Client rejected{key,"",false,false,false,version,true};
             require(!exclusive.connected() && !exclusive.generation(),"Foreign receiver claimed session");
         }
         for (int round=0; round<2; ++round) {
-            Client client{key,exclusive.pin(),round==1,round==1,false,pocketxr::receiver_version};
+            Client client{key,exclusive.pin(),round==1,round==1,false,pocketxr::receiver_version,false,false,round==1};
             client.synchronize(exclusive,round ? wivrn::h264 : wivrn::h265);
             require(exclusive.pocketxr_receiver(),"Incorrect receiver identity");
+            client.check_controls(exclusive,round==1);
+            if(round==1) until([&]{return hand_seen && touch_seen;},"Missing hand joints or contact");
             client.check_video(exclusive);
             client.close();
             until([&]{return !exclusive.connected();},"PocketXR failed to disconnect");
         }
         exclusive.stop();
         std::cout << "{\"success\":true,\"pocketxr_exclusive\":true,\"diagnostic_only\":true,\"mode\":\"phone_tcp_udp_loopback\","
+            "\"notifications_legacy_and_card\":true,\"optical_hand_and_touch\":true,"
             "\"udp_batch_and_video_verified\":true,"
             "\"real_headset_verified\":false,\"encrypted_pairing\":true,\"paired_reconnect\":true,"
             "\"tcp_coalesced_audio_verified\":true,"

@@ -22,7 +22,7 @@
 
 namespace {
 std::mutex mutex;
-constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,4,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,100,0,0,0,0,100};
+constexpr pocketxr_stream_profile defaults{1548,1656,72,30,75,2064,2208,4,0,{},"Quest 3",2,1,100,0,1,1,0,0,1548,1656,100,0,0,0,0,100,0};
 pocketxr_stream_profile profile=defaults;
 pocketxr::VideoSettings requested=pocketxr::video_settings(defaults);
 std::atomic<int> refresh{defaults.refresh_hz};
@@ -191,7 +191,7 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                                              read("stick_deadzone",0),read("game_audio",1),read("headset_mic",1),read("transport_tcp",0),
                                              read("phone_preview",0),0,0,read("stream_limit_percent",100),
                                              read("wivrn_decoders",0),read("encoder_backend",0),
-                                             read("game_foveation",0),0,100};
+                                             read("game_foveation",0),0,100,std::clamp(read("grip_offset_mm",0),-100,100)};
                     if(read("auto_bitrate",0)==1) {
                         p.auto_bitrate_cap=std::clamp(read("bitrate_cap_mbps",200),10,200);
                         p.auto_bitrate_goal=std::clamp(read("bitrate_goal_mbps",100),10,p.auto_bitrate_cap);
@@ -326,6 +326,7 @@ void update_live(const pocketxr_stream_profile &p) {
     if(p.video_queue>=1 && p.video_queue<=4) profile.video_queue=p.video_queue;
     if(p.haptic_percent>=0 && p.haptic_percent<=100) profile.haptic_percent=p.haptic_percent;
     if(p.stick_deadzone>=0 && p.stick_deadzone<=30) profile.stick_deadzone=p.stick_deadzone;
+    if(p.grip_offset_mm>=-100 && p.grip_offset_mm<=100) profile.grip_offset_mm=p.grip_offset_mm;
     if(p.game_audio==0 || p.game_audio==1) profile.game_audio=p.game_audio;
     if(p.headset_mic==0 || p.headset_mic==1) profile.headset_mic=p.headset_mic;
     requested=video_settings(p);

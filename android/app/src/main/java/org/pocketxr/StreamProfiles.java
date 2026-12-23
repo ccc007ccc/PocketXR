@@ -89,6 +89,7 @@ final class StreamProfiles {
         result.putInt("keyframe_seconds",prefs.getInt(game+":keyframe_seconds",1));
         result.putInt("haptic_percent",prefs.getInt(game+":haptic_percent",100));
         result.putInt("stick_deadzone",prefs.getInt(game+":stick_deadzone",0));
+        result.putInt("grip_offset_mm",prefs.getInt(game+":grip_offset_mm",0));
         result.putInt("game_audio",prefs.getInt(game+":game_audio",1));
         result.putInt("headset_mic",prefs.getInt(game+":headset_mic",1));
         result.putInt("transport_tcp",prefs.getInt(game+":transport_tcp",0));
@@ -128,11 +129,12 @@ final class StreamProfiles {
         int keyframe=value.getInt("keyframe_seconds",previous.getInt("keyframe_seconds"));
         int haptic=value.getInt("haptic_percent",previous.getInt("haptic_percent"));
         int deadzone=value.getInt("stick_deadzone",previous.getInt("stick_deadzone"));
+        int gripOffset=value.getInt("grip_offset_mm",previous.getInt("grip_offset_mm"));
         int sound=value.getInt("game_audio",previous.getInt("game_audio"));
         int mic=value.getInt("headset_mic",previous.getInt("headset_mic"));
         int tcp=value.getInt("transport_tcp",previous.getInt("transport_tcp"));
         if(queue<1 || queue>4 || keyframe<1 || keyframe>5 || haptic<0 || haptic>100 ||
-                deadzone<0 || deadzone>30 || ((sound|mic|tcp)&~1)!=0)
+                deadzone<0 || deadzone>30 || gripOffset < -100 || gripOffset > 100 || ((sound|mic|tcp)&~1)!=0)
             throw new IllegalArgumentException(context.getString(R.string.input_error));
         int backend=value.getInt("backend_id",previous.getInt("backend_id",4));
         int codec=value.getInt("video_codec",previous.getInt("video_codec"));
@@ -153,6 +155,7 @@ final class StreamProfiles {
         if(!GLOBAL.equals(game)) {
             editor.putInt(game+":video_queue",queue).putInt(game+":keyframe_seconds",keyframe)
                 .putInt(game+":haptic_percent",haptic).putInt(game+":stick_deadzone",deadzone)
+                .putInt(game+":grip_offset_mm",gripOffset)
                 .putInt(game+":game_audio",sound).putInt(game+":headset_mic",mic)
                 .putInt(game+":transport_tcp",tcp)
                 .putInt(game+":video_codec",codec)

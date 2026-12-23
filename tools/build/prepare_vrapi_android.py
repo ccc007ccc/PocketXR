@@ -26,9 +26,38 @@ def main():
         '  std::uint32_t recenter_count = 0;\n'
         '  std::uint32_t user_recenter_count = 0;\n'
         '  XrTime last_user_recenter_time = 0;\n')
+    state = replace_once(state, '  XrAction touch_trigger{},',
+        '  XrAction thumb_near{}, index_near{};\n  XrAction touch_trigger{},')
     state_output = OUTPUT / 'include/hle/vrapi/state.h'
     state_output.parent.mkdir(parents=True, exist_ok=True)
     write_if_changed(state_output, state)
+    # Keep Venture's existing click, analog and touch bindings. Extend only
+    # the Touch profile with the optional near sensors and VrApi pose flags.
+    inputs = (vrapi_root / 'input.cpp').read_text()
+    inputs = '#include "touch.h"\n' + inputs
+    inputs = replace_once(inputs, '      {&input.touch_trigger,', '''      {&input.thumb_near, "thumb_near", XR_ACTION_TYPE_BOOLEAN_INPUT, nullptr, nullptr},
+      {&input.index_near, "index_near", XR_ACTION_TYPE_BOOLEAN_INPUT, nullptr, nullptr},
+      {&input.touch_trigger,''')
+    inputs = replace_once(inputs, '    XrInteractionProfileSuggestedBinding bi{', '''    if (profile == "/interaction_profiles/oculus/touch_controller" &&
+        host_xr().enabled_extensions.contains("XR_FB_touch_controller_proximity")) {
+      for (const char *root : {"/user/hand/left", "/user/hand/right"}) {
+        auto bind_near = [&](XrAction action, const char *suffix) {
+          XrPath path{};
+          if (XR_SUCCEEDED(::xrStringToPath(instance, (std::string(root) + suffix).c_str(), &path)))
+            bindings.push_back({action, path});
+        };
+        bind_near(input.thumb_near, "/input/thumb_fb/proximity_fb");
+        bind_near(input.index_near, "/input/trigger/proximity_fb");
+      }
+    }
+    XrInteractionProfileSuggestedBinding bi{''')
+    inputs = replace_once(inputs, '    caps->touches = 0x40 | 0x20 | (id == 1 ? 4 | 8 : 1 | 2);',
+        '    caps->touches = pocketxr::touch_capabilities(id == 2);')
+    inputs = replace_once(inputs, '    if (!internal_input_read && gear_vr_era())', '''    if (!gear_vr_era())
+      remote->touches = pocketxr::touch_poses(remote->touches, hand != 0, button(i.thumb_near, hand),
+          button(i.index_near, hand), a || b || click, remote->trigger);
+    if (!internal_input_read && gear_vr_era())''')
+    write_if_changed(OUTPUT / 'input.cpp', inputs)
     # The game advances its own ring on every submission, including the
     # initial non-visible OpenXR frame. Skipping image handoff for that frame
     # leaves the adapter one slot behind and the next draw overwrites a
@@ -121,6 +150,8 @@ void pocketxr_reset_menu_instance() {
 '''
     write_if_changed(OUTPUT / 'menu_chord.cpp', menu)
     host = (SOURCE / 'host_xr.cpp').read_text()
+    host = replace_once(host, '    for (auto wanted : kHostExtensions)',
+        '    usable |= name == "XR_FB_touch_controller_proximity";\n    for (auto wanted : kHostExtensions)')
     # Keep logs and settings out of third-party games' OBB directories.
     host = replace_once(host, "  // This library's records for the Venture app's debug report.\n"
         '  JNIEnv *env = nullptr;\n'

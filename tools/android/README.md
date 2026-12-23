@@ -136,7 +136,7 @@ python3 tools/android/verify_preview_loopback.py
 
 只跑一种接口时，第二条命令增加 `--api openxr` 或 `--api vrapi`。默认核对每个发送包、丢弃计数和关键帧恢复。加 `--require-no-drops` 可要求接收码流与编码文件完全一致。两种模式都要求完整解码每个接收帧、双眼标记与应用日志一致、全部手机截图与接收画面对齐。检查结果写入各自目录的 `verification.json`。[测试结果和适用范围](../../docs/control-center.md)
 
-## 三协议离屏检查
+## 四协议离屏检查
 
 先在已有 Ubuntu chroot 内构建：
 
@@ -145,7 +145,19 @@ sh tools/build/build_android.sh
 sh tools/build/build_streaming_probes.sh
 ```
 
-在 Android / Termux 中运行 `sh tools/android/test_streaming_offscreen.sh`。两个模拟客户端使用与原版相同的包和网络库。脚本只运行本机命令行程序，有测试锁和超时，不启动 Activity、游戏或 ADB。结果在 `artifacts/streaming-loopback/`：`auto.json` 记录失败握手、四种客户端独占和恢复，`peer.log` 记录收发核对，`wivrn.json` 记录加密重连与音频，`recenter.json` 记录参考空间重置。
+在 Android / Termux 中运行 `sh tools/android/test_streaming_offscreen.sh`。脚本有测试锁和超时，不启动 Activity、游戏或 ADB。结果保存在 `artifacts/streaming-loopback/`。检查 `auto.json` 的四协议切换和 ALVR、ALXR 轻触，`peer.log` 的媒体收发，`wivrn.json` 的加密重连、音频、手部和两种通知格式，`recenter.json` 的空间重置，以及 `input.log` 的 VrApi 触摸、握把偏移和关节模拟。
+
+## Quest 通知与输入实机检查
+
+确认没有游戏或采集占用串流后，在手机 Termux 执行以下命令。它会在端口 9757 等待 PocketXR Receiver，连接后运行 12 秒。
+
+```sh
+flock -n .cache/runtime-phone.lock .cache/build/native-android/pocketxr_stream_server --receiver-check 12
+```
+
+在 Quest 上连接手机，首次配对输入终端显示的配对码。观察第 1 秒和第 4 秒的两张测试卡片，检查中文、表情、替换和淡出。可先轻触摇杆、扳机或按键，再放下手柄让双手进入视野。无需授权手机通知。诊断只发送合成图像和两条预设消息。
+
+成功退出表示头显声明支持卡片，且手机收到双眼显示反馈。用 `hand_packets` 查看手部消息数，`optical_samples` 查看含光学关节的样本数，`contact_frames` 查看含轻触信号的输入帧数。手柄休眠或没有人在头显前操作时，后两项可以为零。实际手势和卡片外观需分别核对。
 
 原版客户端的版本、设置与已验证范围见[多协议接入](../../docs/streaming-backends.md)。后面的 `test_runtime.sh` 和 `test_vrchat_native.sh` 会占用手机前台；用户游戏期间不运行，也不切换 Quest 应用。
 

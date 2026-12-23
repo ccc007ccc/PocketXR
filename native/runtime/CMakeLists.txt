@@ -116,3 +116,8 @@ add_executable(pocketxr_recenter_probe recenter_probe.cpp)
 target_compile_features(pocketxr_recenter_probe PRIVATE cxx_std_23)
 target_compile_options(pocketxr_recenter_probe PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(pocketxr_recenter_probe PRIVATE pocketxr_spaces aux_math aux_os OpenXR::headers)
+
+add_executable(pocketxr_input_probe input_probe.cpp)
+target_compile_features(pocketxr_input_probe PRIVATE cxx_std_23)
+target_compile_options(pocketxr_input_probe PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(pocketxr_input_probe PRIVATE pocketxr_spaces pocketxr_wivrn_wire aux_math aux_os)

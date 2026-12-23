@@ -25,7 +25,8 @@ internal data class GameProfile(
     val mic: Boolean = true, val tcp: Boolean = false, val follow: Boolean = false, val preview: Int = 0,
     val codec: Int = 0, val encoderBackend: Int = 0, val streamScale: Int = 100,
     val autoStream: Boolean = true, val headsetScaling: Boolean = false,
-    val gameFoveation: Int = 0, val autoRate:Boolean=false, val cap:Int=200, val goal:Int=100
+    val gameFoveation: Int = 0, val autoRate:Boolean=false, val cap:Int=200, val goal:Int=100,
+    val gripOffsetMm:Int=0
 ) {
     val videoScale get() = minOf(scale,StreamProfiles.streamLimit(streamScale,autoStream,headsetScaling))
     fun inherit(defaults:GameProfile) = copy(scale=defaults.scale,streamScale=defaults.streamScale,
@@ -48,6 +49,7 @@ internal data class GameProfile(
         putInt("total_bitrate_mbps",mbps); putInt("backend_id",backend)
         putString("headset_address",address.trim()); putInt("video_queue",queue)
         putInt("keyframe_seconds",interval); putInt("haptic_percent",haptic)
+        putInt("grip_offset_mm",gripOffsetMm)
         putInt("stick_deadzone",deadzone); putInt("game_audio",if(audio) 1 else 0)
         putInt("headset_mic",if(mic) 1 else 0); putInt("transport_tcp",if(tcp) 1 else 0)
     }
@@ -67,7 +69,8 @@ internal data class GameProfile(
             b.getInt("game_audio",1)==1, b.getInt("headset_mic",1)==1, b.getInt("transport_tcp",0)==1,
             b.getBoolean("follow_picture"),b.getInt("phone_preview"),b.getInt("video_codec"),b.getInt("encoder_backend",0),
             b.getInt("stream_scale_percent",100),b.getInt("auto_stream",1)==1,b.getInt("headset_scaling")==1,
-            b.getInt("game_foveation"),b.getInt("auto_bitrate")==1,b.getInt("bitrate_cap_mbps",200),b.getInt("bitrate_goal_mbps",100))
+            b.getInt("game_foveation"),b.getInt("auto_bitrate")==1,b.getInt("bitrate_cap_mbps",200),b.getInt("bitrate_goal_mbps",100),
+            b.getInt("grip_offset_mm",0))
         val saver = Saver<GameProfile,Bundle>(save={it.bundle()},restore={from(it)})
     }
 }
@@ -104,7 +107,8 @@ internal data class Session(val name:String,val width:Int,val height:Int,val fps
                             val renderWidth:Int=0,val renderHeight:Int=0,val initialAudio:Boolean=false,
                             val initialMic:Boolean=false,val queueLimit:Int=0,val keyframeSeconds:Int=0,
                             val renderScale:Int=0,val gameFoveation:Int=-1,val requestedGameFoveation:Int=-1,val autoCap:Int=-1,val autoGoal:Int=-1,
-                            val sourceWidth:Int=0,val sourceHeight:Int=0,val foveationBlocked:Int=0) {
+                            val sourceWidth:Int=0,val sourceHeight:Int=0,val foveationBlocked:Int=0,
+                            val gripOffsetMm:Int?=null) {
     val hasSource get()=sourceWidth>0 && sourceHeight>0
     companion object {
         fun read(game:String):Session? = RuntimeProvider.session(game)?.let {
@@ -124,7 +128,8 @@ internal data class Session(val name:String,val width:Int,val height:Int,val fps
                 it.getInt("render_scale_percent"),it.getInt("active_game_foveation",-1),
                 it.getInt("game_foveation",-1),it.getInt("auto_bitrate_cap",-1),it.getInt("auto_bitrate_goal",-1),
                 sourceWidth=it.getInt("source_width"),sourceHeight=it.getInt("source_height"),
-                foveationBlocked=it.getInt("game_foveation_blocked"))
+                foveationBlocked=it.getInt("game_foveation_blocked"),
+                gripOffsetMm=if(it.containsKey("grip_offset_mm")) it.getInt("grip_offset_mm") else null)
         }
     }
 }

@@ -65,7 +65,7 @@ add_library(venture_vrapi SHARED
     "${V}/src/android_game/vrapi/runtime.cpp" "${V}/src/android_game/vrapi/swapchains.cpp"
     "${V}/src/android_game/vrapi/vulkan.cpp" "${V}/src/android_game/vrapi/xr_pc_only.cpp"
     "${rt}/hle/vrapi/remote_emulation.cpp" "${POCKETXR_ROOT}/.cache/stage/compat-src/vrapi.cpp"
-    "${rt}/hle/vrapi/swapchain_common.cpp" "${rt}/hle/vrapi/input.cpp" "${rt}/hle/vrapi/haptics.cpp"
+    "${rt}/hle/vrapi/swapchain_common.cpp" "${POCKETXR_ROOT}/.cache/stage/compat-src/input.cpp" "${rt}/hle/vrapi/haptics.cpp"
     "${POCKETXR_ROOT}/.cache/stage/compat-src/properties.cpp" "${rt}/hle/vrapi/layers.cpp"
     "${rt}/xr/session.cpp" "${rt}/xr/sanitize.cpp" "${POCKETXR_ROOT}/.cache/stage/compat-src/clock.cpp"
     "${rt}/xr/reference_spaces.cpp" "${rt}/xr/bindings.cpp" "${rt}/xr/openvr_devices.cpp"

@@ -19,6 +19,7 @@ struct pocketxr_stream_profile {
     int game_foveation; // 0 off, 1 low, 2 medium, 3 high, 4 high top
     int auto_bitrate_cap; // 0 selects the saved manual rate.
     int auto_bitrate_goal;
+    int grip_offset_mm; // Local +Z towards the wrist.
 };
 void pocketxr_load_profile(const struct xrt_instance_info *);
 bool pocketxr_use_surface_producer(void);

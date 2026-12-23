@@ -483,4 +483,8 @@ internal fun ControllerSettings(p:GameProfile,edit:(GameProfile)->Unit,live:Sess
     Tune(stringResource(R.string.haptics),p.haptic,"%",0..100,5,Setting.Haptics.timing(p,live)){edit(p.copy(haptic=it))}
     Tune(stringResource(R.string.deadzone),p.deadzone,"%",0..30,timing=Setting.Deadzone.timing(p,live)){edit(p.copy(deadzone=it))}
     Caption(stringResource(R.string.travel,100-p.deadzone))
+    Tune(stringResource(R.string.grip_offset),p.gripOffsetMm," mm",-100..100,5,Setting.GripOffset.timing(p,live)) {
+        edit(p.copy(gripOffsetMm=it))
+    }
+    Caption(stringResource(R.string.grip_offset_hint))
 }

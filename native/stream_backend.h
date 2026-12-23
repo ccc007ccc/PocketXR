@@ -2,6 +2,7 @@
 #pragma once
 #include "codec_probe.h"
 #include "stream_metrics.h"
+#include "stream_input.h"
 #include "video_codec.h"
 #include <mutex>
 #include <openxr/openxr.h>
@@ -16,26 +17,12 @@
 // PocketXR or Auto (PocketXR and all three compatibility clients).
 enum class PocketXRProtocol { WiVRn=0, ALVR=1, ALXR=2, Auto=3, PocketXR=4 };
 enum class PocketXRVideoLayout { IndependentEyes, SideBySide };
-enum class PocketXRInputId : uint32_t {
-    LeftTrigger,RightTrigger,LeftSqueeze,RightSqueeze,LeftStickX,LeftStickY,
-    RightStickX,RightStickY,LeftStickClick,RightStickClick,A,B,X,Y,Menu
-};
-struct PocketXRPose {
-    XrPosef pose{{0,0,0,1},{0,0,0}};
-    XrVector3f linear_velocity{},angular_velocity{};
-    uint32_t flags=0; // valid/tracked orientation & position, then velocity: bits 0..5
-};
 struct PocketXRTracking {
     int64_t timestamp_ns=0;
     uint64_t source_timestamp_ns=0;
     PocketXRPose head,grip[2],aim[2];
     XrPosef eyes[2]{{{0,0,0,1},{-.0315f,0,0}},{{0,0,0,1},{.0315f,0,0}}};
     XrFovf fov[2]{{-.85f,.85f,.85f,-.85f},{-.85f,.85f,.85f,-.85f}};
-};
-struct PocketXRInput {
-    PocketXRInputId id;
-    float value;
-    int64_t timestamp_ns;
 };
 struct PocketXRHeadsetInfo {
     std::string model;
@@ -53,6 +40,7 @@ struct PocketXRFrameViews {
 };
 struct PocketXRBackendCallbacks {
     std::function<void(const PocketXRTracking &)> tracking;
+    std::function<void(const PocketXRHand &)> hand;
     std::function<void(std::span<const PocketXRInput>)> inputs;
     std::function<bool(int64_t)> recenter;
     std::function<void(bool)> connection;

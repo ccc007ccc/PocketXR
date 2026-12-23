@@ -15,6 +15,7 @@ internal enum class Setting(val label:Int, val value:(GameProfile)->Any) {
     GameFoveation(R.string.game_foveation,{it.gameFoveation}),
     Queue(R.string.queue,{it.queue}), Interval(R.string.interval,{it.interval}),
     Haptics(R.string.haptics,{it.haptic}), Deadzone(R.string.deadzone,{it.deadzone}),
+    GripOffset(R.string.grip_offset,{it.gripOffsetMm}),
     Audio(R.string.stream_sound,{it.audio}), Mic(R.string.mic,{it.mic}),
     Scale(R.string.scale,{it.scale}), StreamScale(R.string.stream_scale,{it.streamScale}),
     AutoStream(R.string.auto_stream,{it.autoStream}), ScalingDevice(R.string.scaling_device,{it.headsetScaling}),
@@ -28,6 +29,7 @@ internal enum class Setting(val label:Int, val value:(GameProfile)->Any) {
         if(session?.liveControls==false) return Timing.Restart
         if((this==AutoRate || this==RateGoal || this==RateLimit) && session!=null && session.autoCap<0) return Timing.Restart
         if(this==GameFoveation && session!=null && session.gameFoveation<0) return Timing.Restart
+        if(this==GripOffset && session!=null && session.gripOffsetMm==null) return Timing.Restart
         val packed=session?.let { it.name=="ALVR" || it.name=="ALXR" } ?: (p.backend in 1..2)
         return when(this) {
             Protocol, Address, Transport, Scale -> Timing.Restart

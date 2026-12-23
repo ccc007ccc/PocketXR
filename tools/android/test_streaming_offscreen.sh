@@ -18,6 +18,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+timeout 10 .cache/build/runtime-android/pocketxr_input_probe > "$output/input.log"
 timeout 10 .cache/build/runtime-android/pocketxr_recenter_probe > "$output/recenter.json"
 timeout 15 "$probe/pocketxr_transport_probe" "$output" > "$output/wivrn.json"
 timeout 20 "$peer" > "$output/peer.log" 2>&1 &

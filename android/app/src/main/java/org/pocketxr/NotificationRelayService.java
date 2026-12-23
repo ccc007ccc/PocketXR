@@ -89,8 +89,9 @@ public final class NotificationRelayService extends NotificationListenerService 
 
     private static String clean(CharSequence value, int maxLength) {
         if (value == null) return "";
-        String text = value.toString().replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').trim();
-        return text.substring(0, Math.min(text.length(), maxLength));
+        String text = value.toString().replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]+", " ").trim();
+        int length = text.codePointCount(0, text.length());
+        return length <= maxLength ? text : text.substring(0, text.offsetByCodePoints(0, maxLength - 1)) + "…";
     }
 
     @Override public void onNotificationPosted(StatusBarNotification status) {
@@ -103,8 +104,8 @@ public final class NotificationRelayService extends NotificationListenerService 
         if (notification == null || notification.visibility == Notification.VISIBILITY_SECRET ||
                 (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
         Bundle extras = notification.extras;
-        String title = clean(extras == null ? null : extras.getCharSequence(Notification.EXTRA_TITLE), 256);
-        String text = clean(extras == null ? null : extras.getCharSequence(Notification.EXTRA_TEXT), 768);
+        String title = clean(extras == null ? null : extras.getCharSequence(Notification.EXTRA_TITLE), 96);
+        String text = clean(extras == null ? null : extras.getCharSequence(Notification.EXTRA_TEXT), 256);
         if (title.isEmpty() && text.isEmpty()) return;
         String content = title + '\n' + text;
         String key = status.getKey();
