@@ -13,6 +13,26 @@ import org.json.JSONObject
 internal object StorePlatform {
     private fun bindings(context:Context)=context.getSharedPreferences("store_clients",Context.MODE_PRIVATE)
 
+    private fun saveBinding(context:Context,owner:String,game:QuestStoreGame,plan:QuestPlan,
+                            installed:android.content.pm.PackageInfo,assets:String?):Boolean {
+        val app=checkNotNull(installed.applicationInfo)
+        check(installed.packageName==plan.game.id && installed.longVersionCode==plan.game.version)
+        check(QuestStore.account()==owner)
+        val signer=PlatformProvider.signer(installed)
+        val binding=JSONObject().put("owner",owner).put("app",game.id)
+            .put("binary",checkNotNull(plan.storeBuildId)).put("revision",UUID.randomUUID().toString())
+            .put("version",plan.game.version).put("signer",signer).put("source",app.sourceDir)
+            .put("uid",app.uid).toString()
+        bindings(context).edit(commit=true) {
+            // The Binder caller is the installed package, while game.id is
+            // the Store application ID. Always key this record by the package
+            // from the verified installed PackageInfo.
+            putString(plan.game.id,binding)
+            putString("${plan.game.id}/assets",assets)
+        }
+        return true
+    }
+
     // Keep only SDK fields from the same fresh, owned plan used for installation.
     // In particular a real asset may have a standard expansion filename. Its
     // download destination alone cannot distinguish it from an ordinary OBB.
@@ -38,26 +58,31 @@ internal object StorePlatform {
     fun register(context:Context,job:Download,folder:File,assets:String?) {
         val game=job.plan.game
         if(game.id==VRCHAT) return
-        val prefs=bindings(context)
         val binding=runCatching {
             val apk=File(folder,job.plan.files.single { it.apk }.name)
             val archive=checkNotNull(context.packageManager.getPackageArchiveInfo(apk.path,PackageManager.GET_SIGNING_CERTIFICATES))
             val installed=checkNotNull(QuestInstaller.installed(context,game))
-            val app=checkNotNull(installed.applicationInfo)
-            check(archive.packageName==game.id && archive.longVersionCode==game.version &&
-                installed.longVersionCode==game.version && app.splitSourceDirs.isNullOrEmpty())
-            val signer=PlatformProvider.signer(archive)
-            check(signer==PlatformProvider.signer(installed))
-            check(QuestStore.account()==job.owner)
-            JSONObject().put("owner",job.owner).put("app",job.game.id).put("binary",checkNotNull(job.plan.storeBuildId))
-                .put("revision",UUID.randomUUID().toString())
-                .put("version",game.version).put("signer",signer).put("source",app.sourceDir).put("uid",app.uid).toString()
+            check(archive.packageName==game.id && archive.longVersionCode==game.version)
+            check(PlatformProvider.signer(archive)==PlatformProvider.signer(installed))
+            saveBinding(context,job.owner,job.game,job.plan,installed,assets)
         }.getOrNull()
         // Remove any previous grant when a new installation cannot be verified.
-        prefs.edit(commit=true) {
-            putString(game.id,binding)
-            putString("${game.id}/assets",if(binding!=null) assets else null)
+        if(binding==null) bindings(context).edit(commit=true) {
+            putString(game.id,null)
+            putString("${game.id}/assets",null)
         }
+    }
+
+    /** Re-register an exact, already-installed Store build without replacing it. */
+    fun reconcile(context:Context,owner:String,game:QuestStoreGame,plan:QuestPlan):Boolean {
+        if(game.packageName.isBlank() || game.packageName==VRCHAT) return false
+        val installed=QuestInstaller.installed(context,plan.game) ?: return false
+        if(installed.longVersionCode!=plan.game.version) return false
+        val response=PlatformAccount.storePlan(owner,game.id)
+        val fresh=QuestStore.parsePlan(game,response)
+        if(fresh!=plan || QuestStore.account()!=owner) return false
+        val assets=verifyInstall(Download(owner,game,fresh),response)
+        return runCatching { saveBinding(context,owner,game,fresh,installed,assets) }.getOrDefault(false)
     }
 
     @JvmStatic fun request(context:Context,caller:String?,uid:Int,request:String):String {

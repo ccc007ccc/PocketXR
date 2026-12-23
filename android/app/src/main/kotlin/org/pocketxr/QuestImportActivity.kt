@@ -186,6 +186,14 @@ internal class QuestImportModel(private val app:Application):AndroidViewModel(ap
             storeGames=storeGames.map { if(it.id==store.id) updated.copy(art=it.art) else it }
             versions=versions-plan.game.id
             selection.current?.let { versions=versions+(plan.game.id to it) }
+            // A previous PocketXR build may have installed this exact Store
+            // build before Platform binding was added. Recheck the live plan,
+            // signer and version, then add the binding without touching files.
+            if(selection.current==plan.game.version) {
+                withContext(Dispatchers.IO) {
+                    runCatching { StorePlatform.reconcile(app,key,updated,plan) }
+                }
+            }
             val warning=when {
                 !plan.assetsComplete -> R.string.quest_store_incomplete
                 plan.omittedAssets>0 -> R.string.store_partial

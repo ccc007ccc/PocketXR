@@ -36,7 +36,7 @@ The experimental label indicates eligibility for testing. Startup, audio, sign-i
 
 Generic account services require an installation verified and registered through the PocketXR owned-game Store workflow and a matching signed-in account. Manual installs and headset imports receive no automatic account access. VRChat keeps its dedicated version checks. After SDK initialization, apps can query their installed version and local CloudStorage2 save directory. PocketXR does not sync saves to the cloud.
 
-The development build records required base assets during Store installation. Games can query that list, file status and the installed pack for the current language. Older registrations may lack a catalog. In-game downloads, deletion, language pack switching and paid add-ons remain unsupported. Tests used a standalone app and simulated Store responses.
+Development builds register required base assets during Store installation. Existing installations from an older PocketXR build are reconciled when selected, after the current Store build, version and signer are checked. Games can query the resource list, file status and installed pack for the current language. In-game downloads, deletion, language-pack switching and paid add-ons remain unsupported.
 
 ## Importing a Quest game
 
@@ -44,7 +44,7 @@ Open **Library** to find installed games by name or package. Choose **From heads
 
 **Owned games** opens the experimental Quest Store integration. Sign in to your Meta account, return to the library and tap **Check library and updates**. Review the game version, compatibility and resource list. Downloads run in order in the background. Notifications are optional. Pause or resume in **Quest downloads**. If the process stops, use the original account to resume. Each file requires a fresh ownership and version check. Remove stale tasks when a build changes. Downloading does not start installation.
 
-If the library is marked partial, refresh later to check for missing titles. Reading a signed-in account’s library has been verified in the development build. Live store downloads, installation and updates still need testing.
+If the library is marked partial, refresh later to check for missing titles. Reading a signed-in account’s library, checking Store builds and reconciling existing Store installations have been verified in the development build. Roblox, 4XVR and GILLA were downloaded through PocketXR Store according to the user’s device history. Network resume after process death and a fresh system installation still need a separate selected-game test.
 
 Tap **Install** and follow the Android confirmation prompt. PocketXR checks the package, version and signer. Restore direct launch before updating. PocketXR blocks replacing the supported VRChat build with a newer unsupported version. Root adds missing standard OBB files and required base assets from a complete store manifest, leaving existing files intact. Optional content, paid extras and private saves are excluded.
 

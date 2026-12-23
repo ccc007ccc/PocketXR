@@ -166,6 +166,24 @@ class OffscreenRunner : OffscreenSuite() {
                     sendStatus(0,Bundle().apply { putString("catalog",summary) })
                     check(summary=="complete" || summary=="empty" || summary=="partial") { "Store check: $summary" }
                 }
+                "reconcile" -> {
+                    // Revalidate exact installed Store builds without changing
+                    // APKs or OBBs. Only the count leaves the test process.
+                    val key=QuestStore.account()
+                    check(key.isNotBlank()) { "Store reconcile requires an account" }
+                    val listing=QuestStore.games(key)
+                    var checked=0
+                    var bound=0
+                    for(game in listing.games) {
+                        if(game.packageName.isBlank() || game.packageName==VRCHAT) continue
+                        val info=QuestInstaller.installed(targetContext,game.packageName) ?: continue
+                        val plan=QuestStore.plan(key,game)
+                        if(info.longVersionCode!=plan.game.version) continue
+                        checked++
+                        if(StorePlatform.reconcile(targetContext,key,game,plan)) bound++
+                    }
+                    sendStatus(0,Bundle().apply { putString("reconciled", "$bound/$checked") })
+                }
                 else -> error("Unknown store check")
             }
             return
