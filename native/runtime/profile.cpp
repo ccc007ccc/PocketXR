@@ -15,6 +15,10 @@
 #include <cctype>
 #include <arpa/inet.h>
 #include <iomanip>
+#include <array>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 
 namespace {
 std::mutex mutex;
@@ -115,6 +119,59 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                 }
                 auto reply=env->CallObjectMethod(resolver,call,uri,env->NewStringUTF("stream_profile"),nullptr,extras);
                 if(reply && !env->ExceptionCheck()) {
+                    auto install_driver=[&]() {
+                        try {
+                        auto get_parcelable=env->GetMethodID(bundle_type,"getParcelable","(Ljava/lang/String;)Landroid/os/Parcelable;");
+                        auto pfd_type=env->FindClass("android/os/ParcelFileDescriptor");
+                        auto get_fd=pfd_type?env->GetMethodID(pfd_type,"getFd","()I"):nullptr;
+                        auto parcel=get_parcelable?env->CallObjectMethod(reply,get_parcelable,env->NewStringUTF("vulkan_driver_fd")):nullptr;
+                        if(!parcel || !get_fd || env->ExceptionCheck()) { if(env->ExceptionCheck()) env->ExceptionClear(); return; }
+                        const int source=env->CallIntMethod(parcel,get_fd);
+                        if(source<0 || env->ExceptionCheck()) { if(env->ExceptionCheck()) env->ExceptionClear(); return; }
+                        auto files_method=env->GetMethodID(type,"getFilesDir","()Ljava/io/File;");
+                        auto file=files_method?env->CallObjectMethod(context,files_method):nullptr;
+                        auto file_type=file?env->GetObjectClass(file):nullptr;
+                        auto path_method=file_type?env->GetMethodID(file_type,"getAbsolutePath","()Ljava/lang/String;"):nullptr;
+                        auto path=path_method?static_cast<jstring>(env->CallObjectMethod(file,path_method)):nullptr;
+                        if(!path || env->ExceptionCheck()) { if(env->ExceptionCheck()) env->ExceptionClear(); return; }
+                        const char *chars=env->GetStringUTFChars(path,nullptr);
+                        if(!chars) return;
+                        std::string directory=std::string(chars)+"/pocketxr-vulkan";
+                        env->ReleaseStringUTFChars(path,chars);
+                        std::filesystem::create_directories(directory);
+                        const std::string library=directory+"/libvulkan_freedreno.so";
+                        const std::string icd=directory+"/icd.json";
+                        const int input=dup(source);
+                        const int output=open(library.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0700);
+                        if(input<0 || output<0) { if(input>=0) close(input); if(output>=0) close(output); return; }
+                        std::array<unsigned char,65536> buffer{};
+                        size_t total=0;
+                        bool ok=true;
+                        while(true) {
+                            const ssize_t count=read(input,buffer.data(),buffer.size());
+                            if(count==0) break;
+                            if(count<0 || total+size_t(count)>32u*1024u*1024u || write(output,buffer.data(),size_t(count))!=count) { ok=false; break; }
+                            total+=size_t(count);
+                        }
+                        close(input); fsync(output); close(output);
+                        std::ifstream verify(library,std::ios::binary);
+                        std::array<unsigned char,20> header{};
+                        if(!verify.read(reinterpret_cast<char *>(header.data()),header.size()) ||
+                           header[0]!=0x7f || header[1]!='E' || header[2]!='L' || header[3]!='F' || header[4]!=2 ||
+                           header[18]!=0xb7 || header[19]!=0) ok=false;
+                        if(!ok) { std::error_code ignored; std::filesystem::remove(library,ignored); return; }
+                        std::ofstream descriptor(icd,std::ios::trunc);
+                        descriptor<<"{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\""<<library<<"\",\"api_version\":\"1.4.370\"}}\n";
+                        descriptor.close();
+                        if(!descriptor) return;
+                        setenv("VK_ICD_FILENAMES",icd.c_str(),1);
+                        setenv("VK_DRIVER_FILES",icd.c_str(),1);
+                        __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","Using imported Vulkan driver");
+                        } catch (const std::exception &error) {
+                            __android_log_print(ANDROID_LOG_WARN,"PocketXRProfile","Imported Vulkan driver unavailable: %s",error.what());
+                        }
+                    };
+                    install_driver();
                     auto read=[&](const char *key,int fallback) {
                         return env->CallIntMethod(reply,get_int,env->NewStringUTF(key),fallback);
                     };

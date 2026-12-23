@@ -8,6 +8,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -70,6 +71,40 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
     }
     Section(stringResource(R.string.management), Lucide.Settings2)
     Action(stringResource(R.string.quest_account), Lucide.CircleUserRound, Modifier.fillMaxWidth()) { action(Command.Account) }
+    var notificationsEnabled by remember { mutableStateOf(NotificationRelayService.isEnabled(context)) }
+    Section(stringResource(R.string.phone_notifications), Lucide.Bell,
+        if (notificationsEnabled) stringResource(R.string.enabled) else stringResource(R.string.disabled))
+    Caption(stringResource(R.string.phone_notifications_hint))
+    Action(stringResource(if (notificationsEnabled) R.string.notification_settings else R.string.enable_notifications), Lucide.Bell,
+        Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        action(Command.Notifications)
+        notificationsEnabled = NotificationRelayService.isEnabled(context)
+    }
+    HorizontalDivider()
+    var drivers by remember { mutableStateOf(GpuDriverManager.list(context)) }
+    var selectedDriver by remember { mutableStateOf(GpuDriverManager.selectedIcd(context)) }
+    Section(stringResource(R.string.gpu_driver), Lucide.Cpu, stringResource(R.string.driver_restart_hint))
+    Caption(stringResource(R.string.gpu_driver_hint))
+    Action(stringResource(R.string.import_gpu_driver), Lucide.Download, Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        action(Command.ImportGpuDriver)
+        drivers = GpuDriverManager.list(context)
+        selectedDriver = GpuDriverManager.selectedIcd(context)
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = Hit).clickable {
+        GpuDriverManager.select(context, null); selectedDriver = ""
+    }.padding(vertical = 8.dp)) {
+        Label(stringResource(R.string.system_gpu_driver), Modifier.weight(1f))
+        if (selectedDriver.isEmpty()) Caption(stringResource(R.string.selected), tint = Aqua)
+    }
+    drivers.forEach { driver ->
+        Row(Modifier.fillMaxWidth().heightIn(min = Hit).clickable {
+            GpuDriverManager.select(context, driver.id); selectedDriver = driver.icd.absolutePath
+        }.padding(vertical = 8.dp)) {
+            Column(Modifier.weight(1f)) { Label(driver.name); Caption(driver.version) }
+            if (selectedDriver == driver.icd.absolutePath) Caption(stringResource(R.string.selected), tint = Aqua)
+        }
+    }
+    HorizontalDivider()
     Toggle(stringResource(R.string.large_ui), stringResource(R.string.large_hint), large, changeSize)
     HorizontalDivider()
     Action(stringResource(R.string.reset_game), Lucide.RotateCcw, Modifier.fillMaxWidth().padding(vertical=8.dp), click = reset)

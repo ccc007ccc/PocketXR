@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import java.util.LinkedHashMap;
 
@@ -63,7 +64,21 @@ public final class RuntimeProvider extends ContentProvider {
             android.os.IBinder token=extras.getBinder("game_lifetime");
             if(token!=null) AdapterUpdates.watchGame(getContext(),token);
         }
-        return StreamProfiles.read(getContext(),caller);
+        Bundle profile = StreamProfiles.read(getContext(),caller);
+        // The runtime executes in the game's process. Do not expose a path
+        // inside PocketXR's private data directory. Pass a read-only FD and
+        // let native code copy it into the game's own private directory.
+        String driver = profile.getString("vulkan_driver", "");
+        profile.remove("vulkan_driver");
+        if (!driver.isEmpty()) {
+            try {
+                profile.putParcelable("vulkan_driver_fd", ParcelFileDescriptor.open(
+                        new java.io.File(driver), ParcelFileDescriptor.MODE_READ_ONLY));
+            } catch (Exception ignored) {
+                // The system driver remains the safe fallback.
+            }
+        }
+        return profile;
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
         String[] columns = projection == null ? COLUMNS : projection;

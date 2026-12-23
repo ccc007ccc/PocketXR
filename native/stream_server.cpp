@@ -32,6 +32,7 @@
 #include <sstream>
 #include <thread>
 #include <vector>
+#include <iterator>
 #include <sys/socket.h>
 #include <arpa/inet.h>
 
@@ -68,6 +69,68 @@ static std::string fingerprint(const std::string& key) {
     std::ostringstream out;
     for (auto byte : digest) out << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
     return out.str();
+}
+static int base64_value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '-' || c == '+') return 62;
+    if (c == '_' || c == '/') return 63;
+    return -1;
+}
+static std::string decode_base64(std::string_view input) {
+    std::string output;
+    output.reserve(input.size() * 3 / 4);
+    uint32_t value = 0;
+    int bits = 0;
+    for (char c : input) {
+        if (c == '=') break;
+        int part = base64_value(c);
+        if (part < 0) return {};
+        value = (value << 6) | uint32_t(part);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            output.push_back(char((value >> bits) & 0xff));
+        }
+    }
+    return output;
+}
+static std::string encode_base64(std::span<const uint8_t> input) {
+    static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string output;
+    output.reserve((input.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < input.size(); i += 3) {
+        uint32_t value = uint32_t(input[i]) << 16;
+        size_t count = 1;
+        if (i + 1 < input.size()) { value |= uint32_t(input[i + 1]) << 8; ++count; }
+        if (i + 2 < input.size()) { value |= input[i + 2]; ++count; }
+        output.push_back(alphabet[(value >> 18) & 63]);
+        output.push_back(alphabet[(value >> 12) & 63]);
+        if (count > 1) output.push_back(alphabet[(value >> 6) & 63]);
+        if (count > 2) output.push_back(alphabet[value & 63]);
+    }
+    return output;
+}
+static std::vector<std::string> split_tabs(std::string_view value) {
+    std::vector<std::string> result;
+    size_t begin = 0;
+    while (begin <= value.size()) {
+        const size_t end = value.find('\t', begin);
+        result.emplace_back(value.substr(begin, end == std::string_view::npos ? value.size() - begin : end - begin));
+        if (end == std::string_view::npos) break;
+        begin = end + 1;
+    }
+    return result;
+}
+static bool valid_package_name(std::string_view package) {
+    if (package.empty()) return false;
+    bool dot = false;
+    for (char c : package) {
+        if (c == '.') { dot = true; continue; }
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return dot;
 }
 
 class PeerSession {
@@ -123,6 +186,55 @@ class PeerSession {
     int decoder_mask=0;
     bool sending=false;
     std::ofstream feedback_journal;
+    uintmax_t notification_offset=0;
+
+    void publish_notifications() {
+        if (!pocketxr_client) return;
+        const auto events = state / "notification-events";
+        std::error_code error;
+        const auto size = std::filesystem::file_size(events, error);
+        if (error || size == 0) return;
+        if (size < notification_offset) notification_offset = 0;
+        std::ifstream input(events, std::ios::binary);
+        if (!input) return;
+        input.seekg(static_cast<std::streamoff>(notification_offset));
+        std::string tail((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        const auto complete = tail.rfind('\n');
+        if (complete == std::string::npos) return;
+        const auto lines = std::string_view(tail).substr(0, complete);
+        size_t begin = 0;
+        while (begin < lines.size()) {
+            const auto end = lines.find('\n', begin);
+            auto fields = split_tabs(lines.substr(begin, end == std::string_view::npos ? lines.size() - begin : end - begin));
+            if (fields.size() == 4) {
+                const auto package = decode_base64(fields[0]);
+                const auto title = decode_base64(fields[1]);
+                const auto text = decode_base64(fields[2]);
+                const auto icon_name = decode_base64(fields[3]);
+                if (valid_package_name(package) && !title.empty()) {
+                    std::string icon;
+                    if (!icon_name.empty() && icon_name.find('/') == std::string::npos && icon_name.find("..") == std::string::npos) {
+                        std::ifstream icon_file(state / "notification-icons" / icon_name, std::ios::binary);
+                        if (icon_file) {
+                            std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(icon_file)), std::istreambuf_iterator<char>());
+                            if (bytes.size() <= 64 * 1024) icon = encode_base64(bytes);
+                        }
+                    }
+                    // The receiver uploads the icon once and keeps the
+                    // notification as a local overlay. No video frame is
+                    // changed on the phone for this control message.
+                    std::string message = "PXN1\t" + package + "\t" + title + "\t" + text + "\t" + icon;
+                    try { control.send(wivrn::to_headset::server_message{
+                        .kind = wivrn::to_headset::server_message::kind::toast_urgent,
+                        .msg = std::move(message)}); }
+                    catch (const std::exception & failure) { fail("Notification", failure); return; }
+                }
+            }
+            if (end == std::string_view::npos) break;
+            begin = end + 1;
+        }
+        notification_offset += complete + 1;
+    }
 
     std::pair<Incoming,int> receive(std::chrono::seconds timeout, bool udp=false) {
         auto deadline = Clock::now()+timeout;
@@ -237,6 +349,15 @@ class PeerSession {
             control.send(wivrn::to_headset::application_list{"en","","",{{"pocketxr.test","PocketXR test scene"}}});
         } else if (std::holds_alternative<wivrn::from_headset::get_running_applications>(packet)) {
             control.send(wivrn::to_headset::running_applications{{{"PocketXR test scene",1,false,true}}});
+        } else if (auto *launch = std::get_if<wivrn::from_headset::start_app>(&packet)) {
+            constexpr std::string_view prefix = "pocketxr.notify.";
+            if (pocketxr_client && launch->app_id.starts_with(prefix)) {
+                const auto package = std::string_view(launch->app_id).substr(prefix.size());
+                if (valid_package_name(package)) {
+                    std::ofstream clicks(state / "notification-clicks", std::ios::app);
+                    clicks << package << '\n';
+                }
+            }
         }
     }
     void receive_loop() {
@@ -244,6 +365,7 @@ class PeerSession {
             auto next_sync=Clock::now();
             unsigned queries=0;
             while (live && !cancellation) {
+                publish_notifications();
                 // A TCP read or recvmmsg can exhaust POLLIN while messages
                 // remain in the wire library's userspace buffers.
                 while (live && !cancellation) {

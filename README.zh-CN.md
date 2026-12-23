@@ -20,6 +20,8 @@
 
 [使用与排错](docs/usage.zh-CN.md) · [版本记录](https://github.com/ccc007ccc/PocketXR/releases) · [工作原理](docs/how-it-works.md)
 
+[通知镜像与第三方 GPU 驱动](docs/notifications-and-drivers.zh-CN.md)
+
 <details>
 <summary>开发与开源</summary>
 

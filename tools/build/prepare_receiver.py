@@ -155,6 +155,78 @@ menu=re.sub(r'^.*(?:const .*kill_apps|settings_item.*settings_page::(?:video|str
 menu=between(menu,'case stream_tab::applications:\n\t\t\tImGui::SetCursorPos', '\n\t}\n\n\tImGui::PopStyleVar(2);',
              'case stream_tab::applications:\n\t\tcase stream_tab::application_launcher:\n\t\t\tnext_gui_status = stream_tab::stats;\n\t\t\tbreak;')
 menu=menu.replace('network_session->send_control(from_headset::get_running_applications{});\n\t\t\tImGui::OpenPopup','ImGui::OpenPopup')
+menu=menu.replace('''void scenes::stream::gui_toasts()
+{
+\tauto toast = gui_toast.lock();
+
+\tif (!toast->has_value())
+\t{
+\t\tImGui::Text("%s", _S("Press both thumbsticks to display the PocketXR window"));
+\t\treturn;
+\t}
+
+\tImGui::Text("%s", (*toast)->content.c_str());
+}''', '''void scenes::stream::gui_toasts()
+{
+\tauto toast = gui_toast.lock();
+
+\tif (!toast->has_value())
+\t{
+\t\tImGui::Text("%s", _S("Press both thumbsticks to display the PocketXR window"));
+\t\treturn;
+\t}
+
+\tauto &current = **toast;
+\tif (notification_icon_key != current.notification_icon_key)
+\t{
+\t\tif (notification_icon_texture) imgui_ctx->free_texture(notification_icon_texture);
+\t\tnotification_icon_texture = 0;
+\t\tif (!current.notification_icon.empty())
+\t\t{
+\t\t\ttry { notification_icon_texture = imgui_ctx->load_texture(std::span<const std::byte>(current.notification_icon.data(), current.notification_icon.size()), current.notification_icon_key); }
+\t\t\tcatch (const std::exception &error) { spdlog::warn("Unable to load notification icon: {}", error.what()); }
+\t\t}
+\t\tnotification_icon_key = current.notification_icon_key;
+\t}
+\tif (notification_icon_texture)
+\t{
+\t\tImGui::Image(notification_icon_texture, {48, 48});
+\t\tImGui::SameLine();
+\t}
+\tImGui::TextWrapped("%s", current.content.c_str());
+\tif (!current.notification_package.empty())
+\t{
+\t\tif (wivrn::ui::button(_S("Open on phone"), wivrn::ui::button_style::primary))
+\t\t{
+\t\t\tstart_application("pocketxr.notify." + current.notification_package);
+\t\t\tnotification_pending = false;
+\t\t\ttoast->reset();
+\t\t}
+\t}
+}''')
+menu=menu.replace('''\t\tcase stream_tab::hidden:
+\t\tcase stream_tab::foveation_settings:
+\t\tcase stream_tab::overlay_only:
+\t\tcase stream_tab::compact:
+\t\t\tinteractable = false;
+\t\t\tbreak;''', '''\t\tcase stream_tab::hidden:
+\t\t\tinteractable = notification_pending;
+\t\t\tbreak;
+\t\tcase stream_tab::foveation_settings:
+\t\tcase stream_tab::overlay_only:
+\t\tcase stream_tab::compact:
+\t\t\tinteractable = false;
+\t\t\tbreak;''')
+menu=menu.replace('''\t\tif (alpha == 0)
+\t\t{
+\t\t\ttoast->reset();
+\t\t\treturn;
+\t\t}''', '''\t\tif (alpha == 0)
+\t\t{
+\t\t\tnotification_pending = false;
+\t\t\ttoast->reset();
+\t\t\treturn;
+\t\t}''')
 write('client/scenes/stream_gui.cpp',menu)
 patch('client/scenes/app_launcher.cpp', ('on the PC.', 'on the phone.'))
 po='locale/zh_CN/wivrn.po'
@@ -163,7 +235,7 @@ for old,(new,zh) in labels.items():
     text,n=re.subn('msgid "'+re.escape(old)+'"\nmsgstr "[^\n]*"',lambda _:f'msgid "{new}"\nmsgstr "{zh}"',text)
     if not n: raise ValueError(old)
 for en,zh in [('Hand tracking, posture and height.','手部追踪、姿势与高度。'),('Waiting for video. Start or resume the game on your phone.','正在等待画面。请在手机上启动或继续游戏。'),('Device check','设备自检'),('Local rendering and tracking only. Streaming latency is not measured.','仅检查本地渲染和追踪，不测量串流延迟。'),
-              ('Headset','头显'),('Left grip','左手柄'),('Right grip','右手柄'),('Pose unavailable','暂无追踪数据')]:
+              ('Headset','头显'),('Left grip','左手柄'),('Right grip','右手柄'),('Pose unavailable','暂无追踪数据'),('Open on phone','在手机打开')]:
     if f'\nmsgid "{en}"\n' not in text: text+=f'\nmsgid "{en}"\nmsgstr "{zh}"\n'
 text=text.replace('the PC when','the phone when').replace('the PC.', 'the phone.').replace('电脑', '手机').replace('在 PC 上','在手机上')
 text=text.replace('display the WiVRn window','display the PocketXR window').replace('显示 WiVRn 窗口','显示 PocketXR 窗口')
@@ -177,10 +249,109 @@ patch('client/scenes/stream.h',
       ('settings_page current_settings_page = settings_page::video;', 'settings_page current_settings_page = settings_page::post_processing;'),
       ('stored_gui_status = stream_tab::applications;', 'stored_gui_status = stream_tab::stats;'),
       ('void gui_bitrate_settings(float predicted_display_period);',''),
+      ('ImTextureID wivrn_logo = 0;', 'ImTextureID wivrn_logo = 0;\n\tImTextureID notification_icon_texture = 0;\n\tstd::string notification_icon_key;'),
+      ('\t\tstd::string content;\n\t\tbool is_urgent = false;', '\t\tstd::string content;\n\t\tbool is_urgent = false;\n\t\tstd::string notification_package;\n\t\tstd::vector<std::byte> notification_icon;\n\t\tstd::string notification_icon_key;'),
+      ('thread_safe<std::optional<gui_toast>> gui_toast;', 'thread_safe<std::optional<gui_toast>> gui_toast;\n\tstd::atomic<bool> notification_pending = false;'),
       # Destroy the Vulkan image views before their OpenXR swapchain.
       ('\tstd::optional<stream_defoveator> defoveator;\n',''),
       ('\txr::swapchain swapchain;', '\txr::swapchain swapchain;\n\tstd::unique_ptr<stream_defoveator> defoveator;'),
       ('common_frame(XrTime display_time);', 'common_frame();\n\tbool reset_stereo = true;\n\tbool shrink_stream_swapchain = false;'))
+patch('client/scenes/stream_network.cpp',
+      ('#include <spdlog/spdlog.h>', '''#include <spdlog/spdlog.h>
+#include <optional>
+#include <string_view>
+
+namespace
+{
+int notification_base64_value(char c)
+{
+\tif (c >= 'A' && c <= 'Z') return c - 'A';
+\tif (c >= 'a' && c <= 'z') return c - 'a' + 26;
+\tif (c >= '0' && c <= '9') return c - '0' + 52;
+\tif (c == '-' || c == '+') return 62;
+\tif (c == '_' || c == '/') return 63;
+\treturn -1;
+}
+std::string notification_decode(std::string_view input)
+{
+\tstd::string output;
+\tuint32_t value = 0;
+\tint bits = 0;
+\tfor (char c : input)
+\t{
+\t\tif (c == '=') break;
+\t\tconst int part = notification_base64_value(c);
+\t\tif (part < 0) return {};
+\t\tvalue = (value << 6) | uint32_t(part);
+\t\tbits += 6;
+\t\tif (bits >= 8)
+\t\t{
+\t\t\tbits -= 8;
+\t\t\toutput.push_back(char((value >> bits) & 0xff));
+\t\t}
+\t}
+\treturn output;
+}
+struct notification_data
+{
+\tstd::string package;
+\tstd::string content;
+\tstd::vector<std::byte> icon;
+};
+std::optional<notification_data> parse_notification(std::string_view message)
+{
+\tif (!message.starts_with("PXN1\\t")) return std::nullopt;
+\tstd::array<std::string_view, 4> fields{};
+\tsize_t begin = 5;
+\tfor (size_t index = 0; index < fields.size(); ++index)
+\t{
+\t\tconst size_t end = message.find('\\t', begin);
+\t\tif (index == fields.size() - 1)
+\t\t{
+\t\t\tfields[index] = message.substr(begin);
+\t\t\tbreak;
+\t\t}
+\t\tif (end == std::string_view::npos) return std::nullopt;
+\t\tfields[index] = message.substr(begin, end - begin);
+\t\tbegin = end + 1;
+\t}
+\tif (fields[0].empty() || fields[1].empty()) return std::nullopt;
+\tconst auto icon_string = notification_decode(fields[3]);
+\tstd::vector<std::byte> icon(icon_string.size());
+\tstd::transform(icon_string.begin(), icon_string.end(), icon.begin(), [](char value) { return std::byte(static_cast<unsigned char>(value)); });
+\treturn notification_data{std::string(fields[0]), std::string(fields[1]) + (fields[2].empty() ? "" : "\\n" + std::string(fields[2])), std::move(icon)};
+}
+} // namespace'''),
+      ('''\t\tcase to_headset::server_message::kind::toast:
+\t\tcase to_headset::server_message::kind::toast_urgent: {
+\t\t\tauto toast = gui_toast.lock();
+\t\t\ttoast->emplace(message.msg, message.kind == to_headset::server_message::kind::toast_urgent);
+
+\t\t\tgui_status_last_change = instance.now();
+\t\t\tbreak;
+\t\t}''', '''\t\tcase to_headset::server_message::kind::toast:
+\t\tcase to_headset::server_message::kind::toast_urgent: {
+\t\t\tauto toast = gui_toast.lock();
+\t\t\tif (auto notification = parse_notification(message.msg))
+\t\t\t{
+\t\t\t\ttoast->reset();
+\t\t\t\ttoast->emplace();
+\t\t\t\ttoast->value().content = std::move(notification->content);
+\t\t\t\ttoast->value().is_urgent = true;
+\t\t\t\ttoast->value().notification_package = std::move(notification->package);
+\t\t\t\ttoast->value().notification_icon = std::move(notification->icon);
+\t\t\t\ttoast->value().notification_icon_key = message.msg.substr(0, message.msg.rfind('\\t'));
+\t\t\t\tnotification_pending = true;
+\t\t\t}
+\t\t\telse
+\t\t\t{
+\t\t\t\tnotification_pending = false;
+\t\t\t\ttoast->emplace(message.msg, message.kind == to_headset::server_message::kind::toast_urgent);
+\t\t\t}
+
+\t\t\tgui_status_last_change = instance.now();
+\t\t\tbreak;
+\t\t}'''))
 stream = (upstream/'client/scenes/stream.cpp').read_text()
 start = stream.index('std::array<std::shared_ptr<shard_accumulator::blit_handle>, 3> scenes::stream::common_frame(')
 end = stream.index('std::shared_ptr<shard_accumulator::blit_handle> scenes::stream::accumulator_images::frame(',start)
@@ -280,6 +451,7 @@ stream = replace_once(stream, '\tquery_pool_filled = true;', '\tquery_pool_fille
 stream=between(stream,'network_session->send_control(from_headset::get_application_list{','next_gui_status = stream_tab::hidden;')
 stream=between(stream,'if (config.codec)', 'return info;', 'info.supported_codecs = decoder::supported_codecs();\n\t\t')
 stream=stream.replace('next_gui_status = stream_tab::applications;', 'next_gui_status = stream_tab::stats;')
+stream=stream.replace('return is_interactable(gui_status);', 'return notification_pending.load() || is_interactable(gui_status);')
 stream=stream.replace(' * config.resolution_scale;', ';').replace('auto scale = config.get_stream_scale();','constexpr float scale = 1.f;')
 write('client/scenes/stream.cpp',stream)
 

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -62,6 +63,8 @@ open class MainActivity : ComponentActivity() {
                         .putExtra("run",run).putExtra("capture",false))
                     getSharedPreferences("console",MODE_PRIVATE).edit { putString("probe",run) }
                 }
+                Command.Notifications -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                Command.ImportGpuDriver -> driverPicker.launch(arrayOf("application/zip", "application/octet-stream"))
             }
         }.onFailure { message(if(action is Command.Scene) getString(R.string.no_scene) else getString(R.string.try_again)) }
     }
@@ -99,6 +102,13 @@ open class MainActivity : ComponentActivity() {
         }
         setContent { Console(game,if(privateEntry) 2 else 0,::action) }
     }
+
+    private val driverPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runCatching { GpuDriverManager.import(this, uri) }
+            .onSuccess { message(getString(R.string.driver_imported, it.name)) }
+            .onFailure { message(getString(R.string.driver_import_failed, it.message ?: getString(R.string.try_again))) }
+    }
 }
 
 class ProfileActivity : MainActivity()
@@ -111,5 +121,7 @@ internal sealed interface Command {
     data class Share(val game:String):Command
     data object Stop:Command
     data object Probe:Command
+    data object Notifications:Command
+    data object ImportGpuDriver:Command
     data object Close:Command
 }

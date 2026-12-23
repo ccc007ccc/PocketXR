@@ -92,6 +92,7 @@ final class StreamProfiles {
         result.putInt("game_audio",prefs.getInt(game+":game_audio",1));
         result.putInt("headset_mic",prefs.getInt(game+":headset_mic",1));
         result.putInt("transport_tcp",prefs.getInt(game+":transport_tcp",0));
+        result.putString("vulkan_driver",GpuDriverManager.INSTANCE.selectedIcd(context));
         return result;
     }
     static void save(Context context,String game,Bundle value) {
