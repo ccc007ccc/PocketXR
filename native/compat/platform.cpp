@@ -341,6 +341,13 @@ struct Platform {
     std::vector<hle::FunctionInfo> functions;
     Platform() {
         local_session=&session;
+        // Install a context-free baseline immediately. This covers requests
+        // made before Android delivers the Activity or Context. The handlers
+        // are registered again with the game's external-files state once the
+        // context arrives.
+        venture::ovrplatform::register_emulated_handlers(session, AppIdentity{}, {});
+        venture::ovrplatform::register_progression_handlers(session, {
+            true, true, true, true, true});
         session.register_handler("ovr_Application_GetVersion",{local_version,"ApplicationVersion"});
         session.register_handler("ovr_CloudStorage2_GetUserDirectoryPath",{local_directory,"String"});
         auto service=[&](std::string_view name,std::string_view model) {
