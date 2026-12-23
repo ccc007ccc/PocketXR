@@ -8,6 +8,7 @@
 | --- | --- |
 | 手机应用 | 默认版和 VRChat 直启版 Debug 构建通过。默认版含五种 ARM64 兼容库，不含 VRChat 的 Unity 和 AAudio 代理。手机 Lint 0 错误、12 警告。 |
 | 组件选择 | 在手机测试包中通过 JNI 检查五个库名的 32 种组合、模拟拆分包与冲突、ARM32、超出系统版本和平台身份不一致。另用 Android 安装了自建拆分测试应用，见下表。 |
+| Venture Platform 兼容组 | 接入 Venture 固定版本地 handlers、社交/排行榜/成就处理器、账号 Broker Graph 路由和 CloudStorage v1。Ubuntu 离线 RPC、商店清单、Java 兼容、Quest Fixture 与 Android Debug 构建通过。资源异步下载、取消、删除和语言切换仍返回明确的 `unsupported`。 |
 | VrApi 独立应用 | Venture NativeActivity 用占位库安装。切换 VrApi、VRIntegration 和两个 Platform 库名，保持自己的渲染库不变。修复连接前第二帧姿态无效的错误。离线和 Quest 3 测试均完成 60 帧预热及 900 帧采样，分别检查还原后的 5 个文件摘要并移除临时 APK。 |
 | VrApi 真机串流 | 2026-12-23 08:53，应用双眼各 1440×1440，稳定串流每眼 1324×1414。900 个采样帧全部有追踪，提交间隔中位数 13.912 ms，p95 14.565 ms。最后三次头显反馈为 72、72、71 FPS。测试应用仅清屏，数据不能代表游戏负载。 |
 | 4XVR 2.2.2 | 用户确认该版本通过 PocketXR 商店下载。此前 Quest 3 有连续追踪和显示反馈，HEVC 每眼 1548×1656，72 Hz。除去启动阶段后，应用提交 71–73 FPS，头显反馈 61–70 FPS。影片、内购和账号细节仍未单独验收。 |
