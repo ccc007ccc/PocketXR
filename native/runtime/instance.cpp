@@ -69,7 +69,11 @@ xrt_result_t get_pose(xrt_device *dev, xrt_input_name name, int64_t time, xrt_sp
     pocketxr_get_tracking(&snapshot);
     auto *self = reinterpret_cast<Device *>(dev);
     *out = {};
-    if (!snapshot.connected) return XRT_SUCCESS;
+    if (!snapshot.connected) {
+        // Return a well-formed pose with all tracking and validity flags clear.
+        out->pose = XRT_POSE_IDENTITY;
+        return XRT_SUCCESS;
+    }
     if (self->hand < 0 && name == XRT_INPUT_GENERIC_HEAD_POSE) {
         *out = snapshot.head; pocketxr_note_tracking_sample(time,snapshot.source_timestamp_ns);
     }
@@ -84,7 +88,16 @@ xrt_result_t get_views(xrt_device *dev, const xrt_vec3 *, int64_t time, xrt_view
     auto result = get_pose(dev, XRT_INPUT_GENERIC_HEAD_POSE, time, head);
     pocketxr_tracking snapshot{};
     pocketxr_get_tracking(&snapshot);
-    for (unsigned i = 0; i < 2; ++i) { fovs[i] = snapshot.fov[i]; poses[i] = snapshot.eyes[i]; }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (snapshot.connected) {
+            fovs[i] = snapshot.fov[i]; poses[i] = snapshot.eyes[i];
+        } else {
+            // Match the provisional stereo geometry in make_device.
+            fovs[i] = {-0.85f, 0.85f, 0.85f, -0.85f};
+            poses[i] = XRT_POSE_IDENTITY;
+            poses[i].position.x = i == 0 ? -0.0315f : 0.0315f;
+        }
+    }
     return result;
 }
 xrt_result_t update_inputs(xrt_device *dev) {
@@ -170,7 +183,10 @@ struct Instance : xrt_instance {
     android_instance_base android{};
     Instance() : xrt_instance{} {
         startup_timestamp = os_monotonic_get_ns();
-        is_system_available = [](xrt_instance *, bool *available) { *available = pocketxr_runtime_available(); return XRT_SUCCESS; };
+        is_system_available = [](xrt_instance *, bool *available) {
+            *available = pocketxr_runtime_available() || pocketxr_use_cached_display();
+            return XRT_SUCCESS;
+        };
         get_prober = [](xrt_instance *, xrt_prober **prober) { *prober = nullptr; return XRT_ERROR_PROBER_NOT_SUPPORTED; };
         create_app_instance = [](xrt_instance *, xrt_app_instance **out) {
             auto *app = b_app_instance_create(); if (!app) return XRT_ERROR_ALLOCATION;

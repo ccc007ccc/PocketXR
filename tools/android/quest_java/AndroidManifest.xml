@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.venture_emu.testgame.pxrjava"
+          android:versionCode="42" android:versionName="Fixture-测试">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
+    <queries><package android:name="org.pocketxr" /></queries>
+    <application android:hasCode="true" android:allowBackup="false" android:extractNativeLibs="true" android:testOnly="true">
+        <activity android:name="android.app.NativeActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="com.oculus.intent.category.VR" />
+            </intent-filter>
+        </activity>
+    </application>
+    <instrumentation android:name="org.pocketxr.fixture.Probe" android:targetPackage="org.venture_emu.testgame.pxrjava" />
+</manifest>

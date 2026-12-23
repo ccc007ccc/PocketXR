@@ -47,11 +47,17 @@ class OffscreenRunner : OffscreenSuite() {
 
     // Only a separately invoked, explicitly requested on-device check may switch a real game.
     private var gameOperation:String?=null
+    private var questPackage:String?=null
+    private var questOperation:String?=null
     private var onlyPreview=false
     private var questCopy:String?=null
+    private var storeCheck:String?=null
     override fun onCreate(arguments:Bundle?) {
+        storeCheck=arguments?.getString("quest_store")
         questCopy=arguments?.getString("quest_copy")
         gameOperation=arguments?.getString("vrchat_setup")
+        questPackage=arguments?.getString("quest_package") ?: arguments?.getString("openxr_package")
+        questOperation=arguments?.getString("quest_setup") ?: arguments?.getString("openxr_setup")
         onlyPreview=arguments?.getString("preview")=="only"
         super.onCreate(arguments)
     }
@@ -139,10 +145,64 @@ class OffscreenRunner : OffscreenSuite() {
     }
 
     override fun exercise() {
+        storeCheck?.let { mode ->
+            when(mode) {
+                "fixtures" -> checkQuestStore(targetContext)
+                "components" -> checkQuestComponents(targetContext)
+                "listing" -> {
+                    // Explicit read-only diagnostic. No game names, URLs or account identifiers leave the app.
+                    val summary=try {
+                        val key=QuestStore.account()
+                        if(key.isBlank()) "signed_out" else {
+                            val listing=QuestStore.games(key)
+                            when {
+                                !listing.complete -> "partial"
+                                listing.games.isEmpty() -> "empty"
+                                else -> "complete"
+                            }
+                        }
+                    } catch(e:ImportError) { targetContext.resources.getResourceEntryName(e.messageId) }
+                      catch(_:Exception) { "unexpected" }
+                    sendStatus(0,Bundle().apply { putString("catalog",summary) })
+                    check(summary=="complete" || summary=="empty" || summary=="partial") { "Store check: $summary" }
+                }
+                else -> error("Unknown store check")
+            }
+            return
+        }
         if(onlyPreview) { panelChecks(); return }
         questCopy?.let { serial ->
             display(320,240,{ PocketTheme { androidx.compose.material3.Text("PocketXR") } }) {
                 checkHeadsetCopy(targetContext,serial)
+            }
+            return
+        }
+        questPackage?.let { pkg ->
+            check(pkg!=VRCHAT && pkg!=SCENE && installedTitles(targetContext).any { it.pkg==pkg })
+            val command=checkNotNull(questOperation)
+            val fixture=command=="fixture" || command=="offline_fixture"
+            if(fixture) check(pkg=="org.venture_emu.testgame.pocketxr")
+            val op=if(command=="launch" || fixture) GameSetup.Operation.Update else GameSetup.Operation.entries.single { it.verb==command }
+            val result=GameSetup.run(targetContext,op,pkg)
+            check(result==GameSetup.inspect(targetContext,pkg))
+            sendStatus(0,Bundle().apply { putString("openxr",result.name) })
+            if(command=="launch" || fixture) {
+                check(result==GameSetup.State.Enabled)
+                val intent=QuestGameSetup.prepareLaunch(targetContext,pkg)
+                if(fixture) intent.putExtra("pocketxr_diagnostics",true).putExtra("pocketxr_run","fixture")
+                    .putExtra("pocketxr_offline_test",command=="offline_fixture")
+                targetContext.startActivity(intent)
+                // Finish sampling before the short-lived test Activity closes. ColorOS
+                // may freeze background instrumentation once the last window goes away.
+                repeat(if(fixture) 9 else 20) {
+                    Thread.sleep(1000)
+                    RuntimeProvider.session(pkg)?.let { sample ->
+                        val fields=listOf("fps","client_fps","app_fps","width","height","kbps","video_drops","decode_us")
+                        sendStatus(0,Bundle().apply {
+                            putString("video",fields.joinToString(" ") { key -> key+"="+sample.getInt(key,-1) })
+                        })
+                    }
+                }
             }
             return
         }
@@ -155,19 +215,36 @@ class OffscreenRunner : OffscreenSuite() {
             File(output,"setup.txt").writeText(result.name)
             return
         }
+        checkQuestComponents(targetContext)
         checkQuestImport(targetContext)
         val imports=QuestImportModel(targetContext.applicationContext as android.app.Application)
         imports.address="192.168.1.10:5555"
+        imports.checking=false
         display(412,892,{ PocketTheme { QuestImportPanel(imports,false,{},{},{}) } }) {
             await { has("从头显导入") && has("读取头显游戏列表") }
             shot("import-headset")
             click("Quest 商店")
+            await { has("登录 Meta 账号") && !has("读取游戏库并检查更新") }
+            shot("import-signed-out")
+            main {
+                imports.owner="000000000000"
+                imports.versions=mapOf(SCENE to 5L)
+            }
             await { has("读取游戏库并检查更新") && has("Quest 账号") }
             main { imports.storeGames=listOf(QuestStoreGame("123456","Example","org.pocketxr.scene",9876543L)) }
             await { has("有可用更新") }
             shot("import-store")
+            setText("zzzz")
+            await { has("没有匹配的游戏") }
+            setText("Example")
+            await { has("有可用更新") }
             click("从头显导入")
             await { !has("有可用更新") && has("读取头显游戏列表") }
+        }
+        display(360,740,{ PocketTheme(true) { QuestImportPanel(imports,false,{},{},{}) } },language="en") {
+            click("Quest Store")
+            await { has("Check library and updates") }
+            shot("store-roomy-en")
         }
         val isolated = TestContext(targetContext)
         val game = "org.pocketxr.ui.test" + System.currentTimeMillis()
@@ -192,7 +269,7 @@ class OffscreenRunner : OffscreenSuite() {
             check(Panel.read(isolated,game).decoders==VideoCodecs.ALL)
             val codecs=VideoCodecs.available(1548,1656,false,VideoCodecs.ALL)
             check(VideoCodecs.available(1548,1656,false,VideoCodecs.AVC)==(codecs and VideoCodecs.AVC))
-            display(412,892,{ TestConsole(game,2) }) {
+            display(412,892,{ TestConsole(game,3) }) {
                 click("编码后端 · V4L2 实验")
                 click("保存")
                 await { StreamProfiles.read(isolated,game).getInt("encoder_backend")==2 }
@@ -207,7 +284,7 @@ class OffscreenRunner : OffscreenSuite() {
                 await { StreamProfiles.read(isolated,game).getInt("encoder_backend")==1 }
             }
             StreamProfiles.save(isolated,GLOBAL,GameProfile().bundle())
-            display(412,892,{ TestConsole(game,1) }) {
+            display(412,892,{ TestConsole(game,2) }) {
                 await { has("固定注视点渲染 · 关") }
                 click("固定注视点渲染 · 极高")
                 click("保存")
@@ -216,7 +293,7 @@ class OffscreenRunner : OffscreenSuite() {
                 click("保存")
                 await { GameProfile.from(StreamProfiles.read(isolated,game))==GameProfile(follow=true) }
             }
-            display(412,892,{ TestConsole(game,2) }) {
+            display(412,892,{ TestConsole(game,3) }) {
                 await { has("视频编码 · 自动") && has("兼容其他串流协议") && !has("留空时在局域网自动发现") }
                 for((id,label) in listOf(1 to "H.265",2 to "H.264",4 to "AV1")) {
                     check(main { has("视频编码 · $label") } == (codecs and id != 0))
@@ -241,47 +318,60 @@ class OffscreenRunner : OffscreenSuite() {
                 click("Video")
                 await { has("Render scale") }
                 shot("video-en")
-                click("Tools")
-                await { !has("Offline 6 s") && has("Import game from Quest") }
+                click("Settings")
+                await { !has("Offline 6 s") && has("Quest account") }
                 shot("tools-en")
             }
             display(412, 892, { TestConsole(VRCHAT, 0) { command = it } }) {
                 await { has("我的预设") }
                 shot("overview")
-                gamepad("总览", KeyEvent.KEYCODE_BUTTON_R1)
+                gamepad("首页", KeyEvent.KEYCODE_BUTTON_R1)
+                await { has("添加游戏") && has("已购游戏") }
+                shot("library")
+                click("已购游戏")
+                check(command==Command.Store)
+                gamepad("游戏库", KeyEvent.KEYCODE_BUTTON_R1)
                 await { has("渲染比例") }
                 shot("picture")
+                check(!main { has("自动码率") })
                 gamepad("画面", KeyEvent.KEYCODE_BUTTON_L1)
+                gamepad("游戏库", KeyEvent.KEYCODE_BUTTON_L1)
                 await { has("串流目标 · 每眼") }
                 click("串流")
                 shot("network")
-                click("控制")
+                click("设置")
                 shot("controls")
-                click("工具")
+                click("大界面")
                 shot("tools")
-                check(main { !has("离线 6 秒") && !has("串流 60 秒") && has("从 Quest 导入游戏") })
+                click("大界面")
+                check(main { !has("离线 6 秒") && !has("串流 60 秒") && has("Quest 账号") })
             }
             display(1280, 800, { TestConsole(VRCHAT, 0) }) {
                 shot("landscape")
+                click("设置")
                 click("大界面")
                 click("串流")
                 shot("roomy")
+                check(main { has("双眼总码率") })
+                click("设置")
+                click("大界面")
             }
             display(360, 740, { TestConsole(game, 0) }) {
-                click("画面与刷新率")
+                click("串流与网络")
                 await { has("自动码率") }
                 click("自动码率")
                 setProgress("目标码率",150f)
                 await { has("150 Mbps") && has("200 Mbps") }
                 setProgress("双眼码率上限",130f)
                 setProgress("目标码率",120f)
+                click("画面")
                 click("渲染比例 · 120%")
                 click("新建")
                 setText("常用配置")
                 click("创建预设")
                 await { has("常用配置") }
                 check(PresetLibrary.read(isolated).single().values==GameProfile(scale=120,autoRate=true,cap=130,goal=120))
-                click("总览")
+                click("首页")
                 click("撤销修改")
                 click("常用配置")
                 await { has("保存") }
@@ -296,13 +386,14 @@ class OffscreenRunner : OffscreenSuite() {
                 setText("高画质")
                 await { has("这个名称已被使用") }
                 click("取消")
-                click("画面")
+                click("串流")
                 click("自动码率")
                 await { has("30 Mbps") }
+                click("画面")
                 click("跟随全局画面")
                 click("保存")
                 await { GameProfile.from(StreamProfiles.read(isolated,game))==GameProfile(follow=true) }
-                click("总览")
+                click("首页")
                 click("高画质")
                 click("撤销修改")
                 await { has("已保存") }
@@ -330,7 +421,9 @@ class OffscreenRunner : OffscreenSuite() {
                 await { has("跟随全局画面") }
                 click("画面")
                 click("刷新率 · 90")
+                click("串流")
                 setProgress("双眼总码率",40f)
+                click("画面")
                 click("管理预设 高画质")
                 click("用当前参数更新")
                 check(PresetLibrary.read(isolated).single().values==GameProfile(scale=100,hz=90,mbps=40))
@@ -367,9 +460,9 @@ class OffscreenRunner : OffscreenSuite() {
                 await { has("5160 × 5520") }
                 setProgress("渲染比例", 89f)
                 await { has("每眼串流  ·  1838 × 1966  ·  90 Hz") }
-                click("提高双眼总码率")
                 click("双眼并排")
                 click("串流")
+                click("提高双眼总码率")
                 click("兼容其他串流协议")
                 setText("999.20.")
                 await { has("IPv4 地址无效") }
@@ -380,7 +473,7 @@ class OffscreenRunner : OffscreenSuite() {
                 click("TCP · 可靠传输")
                 click("提高视频队列上限")
                 click("提高关键帧间隔")
-                click("控制")
+                click("设置")
                 click("头显麦克风")
                 click("串流游戏声音")
                 click("降低振动强度")
@@ -459,27 +552,46 @@ class OffscreenRunner : OffscreenSuite() {
             data.putInt("client_fps", 49)
             data.putInt("network_us", 6720)
             data.putInt("decode_us", 8120)
+            data.putInt("pipeline_us",32100)
+            data.putInt("source_width",3096)
+            data.putInt("source_height",3312)
             data.putInt("loss_events", 3)
             data.putInt("input_skips", 4)
             data.putInt("reuse_fps", 18)
             resolver.call(broker, "session_sample", "alvr", data)
             check(Session.read(game) == null)
-            display(1280, 800, { TestConsole(targetContext.packageName, 2) }) {
+            display(1280, 800, { TestConsole(targetContext.packageName, 3) }) {
+                await { has("60 fps") && has("49 fps") && has("预计延迟") && has("32.1 ms") }
+                await { has("每眼实际提交 3096 × 3312") }
+                shot("live-sample")
+                click("查看详细统计")
                 await { has("合成新画面 54 fps  ·  复用 18 fps") }
-                await { has("应用提交 60 fps") }
-                await { has("头显 49 fps  ·  网络 6.7 ms  ·  解码 8.1 ms") }
                 check(Session.read(targetContext.packageName)?.lossEvents == 3)
                 check(Session.read(targetContext.packageName)?.codec == VideoCodecs.HEVC)
                 await { has("本次连接已丢弃 2 张编码图像") }
                 await { has("手机预览  ·  双眼 12 fps  ·  已降至 12 fps 上限") }
-                shot("live-sample")
+                shot("live-details")
                 for (fps in listOf(0, -1)) {
                     data.putInt("client_fps", fps)
                     resolver.call(broker, "session_sample", "alvr", data)
                     val status = if (fps == 0) "0 fps" else "—"
-                    await { has("头显 $status  ·  网络 6.7 ms  ·  解码 8.1 ms") }
+                    await { has(status) }
                 }
+                click("画面")
+                data.putInt("game_foveation",2)
+                data.putInt("active_game_foveation",0)
+                for ((reason, label) in listOf(R.string.game_focus_inactive,R.string.game_focus_layout,
+                         R.string.game_focus_context,R.string.game_focus_driver).withIndex()) {
+                    data.putInt("game_foveation_blocked",reason)
+                    resolver.call(broker,"session_sample","alvr",data)
+                    await { has(targetContext.getString(label)) }
+                }
+                data.putInt("game_foveation_blocked",0)
+                data.putInt("active_game_foveation",2)
+                resolver.call(broker,"session_sample","alvr",data)
+                await { has("当前固定注视点档位 · 中") && !has(targetContext.getString(R.string.game_focus_driver)) }
                 resolver.call(broker, "session_sample", "", null)
+                click("串流")
                 await { has("未连接") }
             }
             check(Session.read(targetContext.packageName) == null)

@@ -64,7 +64,8 @@ internal fun GameProfile.rateLabel() = if(autoRate) stringResource(R.string.rate
 
 @Composable
 private fun PresetDetails(p:GameProfile) {
-    Caption("${p.scale}%  ·  ${p.hz} Hz  ·  ${p.rateLabel()}",tint=Aqua)
+    Caption("${p.scale}%  ·  ${p.hz} Hz"+if(p.autoRate) "" else "  ·  ${p.rateLabel()}",tint=Iris)
+    if(p.autoRate) Caption(p.rateLabel(),tint=Iris)
     val limit=when {
         p.headsetScaling -> "Quest"
         p.autoStream -> stringResource(R.string.automatic)
@@ -125,9 +126,7 @@ internal fun Presets(p:GameProfile,edit:(GameProfile)->Unit) {
                 }
             }
         }
-    } else if(entries.isEmpty()) {
-        Caption(stringResource(R.string.preset_empty),Modifier.fillMaxWidth().background(Sheet,Edge).padding(14.dp))
-    } else {
+    } else if(entries.isNotEmpty()) {
         entries.forEach { preset ->
             val next=preset.applyTo(p)
             val selected=p==next

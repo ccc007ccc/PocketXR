@@ -32,7 +32,7 @@ sh tools/build/build_android.sh
 
 首次构建需联网，预留数 GB 空间和八路编译所需内存。脚本自动获取[固定版本依赖](../third_party/sources.json)、交叉编译 OpenSSL、准备 Rust、构建运行时与兼容层并运行 Gradle。不依赖游戏文件。不能只运行 Gradle 跳过原生构建。Debug 包仅供开发使用，Release 不预设签名。
 
-普通 Debug 构建生成手机主包。开发测试 Scene 仍是独立应用。Release 构建还会生成独立的 Quest 接收端，共两个正式 APK。
+普通 Debug 构建生成手机主包，含通用 OpenXR、VrApi、VRIntegration 和 Platform SDK 组件。无需 VRChat 文件即可测试[通用直启](usage.zh-CN.md)。开发测试 Scene 仍是独立应用。Release 构建还会生成独立的 Quest 接收端，共两个正式 APK。
 
 手机调试包位于 `android/app/build/outputs/apk/debug/app-debug.apk`。用文件管理器安装，或在 ADB 宿主用 `adb devices` 确认手机序列号，替换以下命令里的 `PHONE_SERIAL`。
 
@@ -54,16 +54,16 @@ adb -s PHONE_SERIAL install -r android/scene/build/outputs/apk/debug/scene-debug
 
 Ubuntu 还需 gettext、librsvg2-bin 和 bsdextrautils。运行 `sh tools/build/build_receiver.sh` 后运行 `gradle -p android :receiver:assembleDebug`。将 `android/receiver/build/outputs/apk/debug/receiver-debug.apk` 安装到头显。构建从固定的 WiVRn v26.11 生成独立源码目录，校验依赖归档，不修改共享的 WiVRn 源码。
 
-## 直启版
+## VRChat 直启版
 
-仅适配[固定游戏和音频库](../native/game_setup.cpp)。请仅使用有权使用的文件。将自有 Quest 版 VRChat `1016070` 单 APK 放在 `private/quest/vrchat/base.apk`。在 **Android/Termux** 项目根目录准备系统库：
+在通用组件之外额外适配[固定游戏和音频库](../native/game_setup.cpp)。请仅使用有权使用的文件。将自有 Quest 版 VRChat `1016070` 单 APK 放在 `private/quest/vrchat/base.apk`。在 **Android/Termux** 项目根目录准备系统库：
 
 ```sh
 mkdir -p private/device
 cp /system/lib64/libaaudio.so private/device/libaaudio.so
 ```
 
-回到 **Ubuntu**，执行 `sh tools/build/build_android.sh --direct`。也可用 `POCKETXR_AAUDIO` 指定同一系统库的可读路径，旧工作区兼容 `.cache/audio-api-audit/libaaudio-system.so`。启用时还会校验实际设备和游戏。两种构建写入相同 APK 路径；切回默认版不会打包此前生成的四个游戏适配库。后续单独运行 Gradle 构建直启版需加 `-Ppocketxr.direct=true`。
+回到 **Ubuntu**，执行 `sh tools/build/build_android.sh --direct`。也可用 `POCKETXR_AAUDIO` 指定同一系统库的可读路径，旧工作区兼容 `.cache/audio-api-audit/libaaudio-system.so`。启用时还会校验实际设备和游戏。两种构建写入相同 APK 路径；切回默认版会排除 VRChat 专用的 Unity 和 AAudio 代理，保留通用组件。后续单独运行 Gradle 构建直启版需加 `-Ppocketxr.direct=true`。
 
 ## 发布构建
 

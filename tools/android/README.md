@@ -6,6 +6,35 @@
 
 这些工具检查本地自有 APK、编码、手机运行时与实际场景图像。依赖安装、编译、离线审计和脚本检查在真实 root Ubuntu chroot 中执行；Android 目标程序在手机上执行。
 
+## 通用直启回归
+
+使用当前调试主包和同签名测试包。Ubuntu 中执行 `sh tools/build/build_quest_fixture.sh`，从固定版本 Venture 自带的 NativeActivity 和占位库构建一次性测试 APK，不依赖游戏文件。只测试组件选择和拒绝错误身份时，在 Android 的 root shell 运行 `am instrument -w -r -e quest_store components org.pocketxr.test/org.pocketxr.OffscreenRunner`。该模式不替换应用库，也不使用账号网络请求。
+
+完整回归会短暂占用前台。在 Termux 执行 `sh tools/android/test_quest_fixture.sh` 做离线测试，或执行 `sh tools/android/test_quest_fixture.sh QUEST_SERIAL PHONE_IP` 使用已授权的 Quest 和手机局域网地址。脚本在临时测试包已存在时停止。新安装后核对启用、更新、两种平台库名、VrApi 和 VRIntegration，再检查双眼循环、头显反馈（实机模式）、还原后的五个文件摘要和卸载。测试应用无商店身份，其平台初始化应失败。此测试不能验证真实账号或内购。
+
+### 平台 SDK 和 Java 兼容
+
+在 Ubuntu 中准备好固定依赖后执行下列命令。宿主测试使用离线响应，检查 24 个读取接口和分页标识。测试 APK 使用临时证书，不需要游戏原包。
+
+~~~sh
+sh tools/android/test_platform_rpc.sh
+sh tools/android/test_store_catalog.sh
+sh tools/build/build_compat_android.sh
+sh tools/build/build_quest_java_test.sh
+sh tools/build/build_quest_java_test.sh --xr-only
+sh tools/build/build_quest_java_test.sh --split
+~~~
+
+回到 Android / Termux 依次执行。默认模式直接测试随测试 APK 携带的新库。未登记身份的初始化应失败。另一个独立进程在测试应用内部模拟手机响应，检查 Java 与原生 SDK 的请求队列、分页、商品列表、错误码、版本和存档路径。后两种模式需要手机已安装支持通用直启的 Debug 控制台和同签名测试包，分别用单包和拆分安装验证补充平台库、启用、更新和还原。三种模式共用一个临时包名，遇到已有安装会退出。
+
+默认模式的 `reads` 还会在获取 Android 上下文前后读取语言，检查普通启动信息和两页模拟资源清单。测试使用临时包自己的缓存目录代替 OBB 目录。检查重新登记后刷新、文件截短、存储不可用和授权失效。宿主测试另检查资源筛选、混合版本分页、符号链接与语言匹配。控制台的 `quest_store fixtures` 覆盖安装前清单核对，`quest_store components` 检查错误身份和越界参数。均无需真实下载。
+
+~~~sh
+sh tools/android/test_quest_java.sh
+sh tools/android/test_quest_java.sh --xr-only
+sh tools/android/test_quest_java.sh --split
+~~~
+
 ## 控制台与原生场景离屏检查
 
 在真实 Ubuntu chroot 内从项目根目录执行 `sh tools/build/build_android.sh --with-scene`，再到 `android/` 运行 `gradle --no-daemon :app:assembleDebugAndroidTest :scene:assembleDebugAndroidTest :app:lintDebug :scene:lintDebug`。
@@ -66,11 +95,28 @@ FFR_CHART=true LIVE_FFR=true sh tools/android/test_quest_stream.sh --images QUES
 ```sh
 LIVE_SIZES=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 150 90 100 25 hevc mediacodec
 LIVE_SIZES=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 150 90 100 25 hevc v4l2
+LIVE_SIZES=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP vrapi 150 72 200 25 hevc v4l2
 sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP openxr 75 72 30 6 hevc mediacodec
 LIVE_SETTINGS=true CHANGE_RATE=true sh tools/android/test_quest_stream.sh QUEST_SERIAL PHONE_IP vrapi 100 72 30 19 hevc mediacodec
 ```
 
 在 Ubuntu 对每个输出目录运行 `python3 tools/android/verify_live_settings.py RUN`。核对单次连接、视口尺寸、每段首帧、连续帧号、合成节奏、双眼完整解码及头显显示反馈。切换间隔取旧段最后一对与新段第一对匹配画面的预测显示时间差。`submission_to_decoded_ms` 量到头显解码输出，未测量屏幕发光时间。音频和手柄的参数检查不验证实际听感、收音或手柄响应。
+
+### 仅测手机的分辨率切换
+
+先在 Ubuntu 内构建 `cmake --build .cache/build/native-android --target pocketxr_transport_probe -j8`，安装最新调试包及 Scene 测试包。回到 Termux 执行 `sh tools/android/test_quest_stream.sh --phone-sizes v4l2` 或将后端改为 `mediacodec`。固定 VrApi、150% 游戏渲染、72 Hz、200 Mbps、HEVC 和 25 秒，依次切换 100% → 120% → 150% → 100%。测试端在本机用 TCP 接收并丢弃码流，模拟静止头部姿态，不产生解码和显示反馈。结果目录以 `phone-loopback-` 开头。
+
+在 Ubuntu 运行 `python3 tools/android/verify_live_settings.py --phone-only RUN`。它检查四段的尺寸、帧号、关键帧、实际编码后端及双眼码流离线解码。以每对编码输出中较晚的一眼计算出帧率和跨段间隔。仅本机测试允许使用此参数，不能据此判断热点、Quest 解码和显示性能。
+
+### 手机 GPU 缩小画面对照
+
+在 Ubuntu 内执行以下命令。
+
+```sh
+"$NDK_LLVM_HOME/bin/aarch64-linux-android29-clang++" -std=c++23 -O2 -static-libstdc++ tools/android/test_downsample.cpp -lEGL -lGLESv3 -o .cache/test-downsample
+```
+
+退出 Ubuntu 后，在手机空闲时运行 `.cache/test-downsample`。对比普通 2D 和双层数组纹理，在相同程序中分别打开和关闭缩小滤波。测试检查 1∶1 采样行一致、150% 下棋盘格混叠降低、条纹对比度提高。每个模式交错测量 30 次单眼绘制，包含 `glFinish`，不含游戏、编码或网络。
 
 ## 手机预览的端到端回环
 
@@ -176,7 +222,7 @@ python3 tools/android/verify_game_capture.py private/quest/vrchat/native-时间 
 
 当前 VRChat 首选直接 AAudio 适配：游戏输出进入私有 PCM 队列，再通过运行时和 WiVRn 发送 48 kHz 双声道 PCM16 到 Quest，不需要 MediaProjection。AAudio 输入使用静音输出流提供时钟，实际回调或阻塞读取来自 Quest 的 48 kHz 单声道 PCM，不打开手机麦克风。用户已确认游戏声音正常，最新游戏捕获验证了非零 Quest 麦克风进入输入接口。
 
-可选的「工具 → 备用音频 → 共享游戏声音」通过 Android 的媒体共享确认，只采集开始共享时所选游戏的 UID，并送入私有音频管道。结束后点击「停止共享」或通知中的停止按钮。
+可选的「设置 → 备用音频 → 共享游戏声音」通过 Android 的媒体共享确认，只采集开始共享时所选游戏的 UID，并送入私有音频管道。结束后点击「停止共享」或通知中的停止按钮。
 
 游戏的 VrApi 麦克风接口也读取实际 Quest 的 48 kHz 单声道 PCM。需接受头显麦克风权限；消费缓慢时丢弃过旧数据，断线后清空缓冲。统计分别记录收到、读取、非零和丢弃样本，不能用手机录音替代头显输入。
 
@@ -300,7 +346,7 @@ sh tools/android/run_codec_probe.sh \
 
 ## Quest 游戏导入
 
-工具页「从 Quest 导入游戏 → 从头显导入」只读取 Quest 上已安装 VR 应用的 APK 与标准 OBB。首次连接需在头显中明确授权 Android Debug Bridge。请在可信局域网使用，通常输入 `Quest IPv4:5555`。仅导入自己有权复制的应用。APK 签名和包名会再次验证，安装使用 Android 系统确认界面。手机 root 只用于补充标准 OBB。不会复制 Quest 私有存档或账号，也不直接调用 Quest Store 下载接口。更新游戏需先在 Quest 更新，再重新读取。
+「游戏库 → 从头显导入」只读取 Quest 上已安装 VR 应用的 APK 与标准 OBB。首次连接需在头显中明确授权 Android Debug Bridge。请在可信局域网使用，通常输入 `Quest IPv4:5555`。仅导入自己有权复制的应用。APK 签名和包名会再次验证，安装使用 Android 系统确认界面。手机 root 只用于补充标准 OBB。不会复制 Quest 私有存档或账号，也不直接调用 Quest Store 下载接口。更新游戏需先在 Quest 更新，再重新读取。
 
 实际复制测试使用独立虚拟显示，保持 Quest 唤醒。先在手机 Termux 通过 ADB 连接自己的头显，再用已安装的调试版和测试包运行以下命令。将 QUEST_SERIAL 替换为局域网 IP 和端口。
 
@@ -309,3 +355,17 @@ su -c 'am instrument -w -r -e quest_copy QUEST_SERIAL org.pocketxr.test/org.pock
 ```
 
 该模式只读、校验并立即删除临时 APK，不调用安装器。
+
+商店验证与上面的测试分开。标准离屏测试通过本地签名的测试 APK 和模拟下载源检查队列顺序、暂停后重建、续传、版本变化、账号变化、安装期间禁止移除、签名和文件长度。示例商店截图使用模拟数据。真实账号验收须由账号持有人登录并选定自有游戏。先在「游戏库 → 已购游戏」验证可读、版本、下载、暂停和继续，再经本人确认测试系统安装、补资源和更新。测试报告只记录步骤结果，不保存登录回调、授权地址或个人游戏目录。
+
+### 商店查询回归
+
+在 Ubuntu 中准备好固定版本的 Venture 与 nlohmann-json 后运行 `sh tools/android/test_store_catalog.sh`。此测试使用真实解析器和模拟响应，覆盖混合平台、游标停滞、部分列表、试用授权、限流和认证失败。
+
+在手机安装同一构建的调试包与测试包后，仅在游戏、串流和下载均已退出时运行以下测试。Android instrumentation 会重启 PocketXR 进程。
+
+```sh
+su -c 'am instrument -w -r -e quest_store fixtures org.pocketxr.test/org.pocketxr.OffscreenRunner'
+```
+
+`fixtures` 使用离线数据。若账号持有人已登录并同意复测实际查询，可将参数改为 `-e quest_store listing`。该模式仅通过应用正常的商店接口查询已购库，不下载或安装，测试输出的 `catalog` 仅包含 complete、partial、empty、signed_out 或错误分类。不能用这个模式的结果推断具体游戏可下载。

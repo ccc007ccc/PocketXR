@@ -24,5 +24,7 @@ cmake -S native -B .cache/build/native-android -G Ninja \
 cmake --build .cache/build/native-android --target pocketxr_aaudio -j8
 dest=.cache/stage/direct-jni/arm64-v8a
 mkdir -p "$dest"
-cp .cache/build/compat-android/libvrapi.so .cache/build/compat-android/libOculusXRPlugin.so \
-   .cache/build/compat-android/libovrplatformloader.so .cache/build/native-android/libpxaud0.so "$dest/"
+# Now shared by the public build. Remove the old duplicate from incremental builds.
+rm -f "$dest/libovrplatformloader.so" "$dest/libvrapi.so"
+cp .cache/build/compat-android/libOculusXRPlugin.so \
+   .cache/build/native-android/libpxaud0.so "$dest/"

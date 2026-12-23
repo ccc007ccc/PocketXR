@@ -5,6 +5,7 @@ std::array<std::shared_ptr<shard_accumulator::blit_handle>, 3> scenes::stream::c
     if (reset_stereo)
     {
         current_blit_handles.fill(nullptr);
+        if (defoveator) defoveator->reset_pipelines();
         reset_stereo = false;
     }
     std::unique_lock lock(frames_mutex);

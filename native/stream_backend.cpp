@@ -15,10 +15,23 @@
 #include <thread>
 
 namespace {
+// The WiVRn wire format orders velocity validity before pose tracking.
+// PocketXRPose uses the opposite order for both head and controller poses.
+constexpr uint32_t pose_flags(uint8_t wire) {
+    using namespace wivrn::from_headset;
+    return ((wire & orientation_valid) ? 1u : 0u) |
+           ((wire & position_valid) ? 2u : 0u) |
+           ((wire & orientation_tracked) ? 4u : 0u) |
+           ((wire & position_tracked) ? 8u : 0u) |
+           ((wire & linear_velocity_valid) ? 16u : 0u) |
+           ((wire & angular_velocity_valid) ? 32u : 0u);
+}
+static_assert(pose_flags(wivrn::from_headset::orientation_tracked | wivrn::from_headset::position_tracked)==12);
+static_assert(pose_flags(wivrn::from_headset::linear_velocity_valid | wivrn::from_headset::angular_velocity_valid)==48);
 class WiVRnBackend final : public PocketXRStreamBackend {
     std::unique_ptr<PocketXRStream> stream;
     static PocketXRPose convert(const wivrn::from_headset::tracking::pose &p) {
-        return {p.pose,p.linear_velocity,p.angular_velocity,p.flags};
+        return {p.pose,p.linear_velocity,p.angular_velocity,pose_flags(p.flags)};
     }
 public:
     WiVRnBackend(const PocketXRBackendConfig &config,PocketXRBackendCallbacks observer,PocketXRProtocol mode) {

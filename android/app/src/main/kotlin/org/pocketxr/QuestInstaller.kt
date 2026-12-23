@@ -20,7 +20,7 @@ import kotlinx.coroutines.withTimeout
 /** Explicit, non-exported return channel for Android's installer. Never install silently. */
 class QuestInstallResult : BroadcastReceiver() {
     companion object {
-        internal val pending = ConcurrentHashMap<Int,CompletableDeferred<Boolean>>()
+        internal val pending = ConcurrentHashMap<Int,CompletableDeferred<Int>>()
     }
     @Suppress("DEPRECATION")
     override fun onReceive(context: Context, intent: Intent) {
@@ -29,12 +29,12 @@ class QuestInstallResult : BroadcastReceiver() {
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                if (confirm==null) result.complete(false)
+                if (confirm==null) result.complete(PackageInstaller.STATUS_FAILURE)
                 else runCatching { context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    .onFailure { result.complete(false) }
+                    .onFailure { result.complete(PackageInstaller.STATUS_FAILURE) }
             }
-            PackageInstaller.STATUS_SUCCESS -> result.complete(true)
-            else -> result.complete(false)
+            PackageInstaller.STATUS_SUCCESS -> result.complete(PackageInstaller.STATUS_SUCCESS)
+            else -> result.complete(intent.getIntExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE))
         }
     }
 }
@@ -49,7 +49,8 @@ internal object QuestInstaller {
         if (game.id==context.packageName || game.id.startsWith("org.pocketxr.") || game.id=="android")
             throw ImportError(R.string.quest_refused)
         val current = installed(context,game) ?: return
-        if (game.id==VRCHAT && GameSetup.inspect(context,VRCHAT) in listOf(GameSetup.State.Enabled,GameSetup.State.Changed))
+        if(losesSupport(game.id,current.longVersionCode,game.version)) throw ImportError(R.string.update_protected)
+        if (GameSetup.inspect(context,game.id) in listOf(GameSetup.State.Enabled,GameSetup.State.Changed))
             throw ImportError(R.string.quest_restore)
         if (game.version<current.longVersionCode || current.applicationInfo!!.flags and ApplicationInfo.FLAG_SYSTEM != 0)
             throw ImportError(R.string.quest_refused)
@@ -72,6 +73,7 @@ internal object QuestInstaller {
 
     suspend fun install(context: Context, plan: QuestPlan, folder: File) {
         checkTarget(context,plan.game)
+        if(plan.files.any { File(folder,it.name).length()!=it.bytes }) throw ImportError(R.string.quest_transfer_error)
         verify(context,plan.game,folder)
         // Retry data transfer after an interrupted OBB copy without replacing the APK again.
         if (installed(context,plan.game)?.longVersionCode!=plan.game.version) {
@@ -82,7 +84,7 @@ internal object QuestInstaller {
                 if (Build.VERSION.SDK_INT>=31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
             }
             val id = installer.createSession(params)
-            val result = CompletableDeferred<Boolean>()
+            val result = CompletableDeferred<Int>()
             QuestInstallResult.pending[id] = result
             try {
                 installer.openSession(id).use { session ->
@@ -97,7 +99,13 @@ internal object QuestInstaller {
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
                     session.commit(status.intentSender)
                 }
-                if (!withTimeout(300000) { result.await() }) throw ImportError(R.string.quest_install_failed)
+                when(withTimeout(300000) { result.await() }) {
+                    PackageInstaller.STATUS_SUCCESS -> Unit
+                    PackageInstaller.STATUS_FAILURE_ABORTED -> throw ImportError(R.string.install_cancelled)
+                    PackageInstaller.STATUS_FAILURE_STORAGE -> throw ImportError(R.string.quest_space)
+                    PackageInstaller.STATUS_FAILURE_CONFLICT -> throw ImportError(R.string.quest_refused)
+                    else -> throw ImportError(R.string.quest_install_failed)
+                }
             } finally {
                 QuestInstallResult.pending.remove(id)
                 runCatching { installer.abandonSession(id) }
@@ -107,20 +115,20 @@ internal object QuestInstaller {
             try {
                 check(context.getSystemService(UserManager::class.java).isSystemUser)
                 check(installed(context,plan.game)?.longVersionCode==plan.game.version)
-                addExpansion(plan.game.id,File(folder,file.name))
+                addExpansion(plan.game.id,File(folder,file.name),file.asset)
             } catch (_: Exception) { throw ImportError(R.string.quest_obb_failed) }
         }
     }
 
-    // Only missing standard expansions. Never copy a directory, follow a link, or replace local data.
-    private fun addExpansion(id: String, local: File) {
+    // Only missing expansions and explicitly entitled base assets. Never copy a directory, follow a link, or replace local data.
+    private fun addExpansion(id: String, local: File, asset:Boolean) {
         val destination = "/storage/emulated/0/Android/obb/$id"
         val command = """
             set -eu
             [ ! -L '$destination' ]
             mkdir -p '$destination'
             cd '$destination'
-        """.trimIndent() + "\n" + expansionScript(id,local)
+        """.trimIndent() + "\n" + expansionScript(id,local,asset)
         val process = ProcessBuilder("su","-c",command).redirectErrorStream(true).start()
         try {
             process.outputStream.use { out -> local.inputStream().use { it.copyTo(out,131072) } }
@@ -129,9 +137,9 @@ internal object QuestInstaller {
     }
 
     // Run the same no-overwrite operation in a private test directory without root.
-    internal fun expansionScript(id:String,local:File):String {
+    internal fun expansionScript(id:String,local:File,asset:Boolean=false):String {
         require(id.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")))
-        require(local.name.matches(Regex("(main|patch)\\.[0-9]+\\.${Regex.escape(id)}\\.obb")))
+        if(asset) require(validAsset(local.name)) else require(local.name.matches(Regex("(main|patch)\\.[0-9]+\\.${Regex.escape(id)}\\.obb")))
         val temp = ".pxr-${UUID.randomUUID()}"
         return """
             set -eu

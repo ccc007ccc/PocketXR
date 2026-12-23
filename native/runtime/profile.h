@@ -22,6 +22,7 @@ struct pocketxr_stream_profile {
 };
 void pocketxr_load_profile(const struct xrt_instance_info *);
 bool pocketxr_use_surface_producer(void);
+bool pocketxr_use_cached_display(void);
 bool pocketxr_profile_headset(int width,int height,const char *model,int wivrn_decoders,struct pocketxr_stream_profile *preview);
 int pocketxr_refresh_hz(void);
 void pocketxr_clear_profile(void);

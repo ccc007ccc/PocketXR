@@ -15,6 +15,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -37,8 +41,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 
-internal val pages = listOf(R.string.overview to Lucide.LayoutDashboard,R.string.picture to Lucide.Monitor,
-    R.string.stream to Lucide.RadioTower,R.string.controls to Lucide.Gamepad2,R.string.tools to Lucide.Settings2)
+internal val pages = listOf(R.string.overview to Lucide.LayoutDashboard,R.string.library to Lucide.Library,R.string.picture to Lucide.Monitor,
+    R.string.stream to Lucide.RadioTower,R.string.tools to Lucide.Settings2)
 
 @Composable
 internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit) {
@@ -69,7 +73,15 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
     val edit:(GameProfile)->Unit={ next ->
         if(!saving) draft=if(draft.follow && !next.samePicture(draft)) next.copy(follow=false) else next
     }
-    val messages=remember { SnackbarHostState() }
+    var confirmationText by rememberSaveable { mutableStateOf("") }
+    var titles by remember { mutableStateOf<List<LocalTitle>?>(null) }
+    val focusManager=LocalFocusManager.current
+    val focus=remember { List(pages.size) { FocusRequester() } }
+    fun openPage(index:Int) {
+        focusManager.clearFocus()
+        page=index
+    }
+    var goHome by rememberSaveable { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
     val owner=LocalLifecycleOwner.current
     // Geometry is published only on headset negotiation. Avoid rebuilding an entire
@@ -93,16 +105,34 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
     }
     fun switchTo(next:String) {
         dialog=""
+        if(goHome) openPage(0)
+        goHome=false
+        confirmationText=""
         if(next.isEmpty()) action(Command.Close) else {
             if(next==GLOBAL) previousGame=game
             game=next
             if(next!=GLOBAL) ui.edit { putString("selected",next) }
         }
     }
-    fun select(next:String) {
+    fun select(next:String,home:Boolean=false) {
         if(saving) return
-        if(next==game) { dialog="";return }
-        if(dirty) { pending=next;dialog="discard" } else switchTo(next)
+        if(next==game) { dialog="";if(home) openPage(0);return }
+        goHome=home
+        if(draft!=baseline) { pending=next;dialog="discard" } else switchTo(next)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch {
+            titles=withContext(Dispatchers.IO) {
+                StoreDownloads.load(context)
+                installedTitles(context)
+            }
+            ui.getString("import_focus",null)?.let { id ->
+                if(!saving) {
+                    ui.edit { remove("import_focus") }
+                    select(id,true)
+                }
+            }
+        }
     }
     fun save() {
         if(saving) return
@@ -117,11 +147,11 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                 baseline=value
                 if(draft.copy(address=draft.address.trim())==value) draft=value
             }
-            messages.currentSnackbarData?.dismiss()
-            messages.showSnackbar(result.exceptionOrNull()?.message ?: confirmation)
+            confirmationText=result.exceptionOrNull()?.message ?: confirmation
+            if(result.isFailure) dialog="savedDetails"
         }
     }
-    BackHandler(enabled=global || page!=0 || dirty) { if(global) select(previousGame) else if(page!=0) page=0 else select("") }
+    BackHandler(enabled=global || page!=0 || dirty) { if(global) select(previousGame) else if(page!=0) openPage(0) else select("") }
     val d=LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(d.density,d.fontScale*(if(large) 1.06f else 1f))) {
         PocketTheme(large) {
@@ -134,13 +164,15 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                         else -> return@onPreviewKeyEvent false
                     }
                     if(global || dialog.isNotEmpty()) return@onPreviewKeyEvent false
-                    if(key.action==KeyEvent.ACTION_DOWN && key.repeatCount==0)
+                    if(key.action==KeyEvent.ACTION_DOWN && key.repeatCount==0) {
                         page=(page+delta+pages.size)%pages.size
+                        focus[page].requestFocus()
+                    }
                     true
                 }) {
                 val wide=maxWidth>=760.dp && maxWidth.value/d.fontScale>=640
                 val side=maxWidth>=1000.dp && maxWidth.value/d.fontScale>=860
-                val title=gameName(game)
+                val title=titles?.find { it.pkg==game }?.title ?: gameName(game)
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().heightIn(min=60.dp).padding(start=18.dp,end=6.dp),
                         verticalAlignment=Alignment.CenterVertically) {
@@ -150,17 +182,13 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                             Spacer(Modifier.width(12.dp))
                         }
                         if(!global) Tool(Lucide.Globe, stringResource(R.string.global_video), !saving, Iris) { select(GLOBAL) }
-                        Tool(Lucide.Glasses, stringResource(R.string.large_ui), tint=if(large) Iris else Muted) {
-                            large=!large;ui.edit { putBoolean("roomy",large) }
-                        }
-                        Tool(Lucide.CircleUserRound,stringResource(R.string.quest_account)){action(Command.Account)}
                     }
                     HorizontalDivider()
                     Row(Modifier.weight(1f)) {
                         if(wide && !global) {
                             Column(Modifier.width(if(side) 150.dp else 96.dp).fillMaxHeight().background(Sheet)
                                 .verticalScroll(rememberScrollState()).padding(8.dp).selectableGroup()) {
-                                pages.forEachIndexed { i,_ -> PageLink(i,page,side,Modifier.fillMaxWidth()) { page=i } }
+                                pages.forEachIndexed { i,_ -> PageLink(i,page,side,Modifier.fillMaxWidth().focusRequester(focus[i])) { openPage(i) } }
                                 if(side) Caption(stringResource(R.string.page_keys),Modifier.padding(12.dp))
                             }
                         }
@@ -184,13 +212,14 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                                     } else Row(verticalAlignment=Alignment.CenterVertically) {
                                         Icon(Lucide.Check,null,Modifier.size(15.dp),tint=Aqua)
                                         Caption(stringResource(R.string.saved),Modifier.padding(start=4.dp,end=7.dp),Muted)
+                                        if(confirmationText.isNotBlank()) Tool(Lucide.Info,stringResource(R.string.save_details)) { dialog="savedDetails" }
                                     }
                                 }
                             }
                             HorizontalDivider()
                             Row(Modifier.weight(1f)) {
-                                if(side && (page!=0 || global)) {
-                                    Column(Modifier.width(320.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(18.dp)) {
+                                if(side && (page>=2 || global)) {
+                                    Column(Modifier.width(if(large) 360.dp else 326.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(18.dp)) {
                                         Readout(panel,draft,live)
                                         Presets(draft,edit)
                                     }
@@ -202,28 +231,32 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                                         (fadeIn(tween(180,45)) + slideInHorizontally(tween(240)) { sign*it/12 }) togetherWith
                                             (fadeOut(tween(110)) + slideOutHorizontally(tween(150)) { -sign*it/16 })
                                     },label="console page") { current ->
-                                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                    if(current==1) GameLibrary(titles,{select(it,true)},action)
+                                    else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                                         .padding(horizontal=if(wide) 26.dp else 18.dp).padding(top=12.dp,bottom=28.dp)) {
                                         when(current) {
-                                            0 -> Overview(panel,draft,live,wide,edit,{page=it}) { GameEntry(game,live,dirty,action) }
-                                            1 -> {
+                                            0 -> Overview(panel,draft,live,wide,edit,::openPage) { GameEntry(game,live,dirty,action) }
+                                            2 -> {
                                                 Toggle(stringResource(R.string.follow),"${defaults.scale}%  ·  ${defaults.hz} Hz  ·  ${defaults.rateLabel()}",draft.follow) {
                                                     if(!saving) draft=if(it) draft.inherit(defaults) else draft.copy(follow=false)
                                                 }
                                                 Spacer(Modifier.height(12.dp))
                                                 Picture(panel,draft,!side,edit,live)
                                             }
-                                            2 -> NetworkSettings(panel,draft,edit,live)
+                                            3 -> NetworkSettings(panel,draft,edit,live)
                                             5 -> {
                                                 Caption(stringResource(R.string.global_hint),tint=Iris)
                                                 Spacer(Modifier.height(12.dp))
                                                 Picture(panel,draft,!side,edit,null)
+                                                Bitrate(draft,null,edit)
                                                 EncoderBackend(draft,null,edit)
                                                 Spacer(Modifier.height(16.dp))
                                                 Action(stringResource(R.string.reset_video),Lucide.RotateCcw,Modifier.fillMaxWidth()){dialog="reset"}
                                             }
-                                            3 -> ControllerSettings(draft,edit,live)
-                                            4 -> Tools(action,large,game,{large=it;ui.edit { putBoolean("roomy",it) }}){dialog="reset"}
+                                            4 -> {
+                                                ControllerSettings(draft,edit,live)
+                                                Tools(action,large,game,{large=it;ui.edit { putBoolean("roomy",it) }}){dialog="reset"}
+                                            }
                                         }
                                     }
                                 }
@@ -233,13 +266,16 @@ internal fun Console(initialGame:String, initialPage:Int, action:(Command)->Unit
                     if(!wide && !global) {
                         HorizontalDivider()
                         Row(Modifier.fillMaxWidth().background(Sheet).selectableGroup().padding(horizontal=4.dp,vertical=3.dp)) {
-                            pages.forEachIndexed { i,_ -> PageLink(i,page,false,Modifier.weight(1f)){page=i} }
+                            pages.forEachIndexed { i,_ -> PageLink(i,page,false,Modifier.weight(1f).focusRequester(focus[i])){openPage(i)} }
                         }
                     }
                 }
-                SnackbarHost(messages,Modifier.align(Alignment.BottomCenter).padding(bottom=if(wide) 8.dp else 76.dp))
                 when(dialog) {
-                    "games" -> GamePicker(game,hasScene,{dialog=""},::select)
+                    "savedDetails" -> AlertDialog(onDismissRequest={dialog=""},shape=Edge,
+                        title={Label(stringResource(R.string.save_details))},
+                        text={Caption(confirmationText,Modifier.verticalScroll(rememberScrollState()))},
+                        confirmButton={TextButton(onClick={dialog=""}) { Text(stringResource(R.string.close)) }})
+                    "games" -> GamePicker(game,hasScene,titles.orEmpty(),{dialog=""}) { select(it) }
                     "discard","reset" -> {
                         val reset=dialog=="reset"
                         AlertDialog(onDismissRequest={dialog=""},shape=Edge,
@@ -265,7 +301,10 @@ private fun PageLink(index:Int,current:Int,horizontal:Boolean,modifier:Modifier,
     val fill by animateColorAsState(if(selected) Iris.copy(alpha=.14f) else Color.Transparent,tween(190),label="tab fill")
     val zoom by animateFloatAsState(if(selected) 1.1f else 1f,spring(dampingRatio=.65f),label="tab icon")
     val surface=modifier.heightIn(min=if(LocalRoomy.current) 74.dp else 62.dp).focusLine().clip(Edge)
-        .background(fill)
+        .background(fill).drawBehind {
+            if(selected) drawRoundRect(Iris,androidx.compose.ui.geometry.Offset(size.width*.32f,size.height-4.dp.toPx()),
+                androidx.compose.ui.geometry.Size(size.width*.36f,3.dp.toPx()))
+        }
         .selectable(selected,onClick=select,role=Role.Tab).padding(4.dp)
     if(horizontal) Row(surface,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         Spacer(Modifier.width(1.dp));Icon(icon,null,Modifier.size(22.dp),tint=tint);Label(text,color=tint)
@@ -275,10 +314,10 @@ private fun PageLink(index:Int,current:Int,horizontal:Boolean,modifier:Modifier,
 }
 
 @Composable
-private fun GamePicker(game:String,hasScene:Boolean,close:()->Unit,select:(String)->Unit) {
+private fun GamePicker(game:String,hasScene:Boolean,titles:List<LocalTitle>,close:()->Unit,select:(String)->Unit) {
     val context=LocalContext.current
-    val options=remember(hasScene) {
-        listOf(GLOBAL,VRCHAT,SCENE,game).plus(context.getSharedPreferences("stream_profiles",0).all.keys
+    val options=remember(hasScene,titles,game) {
+        listOf(GLOBAL,VRCHAT,SCENE,game).plus(titles.map { it.pkg }).plus(context.getSharedPreferences("stream_profiles",0).all.keys
             .map{it.substringBefore(':')}.distinct().sorted()).distinct()
             .filter { it!=SCENE || hasScene }
     }
@@ -290,7 +329,7 @@ private fun GamePicker(game:String,hasScene:Boolean,close:()->Unit,select:(Strin
                 Row(Modifier.fillMaxWidth().heightIn(min=Hit).focusLine().clickable{select(pkg)}.padding(vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Label(gameName(pkg),color=if(pkg==game)Iris else TextMain)
+                        Label(titles.find { it.pkg==pkg }?.title ?: gameName(pkg),color=if(pkg==game)Iris else TextMain)
                         if(pkg==GLOBAL) Caption(stringResource(R.string.global_list)) else if(gameName(pkg)!=pkg) Caption(pkg)
                     }
                     if(pkg==game) Icon(Lucide.Check,null,tint=Iris)

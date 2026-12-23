@@ -64,7 +64,7 @@ struct Resources {
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
     GLuint fbo = 0, capture_fbo = 0, depth = 0, program = 0, vao = 0, buffer = 0;
-    bool focus_chart=false;
+    bool focus_chart=false,color_chart=false;
     GLuint chart_fbo=0, chart_depth=0;
     PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC attach_msaa=nullptr;
     PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC attach_views=nullptr;
@@ -129,6 +129,7 @@ struct Resources {
             precision highp float; in vec3 color; out vec4 result;
             void main() { result=vec4(color,1.0); })";
         focus_chart=capture_enabled && std::getenv("POCKETXR_FOCUS_CHART");
+        color_chart=capture_enabled && std::getenv("POCKETXR_COLOR_CHART");
         if(focus_chart) {
             // Exercise the common Quest 4x MSAA path only in this test.
             // Some Adreno drivers skip scaled bins for small 1x render targets.
@@ -295,6 +296,26 @@ Matrix projection(const XrFovf &fov) {
 }
 void draw_view(Resources &r,const Matrix &view_projection,int frame,int eye,int width,int height,const Controls &controls) {
     glViewport(0,0,width,height); glDisable(GL_SCISSOR_TEST);
+    if(r.color_chart) {
+        // Linear RGBA8 reference patches. Keep both eyes identical and the
+        // chart fixed in view space so that reprojection cannot change the test.
+        static constexpr unsigned char patches[][3]={
+            {0,0,0},{4,4,4},{18,18,18},{64,64,64},{145,145,145},{255,255,255},
+            {255,0,0},{0,255,0},{0,0,255},{0,255,255},{255,0,255},{255,255,0},
+            {160,24,24},{24,160,24},{24,24,160},{24,160,160},{160,24,160},{160,160,24},
+            {72,32,18},{205,100,63},{213,148,28},{18,100,185},{16,64,35},{54,32,108}
+        };
+        glEnable(GL_SCISSOR_TEST);
+        for(int y=0;y<4;++y) for(int x=0;x<6;++x) {
+            const auto &rgb=patches[y*6+x];
+            glScissor(x*width/6,y*height/4,(x+1)*width/6-x*width/6,(y+1)*height/4-y*height/4);
+            glClearColor(rgb[0]/255.f,rgb[1]/255.f,rgb[2]/255.f,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        glDisable(GL_SCISSOR_TEST);
+        if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("Color chart rendering failed");
+        return;
+    }
     glClearColor(eye?0.08f:0.22f,0.12f,eye?0.22f:0.08f,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     glEnable(GL_SCISSOR_TEST); int cell=width/8; glScissor((frame*17)%(width-cell+1),height/3,cell,height/3);
     glClearColor(0.8f,(frame%72)/72.f,0.3f,1); glClear(GL_COLOR_BUFFER_BIT); glDisable(GL_SCISSOR_TEST);

@@ -66,7 +66,7 @@ internal fun Choices(labels:List<String>, selected:Int, name:String, choose:(Int
 private fun TimingHint(timing:Timing) {
     Caption(stringResource(timing.label),tint=when(timing) {
         Timing.Live -> Aqua
-        Timing.Restart -> Gold
+        Timing.Restart -> Muted
         else -> Iris
     })
 }
@@ -78,7 +78,7 @@ internal fun Tune(title:String, value:Int, unit:String, range:IntRange, step:Int
             Label(title)
             TimingHint(timing)
         }
-        Text("$value$unit",color=Aqua,fontSize=18.sp,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Monospace)
+        Text("$value$unit",color=Iris,fontSize=18.sp,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Monospace)
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Tool(Lucide.Minus,stringResource(R.string.lower,title),value>range.first){change((value-step).coerceAtLeast(range.first))}
@@ -168,36 +168,55 @@ internal fun Readout(panel:Panel,p:GameProfile,live:Session?) {
                 Column(Modifier.weight(1f)) {
                     Caption(stringResource(if(active) R.string.stream_actual else R.string.stream_planned),tint=Aqua)
                     Text(resolution,color=TextMain,fontWeight=FontWeight.Bold,fontSize=26.sp,lineHeight=36.sp)
-                    Caption(stringResource(R.string.render_short,render))
+                    if(live!=null && live.hasSource) Caption(stringResource(R.string.source_size,live.sourceWidth,live.sourceHeight))
+                    else Caption(stringResource(R.string.render_short,render))
                 }
                 if(showArt) HeadsetArt(Modifier.width(artWidth).aspectRatio(1.56f))
             }
         }
         HorizontalDivider(color=TextMain.copy(alpha=.13f))
         Spacer(Modifier.height(12.dp))
-        val metrics=if(active) listOf(stringResource(R.string.encoder_fps) to "${live.fps} fps",stringResource(R.string.encoder_rate) to "%.1f Mbps".format(Locale.ROOT,live.kbps/1000f),
-            stringResource(R.string.encoder_time) to latency(live.timeUs))
-            else listOf(stringResource(R.string.target_hz) to "${p.hz} Hz",stringResource(if(p.autoRate) R.string.rate_limit_short else R.string.total_rate) to "${if(p.autoRate)p.goal else p.mbps} Mbps",stringResource(R.string.protocol) to p.protocol)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            metrics.forEachIndexed { index, (title,value) ->
-                Column(Modifier.weight(if(index==1) 1.24f else 1f)) {
-                    Caption(title);Spacer(Modifier.height(3.dp))
-                    Text(value,fontSize=if(LocalRoomy.current) 17.sp else 16.sp,color=accent,
-                        fontWeight=FontWeight.SemiBold,lineHeight=22.sp)
+        fun fps(value:Int)=if(value>=0) "$value fps" else "—"
+        val metrics=if(live!=null) listOf(
+            stringResource(R.string.metric_game) to fps(live.appFps),
+            stringResource(R.string.metric_headset) to fps(live.clientFps),
+            stringResource(R.string.metric_latency) to latency(live.pipelineUs))
+        else listOf(stringResource(R.string.target_hz) to "${p.hz} Hz",
+            stringResource(if(p.autoRate) R.string.rate_limit_short else R.string.total_rate) to "${if(p.autoRate)p.goal else p.mbps} Mbps")
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stack=maxWidth.value/LocalDensity.current.fontScale < metrics.size*100
+            val valueText:@Composable (String)->Unit={ value ->
+                Text(value,fontSize=if(LocalRoomy.current) 18.sp else 17.sp,color=accent,
+                    fontWeight=FontWeight.SemiBold,lineHeight=23.sp,maxLines=1)
+            }
+            if(stack) Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                metrics.forEach { (title,value) ->
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Caption(title,Modifier.weight(1f)); valueText(value)
+                    }
+                }
+            } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                metrics.forEach { (title,value) ->
+                    Column(Modifier.weight(1f)) { Caption(title); Spacer(Modifier.height(3.dp)); valueText(value) }
                 }
             }
         }
-        if(live!=null) {
-            val format=codecLabel(live.codec)
-            Caption("${live.hz} Hz  ·  ${format.ifEmpty { live.name }}" +
-                if(live.autoCap>0) "  ·  "+stringResource(R.string.auto_target,live.encoderTarget,live.autoGoal,live.autoCap) else "",Modifier.padding(top=9.dp))
-            val fps=if(live.clientFps>=0) "${live.clientFps} fps" else "—"
-            Caption(stringResource(R.string.client_metrics,fps,latency(live.networkUs),latency(live.decodeUs)),
-                Modifier.padding(top=6.dp),tint=if(live.clientFps>=0) Aqua else Muted)
-            if(live.appFps>=0) Caption(stringResource(R.string.application_fps,live.appFps))
-            if(live.freshFps>=0 && live.reuseFps>=0) Caption(stringResource(R.string.compositor_fps,live.freshFps,live.reuseFps))
-            Caption(stringResource(R.string.drops,live.drops),tint=if(live.drops>0) Gold else Muted)
-            PreviewStatus(live)
+        if(live==null) Caption(stringResource(R.string.protocol)+" · "+p.protocol,Modifier.padding(top=8.dp))
+        else {
+            var expanded by remember { mutableStateOf(false) }
+            Caption("${live.hz} Hz  ·  ${codecLabel(live.codec).ifEmpty { live.name }}  ·  "+
+                "%.1f Mbps".format(Locale.ROOT,live.kbps/1000f),Modifier.padding(top=9.dp))
+            Caption(stringResource(R.string.stage_times,latency(live.timeUs),latency(live.networkUs),latency(live.decodeUs)),
+                Modifier.padding(top=6.dp))
+            TextButton(onClick={expanded=!expanded}) { Text(stringResource(if(expanded) R.string.hide_metrics else R.string.show_metrics)) }
+            if(expanded) {
+                Caption(stringResource(R.string.metric_explanation))
+                Caption(stringResource(R.string.live_encode,codecLabel(live.codec),live.fps,latency(live.timeUs)))
+                if(live.autoCap>0) Caption(stringResource(R.string.auto_target,live.encoderTarget,live.autoGoal,live.autoCap))
+                if(live.freshFps>=0 && live.reuseFps>=0) Caption(stringResource(R.string.compositor_fps,live.freshFps,live.reuseFps))
+                Caption(stringResource(R.string.drops,live.drops),tint=if(live.drops>0) Gold else Muted)
+                PreviewStatus(live)
+            }
         }
     }
 }
@@ -217,9 +236,9 @@ internal fun Overview(panel:Panel,p:GameProfile,live:Session?,wide:Boolean,edit:
     val settings:@Composable ()->Unit = {
         Section(stringResource(R.string.parameters),Lucide.SlidersHorizontal)
         Column(Modifier.fillMaxWidth().clip(Edge).background(Sheet).padding(horizontal=13.dp)) {
-            Link(stringResource(R.string.display_settings),"${p.scale}%  ·  ${p.hz} Hz  ·  ${p.rateLabel()}",Lucide.Monitor){go(1)}
-            Link(stringResource(R.string.network),stringResource(R.string.stream_short,p.protocol,p.queue),Lucide.RadioTower){go(2)}
-            Link(stringResource(R.string.input_settings),stringResource(R.string.audio_summary,audio,mic,p.haptic),Lucide.Gamepad2){go(3)}
+            Link(stringResource(R.string.display_settings),"${p.scale}%  ·  ${p.hz} Hz",Lucide.Monitor){go(2)}
+            Link(stringResource(R.string.network),p.protocol+" · "+p.rateLabel(),Lucide.RadioTower){go(3)}
+            Link(stringResource(R.string.input_settings),stringResource(R.string.audio_summary,audio,mic,p.haptic),Lucide.Gamepad2){go(4)}
         }
     }
     if(wide) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
@@ -255,6 +274,11 @@ internal fun Picture(panel:Panel,p:GameProfile,showPresets:Boolean,edit:(GamePro
     val video=panel.video(streamProfile)
     if(live!=null && live.liveControls) {
         Caption(stringResource(R.string.current_sizes,live.renderWidth,live.renderHeight,live.width,live.height,live.hz),tint=Aqua)
+        if(live.hasSource) {
+            Caption(stringResource(R.string.source_size,live.sourceWidth,live.sourceHeight))
+            if(live.sourceWidth<live.renderWidth || live.sourceHeight<live.renderHeight)
+                Caption(stringResource(R.string.source_smaller),tint=Gold)
+        }
         val fps=if(live.clientFps>=0) "${live.clientFps} fps" else "—"
         Caption(stringResource(R.string.client_metrics,fps,latency(live.networkUs),latency(live.decodeUs)))
         Caption(stringResource(R.string.live_encode,codecLabel(live.codec),live.fps,latency(live.timeUs)))
@@ -267,7 +291,7 @@ internal fun Picture(panel:Panel,p:GameProfile,showPresets:Boolean,edit:(GamePro
     }
     HorizontalDivider()
     Tune(stringResource(R.string.scale),p.scale,"%",StreamProfiles.MIN_SCALE..StreamProfiles.MAX_SCALE,timing=Setting.Scale.timing(p,live)){edit(p.copy(scale=it))}
-    val scales=listOf(50,75,100,120,150,175,200,250)
+    val scales=listOf(75,100,120,150,200,250)
     Choices(scales.map { "$it%" },scales.indexOf(p.scale),stringResource(R.string.scale)){edit(p.copy(scale=scales[it]))}
     Section(stringResource(R.string.scaling_device),Lucide.Monitor)
     TimingHint(timing)
@@ -283,7 +307,7 @@ internal fun Picture(panel:Panel,p:GameProfile,showPresets:Boolean,edit:(GamePro
             Tune(stringResource(R.string.stream_scale),p.streamScale,"%",StreamProfiles.MIN_SCALE..StreamProfiles.MAX_SCALE,timing=timing) {
                 edit(p.copy(streamScale=it))
             }
-            val limits=listOf(75,100,120,150)
+            val limits=listOf(75,100,120,130,150)
             Choices(limits.map { "$it%" },limits.indexOf(p.streamScale),stringResource(R.string.stream_scale)) {
                 edit(p.copy(streamScale=limits[it]))
             }
@@ -301,7 +325,6 @@ internal fun Picture(panel:Panel,p:GameProfile,showPresets:Boolean,edit:(GamePro
     Section(stringResource(R.string.target_refresh),Lucide.Activity,stringResource(Setting.Refresh.timing(p,live).label))
     val rates=listOf(72,80,90,120)
     Choices(rates.map(Int::toString),rates.indexOf(p.hz),stringResource(R.string.refresh)){edit(p.copy(hz=rates[it]))}
-    Bitrate(p,live,edit)
     if(video!=null) Caption(stringResource(R.string.pixel_rate,video.width*video.height*2L*p.hz/1_000_000))
     FoveationSettings(p,live,edit)
     Section(stringResource(R.string.preview),Lucide.Monitor,stringResource(R.string.apply_live))
@@ -326,16 +349,22 @@ private fun FoveationSettings(p:GameProfile,live:Session?,edit:(GameProfile)->Un
     Section(title,Lucide.Eye,stringResource(Setting.GameFoveation.timing(p,live).label))
     Choices(levels,p.gameFoveation,title){ edit(p.copy(gameFoveation=it)) }
     Caption(stringResource(R.string.game_foveation_hint),Modifier.padding(top=6.dp))
-    if(live!=null && live.requestedGameFoveation>0 && live.gameFoveation==0)
-        Caption(stringResource(R.string.game_focus_inactive),tint=Gold)
     if(p.gameFoveation==4)
         Caption(stringResource(R.string.high_top_hint),Modifier.padding(top=6.dp))
-    if(live!=null && live.gameFoveation in 0..4)
+    if(live!=null && live.requestedGameFoveation>0 && live.gameFoveation==0) {
+        val reason=when(live.foveationBlocked) {
+            1 -> R.string.game_focus_layout
+            2 -> R.string.game_focus_context
+            3 -> R.string.game_focus_driver
+            else -> R.string.game_focus_inactive
+        }
+        Caption(stringResource(reason),tint=Gold)
+    } else if(live!=null && live.gameFoveation in 0..4)
         Caption(stringResource(R.string.focus_active,levels[live.gameFoveation]),tint=Aqua)
 }
 
 @Composable
-private fun Bitrate(p:GameProfile,live:Session?,edit:(GameProfile)->Unit) {
+internal fun Bitrate(p:GameProfile,live:Session?,edit:(GameProfile)->Unit) {
     Toggle(stringResource(R.string.auto_rate),stringResource(R.string.auto_rate_hint),p.autoRate) {
         edit(p.copy(autoRate=it))
     }
@@ -420,6 +449,8 @@ internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,
         Caption(stringResource(R.string.loss_metrics,live.inputSkips,live.lossEvents),
             tint=if(live.inputSkips>0 || live.lossEvents>0) Gold else Muted)
     }
+    Section(stringResource(R.string.bitrate),Lucide.RadioTower)
+    Bitrate(p,live,edit)
     QuickProtocol(p,edit)
     VideoCodec(panel,p,live,edit)
     EncoderBackend(p,live,edit)
@@ -434,7 +465,6 @@ internal fun NetworkSettings(panel:Panel,p:GameProfile,edit:(GameProfile)->Unit,
         Choices(listOf(stringResource(R.string.udp),stringResource(R.string.tcp)),if(p.tcp)1 else 0,stringResource(R.string.transport_mode)){edit(p.copy(tcp=it==1))}
     }
     Section(stringResource(R.string.buffering),Lucide.Layers)
-    Bitrate(p,live,edit)
     Tune(stringResource(R.string.queue),p.queue,stringResource(R.string.frames),1..4,timing=Setting.Queue.timing(p,live)){edit(p.copy(queue=it))}
     Caption(stringResource(R.string.queue_time,p.hz,(1000f*p.queue/p.hz).roundToInt()))
     Tune(stringResource(R.string.interval),p.interval,stringResource(R.string.seconds),1..5,timing=Setting.Interval.timing(p,live)){edit(p.copy(interval=it))}

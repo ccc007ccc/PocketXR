@@ -10,6 +10,18 @@ case "$receiver" in
     *) echo "Expected RECEIVER=pocketxr or wivrn" >&2; exit 2 ;;
 esac
 image_check=false
+peer=''
+trial=quest
+if [ "${1:-}" = --phone-sizes ]; then
+    shift
+    [ "$#" = 1 ] || { echo 'Expected --phone-sizes v4l2|mediacodec' >&2; exit 2; }
+    case "$1" in v4l2|mediacodec) ;; *) exit 2 ;; esac
+    peer=.cache/build/native-android/pocketxr_transport_probe
+    test -x "$peer" || { echo "Build pocketxr_transport_probe first." >&2; exit 2; }
+    receiver=pocketxr
+    trial=phone-loopback
+    set -- local 127.0.0.1 vrapi 150 72 200 25 hevc "$1"
+fi
 if [ "${1:-}" = --images ]; then image_check=true; shift; fi
 if [ "$#" -lt 7 ] || [ "$#" -gt 9 ]; then
     echo "Usage: $0 [--images] adb-serial phone-ipv4 openxr|vrapi scale-percent hz mbps seconds [auto|hevc|avc|av1] [auto|mediacodec|v4l2]" >&2
@@ -20,6 +32,7 @@ case "${8:-auto}" in auto) codec=0 ;; hevc) codec=1 ;; avc) codec=2 ;; av1) code
 case "${9:-auto}" in auto) encoder=0 ;; mediacodec) encoder=1 ;; v4l2) encoder=2 ;; *) exit 2 ;; esac
 case "${SLOW_SOURCE:-false}" in true|false) ;; *) exit 2 ;; esac
 case "${FFR_CHART:-false}" in false) ;; true) [ "$image_check" = true ] || exit 2 ;; *) exit 2 ;; esac
+case "${COLOR_CHART:-false}" in false) ;; true) [ "$image_check" = true ] && [ "${FFR_CHART:-false}" = false ] || exit 2 ;; *) exit 2 ;; esac
 case "${GAME_FFR:-0}:${LIVE_FFR:-false}" in
     [0-4]:false) ;;
     [0-4]:true) [ "$duration" -ge 15 ] || exit 2 ;;
@@ -40,11 +53,12 @@ mkdir -p .cache artifacts
 exec 9>.cache/runtime-phone.lock
 flock -n 9 || exit 75
 if su -c 'pidof org.pocketxr.scene com.vrchat.oculus.quest org.pocketxr:codec' >/dev/null ||
-   su -c 'dumpsys activity services org.pocketxr' | grep -Eq 'ServiceRecord.*(AudioCaptureService|ProbeService)'; then
+   su -c 'dumpsys activity services org.pocketxr' | grep -Eq 'ServiceRecord.*(AudioCaptureService|ProbeService|StoreDownloadService)'; then
     echo 'A video producer, Scene, VRChat or a capture service is active.' >&2; exit 75
 fi
-[ "$(timeout 5 adb -s "$serial" get-state)" = device ]
-output=$(mktemp -d "artifacts/quest-$api-$scale-$hz-$mbps-$(date -u +%Y%m%dT%H%M%S)-XXXX")
+if [ -n "$peer" ]; then LIVE_SIZES=phone
+else [ "$(timeout 5 adb -s "$serial" get-state)" = device ]; fi
+output=$(mktemp -d "artifacts/$trial-$api-$scale-$hz-$mbps-$(date -u +%Y%m%dT%H%M%S)-XXXX")
 echo "$output"
 profile_hash() {
     su -c "run-as org.pocketxr sh -c 'if test -s shared_prefs/stream_profiles.xml; then sha256sum shared_prefs/stream_profiles.xml; else echo empty; fi'"
@@ -66,10 +80,16 @@ latest() {
 previous=$(latest)
 args="-e stream $receiver -e slow_source ${SLOW_SOURCE:-false} -e live ${LIVE_SETTINGS:-false} -e sizes ${LIVE_SIZES:-false} -e codec $codec -e encoder $encoder -e change_rate ${CHANGE_RATE:-false} -e expect_recovery ${EXPECT_RECOVERY:-false} -e api $api -e render_scale $scale -e hz $hz -e mbps $mbps -e seconds $duration -e image_check $image_check"
 args="$args -e game_ffr ${GAME_FFR:-0} -e live_ffr ${LIVE_FFR:-false} -e focus_chart ${FFR_CHART:-false} -e auto_rate ${AUTO_RATE:-false}"
+args="$args -e color_chart ${COLOR_CHART:-false}"
 timeout -k 3 "$((duration+70))" su -c "am instrument -w -r $args org.pocketxr.scene.test/org.pocketxr.test.OffscreenRunner" > "$output/checks.txt" 2>&1 &
 runner=$!
+peer_pid=''
 cleanup_quest_trial() {
     status=$?
+    if [ -n "$peer_pid" ]; then
+        kill "$peer_pid" 2>/dev/null || :
+        wait "$peer_pid" 2>/dev/null || :
+    fi
     if kill -0 "$runner" 2>/dev/null; then
         su -c 'am force-stop org.pocketxr.scene' || :
         wait "$runner" || :
@@ -97,9 +117,14 @@ while kill -0 "$runner" 2>/dev/null; do
         case "$folder" in ''|"$previous"|*[!a-zA-Z0-9_./-]*) sleep 0.3; continue ;; esac
         pin=$(su -c "cat '$folder/stream-info.json' 2>/dev/null" | sed -n 's/.*"pairing_pin":"\([0-9]\{6\}\)".*/\1/p')
         if [ -z "$pin" ]; then sleep 0.3; continue; fi
-        timeout 20 adb -s "$serial" shell am start -W -a android.intent.action.VIEW \
-            -n "$package/org.meumeu.wivrn.MainActivity" \
-            -d "$receiver://pocketxr:$pin@$phone:9757" -f 0x20000000 >/dev/null 2>&1
+        if [ -n "$peer" ]; then
+            printf '%s\n' "$pin" | timeout 50 "$peer" --scene-sizes > "$output/loopback.txt" &
+            peer_pid=$!
+        else
+            timeout 20 adb -s "$serial" shell am start -W -a android.intent.action.VIEW \
+                -n "$package/org.meumeu.wivrn.MainActivity" \
+                -d "$receiver://pocketxr:$pin@$phone:9757" -f 0x20000000 >/dev/null 2>&1
+        fi
         unset pin
         connected=true
     fi
@@ -109,6 +134,7 @@ while kill -0 "$runner" 2>/dev/null; do
     fi
 done
 wait "$runner" || { cat "$output/checks.txt"; exit 1; }
+if [ -n "$peer_pid" ]; then wait "$peer_pid"; peer_pid=''; fi
 cat "$output/checks.txt"
 grep -qx 'INSTRUMENTATION_CODE: -1' "$output/checks.txt"
 su -c "run-as org.pocketxr.scene tar -cf - -C cache/offscreen-ui/$api ." | tar -xf - -C "$output"

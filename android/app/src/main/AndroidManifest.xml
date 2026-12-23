@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -14,13 +15,19 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
+            <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <package android:name="com.vrchat.oculus.quest" /><package android:name="org.pocketxr.scene" /></queries>
     <application android:label="PocketXR" android:theme="@style/PocketTheme" android:icon="@drawable/ic_pocketxr"
         android:localeConfig="@xml/locales_config" tools:targetApi="33"
         android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules">
-        <provider android:name=".RuntimeProvider" android:authorities="org.khronos.openxr.runtime_broker" android:exported="true" />
+        <provider android:name=".RuntimeProvider" android:authorities="org.khronos.openxr.runtime_broker" android:exported="true">
+            <grant-uri-permission android:path="/openxr/1/abi/arm64-v8a/runtimes/active" />
+        </provider>
         <provider android:name=".PlatformProvider" android:authorities="org.pocketxr.platform" android:exported="true" />
         <service android:name=".RuntimeService" android:exported="true">
             <intent-filter><action android:name="org.khronos.openxr.OpenXRRuntimeService" /></intent-filter>
@@ -48,6 +55,7 @@
         <activity android:name=".QuestImportActivity" android:exported="false" />
         <receiver android:name=".QuestInstallResult" android:exported="false" />
         <activity android:name=".ProfileActivity" android:exported="false" />
+        <service android:name=".StoreDownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".ProbeService" android:process=":codec" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".AudioCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
     </application>

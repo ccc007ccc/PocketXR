@@ -56,6 +56,7 @@ struct StateDirectory {
 class Client {
     Control control;
     Stream stream{-1};
+    bool scene_tracking=false;
     Incoming receive(std::chrono::milliseconds timeout = 5000ms) {
         const auto deadline = Clock::now() + timeout;
         while (Clock::now() < deadline) {
@@ -66,7 +67,7 @@ class Client {
                 if (errno == EINTR) continue;
                 throw std::system_error(errno, std::generic_category());
             }
-            require(!(descriptor.revents & (POLLERR | POLLHUP)), "Loopback control disconnected");
+            if (descriptor.revents & (POLLERR | POLLHUP)) throw wivrn::socket_shutdown{};
             if (descriptor.revents & POLLIN)
                 if (auto packet = control.receive()) return std::move(*packet);
         }
@@ -97,6 +98,11 @@ class Client {
         head.pose.orientation.w = 1;
         head.pose.position.y = 1.6f;
         head.flags = wivrn::from_headset::orientation_valid | wivrn::from_headset::position_valid;
+        if (scene_tracking) {
+            // VrApi Scene requires a tracked reference pose, even for a static test camera.
+            packet.view_flags |= XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+            head.flags |= wivrn::from_headset::orientation_tracked | wivrn::from_headset::position_tracked;
+        }
         packet.device_poses.push_back(head);
         control.send(std::move(packet));
     }
@@ -117,7 +123,7 @@ public:
         return value;
     }
     Client(crypto::key &key, const std::string &pin, bool paired, bool udp=false, bool av1_only=false,
-           uint64_t version=wivrn::protocol_version, bool expect_rejection=false) : control(address()) {
+           uint64_t version=wivrn::protocol_version, bool expect_rejection=false, bool scene=false) : control(address()) {
         control.send(wivrn::from_headset::crypto_handshake{
             .protocol_version = version,
             .public_key = key.public_key(), .name = "PocketXR explicit loopback probe"});
@@ -160,7 +166,48 @@ public:
         info.speaker = wivrn::from_headset::headset_info_packet::audio_description{2, 48000};
         info.microphone = wivrn::from_headset::headset_info_packet::audio_description{1, 48000};
         info.system_name = "phone-only synthetic loopback";
+        if (scene) {
+            scene_tracking=true;
+            info.render_eye_width = info.stream_eye_width = 2064;
+            info.render_eye_height = info.stream_eye_height = 2208;
+            info.supported_codecs={{wivrn::h265,false}};
+        }
         control.send(std::move(info));
+    }
+    // Discard the encoded stream on localhost. Never invent decode or display
+    // timestamps. Sender measurements from this test exclude Wi-Fi and Quest.
+    void consume_scene() {
+        using Video=wivrn::to_headset::video_stream_description;
+        using Shard=wivrn::to_headset::video_stream_data_shard;
+        int64_t next=0;
+        size_t stage=0;
+        constexpr int widths[]={2064,2478,3096,2064};
+        unsigned received[2]{};
+        try {
+            for (;;) {
+                const auto now=now_ns();
+                if (now>=next) {
+                    tracking();
+                    next=now+10'000'000;
+                }
+                auto packet=receive();
+                if (service(packet)) continue;
+                if (auto video=std::get_if<Video>(&packet)) {
+                    require(stage<4 && video->width==widths[stage],"Unexpected Scene size transition");
+                    if (stage) require(received[0]>30 && received[1]>30,"Missing stereo data");
+                    received[0]=received[1]=0;
+                    ++stage;
+                    std::cout<<"Phone loopback "<<video->width<<"x"<<video->height<<std::endl;
+                } else if (auto shard=std::get_if<Shard>(&packet)) {
+                    if (shard->stream_item_idx<2 && shard->shard_idx==0) ++received[shard->stream_item_idx];
+                }
+            }
+        } catch (const wivrn::socket_shutdown &) {
+            // The Scene owns the connection and closes it after the final stage.
+        } catch (const std::system_error &e) {
+            if (e.code().value()!=ECONNRESET && e.code().value()!=EPIPE) throw;
+        }
+        require(stage==4 && received[0]>30 && received[1]>30,"Incomplete Scene size sequence");
     }
     template<class T> T take() {
         const auto deadline = Clock::now() + 5s;
@@ -431,6 +478,14 @@ int main(int argc,char **argv) {
 #else
 int main(int argc, char **argv) {
     try {
+        if (argc==2 && std::string_view(argv[1])=="--scene-sizes") {
+            std::string pin;
+            require(bool(std::getline(std::cin,pin)) && pin.size()==6,"Expected the isolated Scene pairing PIN");
+            auto key=crypto::key::generate_x448_keypair();
+            Client client{key,pin,false,false,false,pocketxr::receiver_version,false,true};
+            client.consume_scene();
+            return 0;
+        }
         require(argc == 2, "Usage: pocketxr_transport_probe output-directory");
         StateDirectory state{argv[1]};
         auto expected_microphone = pcm(480);

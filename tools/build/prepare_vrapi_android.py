@@ -34,6 +34,15 @@ def main():
     # leaves the adapter one slot behind and the next draw overwrites a
     # submitted image. Rotate the ring but submit zero layers while hidden.
     submit = (vrapi_root / 'submit.h').read_text()
+    # While a phone waits for first tracking, xrLocateViews may leave the
+    # two poses undefined. Use the same neutral values as VrApi prediction,
+    # without asserting validity or changing a tracked frame.
+    submit = replace_once(submit, '#include "hle/vrapi/state.h"',
+                          '#include "hle/vrapi/state.h"\n#include "xr/sanitize.h"')
+    submit = replace_once(submit, '  for (std::uint32_t i = 0; i < frame->layer_count && session().frame.shouldRender; ++i) {',
+        '  if (!(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT))\n'
+        '    venture::xr::sanitize_views(vs, count, eye_offsets);\n'
+        '  for (std::uint32_t i = 0; i < frame->layer_count && session().frame.shouldRender; ++i) {')
     submit = replace_once(submit, 'i < frame->layer_count && session().frame.shouldRender;',
                           'i < frame->layer_count;')
     submit = replace_once(submit, 'end.layerCount = std::uint32_t(layers.size());',
@@ -112,6 +121,12 @@ void pocketxr_reset_menu_instance() {
 '''
     write_if_changed(OUTPUT / 'menu_chord.cpp', menu)
     host = (SOURCE / 'host_xr.cpp').read_text()
+    # Keep logs and settings out of third-party games' OBB directories.
+    host = replace_once(host, "  // This library's records for the Venture app's debug report.\n"
+        '  JNIEnv *env = nullptr;\n'
+        '  if (g_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK ||\n'
+        '      g_vm->AttachCurrentThread(&env, nullptr) == JNI_OK)\n'
+        '    android_game::start_log(android_game::obb_dir(env, g_activity), "vrapi");\n', '')
     host = replace_once(host, '#include <atomic>\n', '#include <atomic>\n#include <chrono>\n#include <cstdlib>\n#include <thread>\n')
     host = replace_once(host, '#include "xr/host_xr.h"\n',
         '#include "xr/host_xr.h"\nnamespace venture::xr { void pocketxr_reset_menu_instance(); }\n'

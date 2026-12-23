@@ -37,6 +37,7 @@ std::atomic<uint64_t> swap_peak_ns{},fence_peak_ns{},skipped_frames{};
 std::atomic<uint64_t> broker_replies{};
 std::atomic<int> encoder_target{},rejected_target{},active_encoder{};
 std::atomic<bool> video_rejected{};
+std::atomic<uint64_t> source_extent{};
 std::jthread telemetry;
 std::condition_variable_any telemetry_wake;
 std::mutex telemetry_mutex;
@@ -67,6 +68,7 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
     app_deliveries=0;fresh_projections=0;reused_projections=0;
     skipped_frames=0;swap_peak_ns=0;fence_peak_ns=0;
     video_rejected=false;
+    source_extent=0;
     telemetry=std::jthread([vm,context,backend,panel,initial,mode=initial.phone_preview](std::stop_token token) mutable {
         using namespace std::chrono;
         JNIEnv *jni=nullptr;
@@ -137,9 +139,13 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                     write("active_encoder",active_encoder.load());
                     write("requested_encoder",p.encoder_backend);
                     write("game_foveation",p.game_foveation);
-                    write("active_game_foveation",pocketxr_game_foveation_active());
+                    const int focus=pocketxr_game_foveation_status();
+                    write("active_game_foveation",std::max(0,focus));
+                    write("game_foveation_blocked",std::max(0,-focus));
                     write("live_controls",1);write("video_rejected",video_rejected.load());
                     write("render_width",p.render_width);write("render_height",p.render_height);
+                    const auto src=source_extent.load(std::memory_order_relaxed);
+                    write("source_width",int(src>>32));write("source_height",int(src&0xffffffffu));
                     write("render_scale_percent",p.render_scale_percent);
                     write("stream_limit_percent",p.stream_limit_percent);
                     write("video_queue",p.video_queue);write("keyframe_seconds",p.keyframe_seconds);
@@ -337,6 +343,9 @@ bool pocketxr_change_stream(const pocketxr::VideoEncoder &encoder,int width,int 
     auto active=current_stream();
     return active && active->connected() && active->reconfigure_video(encoder,width,height,hz);
 }
+void pocketxr_note_source(int width,int height) {
+    source_extent.store(uint64_t(uint32_t(width))<<32 | uint32_t(height),std::memory_order_relaxed);
+}
 void pocketxr_video_rejected(bool rejected) { video_rejected=rejected; }
 void pocketxr_encoder_backend(int backend) { active_encoder=backend; }
 void pocketxr_encoder_bitrate(int active,int rejected) {
@@ -451,13 +460,12 @@ void pocketxr_stop_stream(bool allow_probe_handoff) {
         std::ofstream spaces(directory+"/space-summary.json"); spaces<<pocketxr_space_statistics()<<'\n';
     }
 }
-bool pocketxr_stream_frame(int index,const comp_layer_accum &layers) {
+bool pocketxr_stream_frame(int index,const comp_layer_accum &layers,const pocketxr_tracking &state) {
     auto transport=current_stream(); if(!transport) return false;
     PocketXRFrameViews views{}; views.display_time_ns=layers.data.display_time_ns;
     const comp_layer *projection=nullptr;
     for(uint32_t i=0;i<layers.layer_count;++i)
         if(layers.layers[i].data.type==XRT_LAYER_PROJECTION || layers.layers[i].data.type==XRT_LAYER_PROJECTION_DEPTH) { projection=&layers.layers[i]; break; }
-    pocketxr_tracking state{}; pocketxr_get_tracking(&state);
     const auto profile=pocketxr_current_profile();
     views.eye_width=profile.eye_width;views.eye_height=profile.eye_height;
     for(int eye=0;eye<2;++eye) {
@@ -465,6 +473,8 @@ bool pocketxr_stream_frame(int index,const comp_layer_accum &layers) {
         if(projection) {
             auto &v=projection->data.type==XRT_LAYER_PROJECTION ? projection->data.proj.v[eye] : projection->data.depth.v[eye];
             p=v.pose; f=v.fov; views.display_time_ns=projection->data.timestamp;
+            if(projection->data.flags & XRT_LAYER_COMPOSITION_VIEW_SPACE_BIT)
+                math_pose_transform(&state.head.pose,&v.pose,&p);
         } else { math_pose_transform(&state.head.pose,&state.eyes[eye],&p); f=state.fov[eye]; }
         views.pose[eye]=pose(p); views.fov[eye]={f.angle_left,f.angle_right,f.angle_up,f.angle_down};
     }

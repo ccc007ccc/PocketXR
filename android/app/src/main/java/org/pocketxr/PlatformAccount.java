@@ -4,7 +4,7 @@ import android.content.Context;
 import android.os.Build;
 import java.io.File;
 
-/** The private account vault and the fixed game's genuine Platform SDK provider. */
+/** The private account vault and per-application Platform SDK providers. */
 final class PlatformAccount {
     static { System.loadLibrary("pocketxr_platform_core"); }
     private static boolean initialized;
@@ -21,10 +21,12 @@ final class PlatformAccount {
     static native String beginSignIn();
     static native String finishSignIn(String callback);
     static native void signOut();
-    static native String request(String request);
-    static native String storeLibrary();
-    static native String storePlan(String appId);
-    static native boolean downloadStoreFile(String appId,String binaryId,String fileId,
+    static native String request(String request, String game, long version, String appId, String binaryId, String owner,
+                                 String revision, String installedAssets);
+    static native String storeLibrary(String owner);
+    static native String storePlan(String owner,String appId);
+    static native byte[] storeArtwork(String address);
+    static native String downloadStoreFile(String owner,String appId,String binaryId,String fileId,
                                             String fileName,long expected,StoreProgress progress);
     interface StoreProgress { void onProgress(long done,long total); }
 }

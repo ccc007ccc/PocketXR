@@ -20,7 +20,7 @@ import java.util.List;
 public final class PlatformProvider extends ContentProvider {
     private static final String GAME = "com.vrchat.oculus.quest";
     private static final long VERSION = 1016070;
-    private static String signer(PackageInfo info) throws Exception {
+    static String signer(PackageInfo info) throws Exception {
         if (info.signingInfo == null) throw new SecurityException("Missing signer");
         List<String> values = new ArrayList<>();
         for (Signature certificate : info.signingInfo.getApkContentsSigners()) {
@@ -77,12 +77,15 @@ public final class PlatformProvider extends ContentProvider {
             }
             return VideoProducer.start(extras);
         }
-        if (!allowed()) throw new SecurityException("Unregistered Platform SDK caller");
         if (!"sdk".equals(method) || extras == null) throw new IllegalArgumentException("Unknown Platform request");
         String request = extras.getString("request");
         if (request == null || request.length() > 32768) throw new IllegalArgumentException("Invalid Platform request");
         Bundle result = new Bundle();
-        result.putString("reply", PlatformAccount.request(request));
+        if (allowed()) {
+            result.putString("reply", PlatformAccount.request(request, GAME, VERSION, "1856672347794301", "", "", "", null));
+        } else {
+            result.putString("reply", StorePlatform.request(getContext(), getCallingPackage(), Binder.getCallingUid(), request));
+        }
         return result;
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) { return null; }

@@ -35,7 +35,8 @@ set(BUILD_LIBCURL_DOCS OFF CACHE BOOL "" FORCE)
 set(BUILD_MISC_DOCS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(curl SOURCE_DIR "${POCKETXR_ROOT}/.cache/deps/curl")
 FetchContent_MakeAvailable(curl)
-add_library(pocketxr_platform_core SHARED account.cpp
+add_library(pocketxr_platform_core SHARED account.cpp quest_components.cpp
+    "${V}/src/common/android/native_host.cpp"
     "${V}/src/common/log.cpp" "${V}/src/common/environment.cpp"
     "${V}/src/common/paths.cpp" "${V}/src/common/platform/posix/paths.cpp"
     "${V}/src/common/platform/posix/file_ops.cpp"
@@ -51,9 +52,10 @@ add_library(pocketxr_platform_core SHARED account.cpp
     "${rt}/hle/ovrplatform/account_store.cpp" "${rt}/hle/ovrplatform/diagnostics.cpp"
     "${rt}/hle/ovrplatform/identity_iap.cpp" "${rt}/hle/ovrplatform/model.cpp"
     "${rt}/hle/ovrplatform/request_args.cpp" "${rt}/hle/ovrplatform/social.cpp"
-    "${rt}/hle/ovrplatform/progression.cpp")
+    platform_reads.cpp)
 set_target_properties(pocketxr_platform_core PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-target_include_directories(pocketxr_platform_core PRIVATE "${V}/src" "${rt}"
+target_include_directories(pocketxr_platform_core PRIVATE "${POCKETXR_ROOT}/.cache/stage/platform-src"
+    "${V}/src" "${rt}"
     "${POCKETXR_ROOT}/.cache/deps/nlohmann-json/include")
 target_link_libraries(pocketxr_platform_core PRIVATE CURL::libcurl log dl)
 target_link_options(pocketxr_platform_core PRIVATE -Wl,--no-undefined -Wl,--gc-sections -Wl,--exclude-libs,ALL

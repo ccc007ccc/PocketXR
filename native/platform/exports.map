@@ -1,4 +1,4 @@
 {
-  global: Java_org_pocketxr_PlatformAccount_*;
+  global: Java_org_pocketxr_PlatformAccount_*; Java_org_pocketxr_QuestComponents_*;
   local: *;
 };

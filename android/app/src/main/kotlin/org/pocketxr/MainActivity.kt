@@ -39,12 +39,16 @@ open class MainActivity : ComponentActivity() {
     internal fun action(action:Command) {
         runCatching {
             when(action) {
-                is Command.Launch -> startActivity(checkNotNull(packageManager.getLaunchIntentForPackage(action.game)))
+                is Command.Launch -> {
+                    if(action.game==VRCHAT) startActivity(checkNotNull(packageManager.getLaunchIntentForPackage(action.game)))
+                    else startActivity(QuestGameSetup.prepareLaunch(this,action.game))
+                }
                 is Command.Scene -> startActivity(Intent().setClassName(SCENE,"$SCENE.SceneActivity")
                     .putExtra("roomy",getSharedPreferences("console",MODE_PRIVATE).getBoolean("roomy",false))
                     .putExtra("vrapi",action.vrapi)
                     .putExtra("offline",action.offline).putExtra("seconds",if(action.offline) 6 else 60))
                 Command.Import -> startActivity(Intent(this,QuestImportActivity::class.java))
+                Command.Store -> startActivity(Intent(this,QuestImportActivity::class.java).putExtra("store",true))
                 Command.Account -> startActivity(Intent(this,AccountActivity::class.java))
                 is Command.Share -> {
                     if(AudioCaptureService.captureUid(this,action.game)<0) message(getString(R.string.no_source))
@@ -93,7 +97,7 @@ open class MainActivity : ComponentActivity() {
                 StreamProfiles.save(this,game,profile)
             }.onFailure {message(it.message?:getString(R.string.save_failed))}
         }
-        setContent { Console(game,if(privateEntry) 1 else 0,::action) }
+        setContent { Console(game,if(privateEntry) 2 else 0,::action) }
     }
 }
 
@@ -102,6 +106,7 @@ internal sealed interface Command {
     data class Launch(val game:String):Command
     data class Scene(val offline:Boolean,val vrapi:Boolean):Command
     data object Import:Command
+    data object Store:Command
     data object Account:Command
     data class Share(val game:String):Command
     data object Stop:Command

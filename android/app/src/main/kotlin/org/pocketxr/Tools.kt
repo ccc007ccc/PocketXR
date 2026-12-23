@@ -68,8 +68,11 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
             }
         }
     }
+    Section(stringResource(R.string.management), Lucide.Settings2)
+    Action(stringResource(R.string.quest_account), Lucide.CircleUserRound, Modifier.fillMaxWidth()) { action(Command.Account) }
     Toggle(stringResource(R.string.large_ui), stringResource(R.string.large_hint), large, changeSize)
     HorizontalDivider()
+    Action(stringResource(R.string.reset_game), Lucide.RotateCcw, Modifier.fillMaxWidth().padding(vertical=8.dp), click = reset)
     Section(stringResource(R.string.codec), Lucide.Cpu, "HEVC")
     Caption(stringResource(R.string.codec_size))
     if (probe.pending) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
@@ -86,10 +89,4 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
     Action(if (sharing) stringResource(R.string.stop_share) else stringResource(R.string.share_audio), if (sharing) Lucide.Square else Lucide.AudioLines,
         Modifier.fillMaxWidth().padding(vertical = 12.dp)) { action(if (sharing) Command.Stop else Command.Share(game)) }
     HorizontalDivider()
-    Section(stringResource(R.string.management), Lucide.Settings2)
-    Action(stringResource(R.string.quest_import), Lucide.Download, Modifier.fillMaxWidth()) { action(Command.Import) }
-    Spacer(Modifier.height(8.dp))
-    Action(stringResource(R.string.quest_account), Lucide.CircleUserRound, Modifier.fillMaxWidth()) { action(Command.Account) }
-    Spacer(Modifier.height(8.dp))
-    Action(stringResource(R.string.reset_game), Lucide.RotateCcw, Modifier.fillMaxWidth(), click = reset)
 }

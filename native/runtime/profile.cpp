@@ -61,6 +61,12 @@ extern "C" bool pocketxr_use_surface_producer() {
     std::lock_guard lock(mutex);
     return use_surface_producer;
 }
+extern "C" bool pocketxr_use_cached_display() {
+    // Scene and the dedicated VrApi adapter retry xrGetSystem until the
+    // headset supplies live geometry. Standalone Quest apps may ask only once.
+    std::lock_guard lock(mutex);
+    return !package_name.empty() && package_name!="org.pocketxr.scene" && package_name!="com.vrchat.oculus.quest";
+}
 extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
     bool producer=false;
     auto selected=defaults;

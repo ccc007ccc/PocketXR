@@ -103,7 +103,9 @@ internal data class Session(val name:String,val width:Int,val height:Int,val fps
                             val liveControls:Boolean=false,val videoRejected:Boolean=false,
                             val renderWidth:Int=0,val renderHeight:Int=0,val initialAudio:Boolean=false,
                             val initialMic:Boolean=false,val queueLimit:Int=0,val keyframeSeconds:Int=0,
-                            val renderScale:Int=0,val gameFoveation:Int=-1,val requestedGameFoveation:Int=-1,val autoCap:Int=-1,val autoGoal:Int=-1) {
+                            val renderScale:Int=0,val gameFoveation:Int=-1,val requestedGameFoveation:Int=-1,val autoCap:Int=-1,val autoGoal:Int=-1,
+                            val sourceWidth:Int=0,val sourceHeight:Int=0,val foveationBlocked:Int=0) {
+    val hasSource get()=sourceWidth>0 && sourceHeight>0
     companion object {
         fun read(game:String):Session? = RuntimeProvider.session(game)?.let {
             Session(when(it.getString("backend")){"alvr"->"ALVR";"alxr"->"ALXR";"pocketxr"->"PocketXR";else->"WiVRn"},
@@ -120,7 +122,9 @@ internal data class Session(val name:String,val width:Int,val height:Int,val fps
                 it.getInt("render_width"),it.getInt("render_height"),it.getInt("initial_audio")==1,
                 it.getInt("initial_mic")==1,it.getInt("video_queue"),it.getInt("keyframe_seconds"),
                 it.getInt("render_scale_percent"),it.getInt("active_game_foveation",-1),
-                it.getInt("game_foveation",-1),it.getInt("auto_bitrate_cap",-1),it.getInt("auto_bitrate_goal",-1))
+                it.getInt("game_foveation",-1),it.getInt("auto_bitrate_cap",-1),it.getInt("auto_bitrate_goal",-1),
+                sourceWidth=it.getInt("source_width"),sourceHeight=it.getInt("source_height"),
+                foveationBlocked=it.getInt("game_foveation_blocked"))
         }
     }
 }

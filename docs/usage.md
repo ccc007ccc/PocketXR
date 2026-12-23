@@ -12,7 +12,9 @@ From v0.4.0, the phone accepts PocketXR Receiver by default. To use WiVRn, ALVR 
 
 Open **Video** to set game and stream resolution separately. Restart the game to change its render target. By default the phone downsamples a 150% render to 100% before encoding and sends a 75% render at 75%. Turn off **Limit stream to headset resolution** to adjust the ceiling manually. Select **Quest** to send as much of the original image as the encoder allows and let the headset scale it. Saving changes during a PocketXR or WiVRn session may briefly pause the picture. **Fixed foveated rendering** can reduce peripheral shading in supported Qualcomm GLES games.
 
-**Bitrate** starts in manual mode. Enable **Video → Automatic bitrate** to set a target and a stereo limit, initially 100 and 200 Mbps. For a higher starting point, set the target to 150 Mbps and leave the limit at 200. Save during play to apply. The encoder target can drop below your preference during congestion. Turning automatic bitrate off restores your manual value.
+If distant text looks soft, keep the game at 150%, choose **Phone**, turn off the automatic stream limit, set the stream ceiling to 120% and save. Compare the target, submitted eye size and stream size while connected. Extra bitrate cannot restore detail lost when resizing. Fixed foveated rendering works without eye tracking.
+
+**Bitrate** starts in manual mode. Enable **Stream → Automatic bitrate** to set a target and a stereo limit, initially 100 and 200 Mbps. For a higher starting point, set the target to 150 Mbps and leave the limit at 200. Save during play to apply. The encoder target can drop below your preference during congestion. Turning automatic bitrate off restores your manual value.
 
 **My presets** lets you reuse video settings across games. Adjust the settings, tap **New** and enter a name. Select a preset and tap **Save** at the top to apply it to a game. Use the menu next to a preset to update, rename or delete it. Deleting a preset leaves saved game settings intact.
 
@@ -20,18 +22,36 @@ Open **Video** to set game and stream resolution separately. Restart the game to
 
 **To choose an encoder backend**, open **Stream → Encoder backend**. Auto uses MediaCodec. To try **V4L2 (beta)**, select it and save. Start with PocketXR Receiver and H.265. H.264 also works. This option requires root access for PocketXR and has been tested with KernelSU on a OnePlus PJZ110 and Quest 3. AV1, ALVR, ALXR and unavailable drivers fall back to MediaCodec. Check the active backend on the same page while connected. Video defaults apply to games that follow them. Custom profiles retain their own settings.
 
-**To update PocketXR**, install the new direct launch build signed with the same key. PocketXR automatically refreshes the bundled adapters for games with direct launch enabled. It keeps the original backup and defers changes while the game is running. Some phones block the update broadcast. To use the new libraries on the first run, tap **Launch** in PocketXR. Starting from the game icon may use the previous libraries once. PocketXR checks again when the game process exits.
+**To update PocketXR**, install the new direct launch build signed with the same key. PocketXR automatically refreshes the bundled adapters for the supported VRChat build with direct launch enabled. It keeps the original backup and defers changes while the game is running. Some phones block the update broadcast. To use the new libraries on the first run, tap **Launch** in PocketXR. Starting from the game icon may use the previous libraries once. PocketXR checks again when the game process exits.
 
-**Before updating the game or removing PocketXR**, close the game, tap **Home → Restore** and confirm. If it fails, keep the app and backups. Do not delete files manually.
+**Before updating the game or removing PocketXR**, close the game, tap **Home → Manage game (…) → Restore** and confirm. If it fails, keep the app and backups. Do not delete files manually.
+
+## Trying other Quest apps in development builds
+
+In builds after v0.4.0, open **Library** and select a locally installed title labeled **Experimental**. Close the app, back up your data, review the detected components under **Home → Enable direct launch** and grant root. Always use **Launch** in PocketXR for these apps so the runtime is visible and the adapters are checked before startup. Restore the original libraries before updating the app or removing PocketXR.
+
+The detector recognizes extracted ARM64 OpenXR and VrApi libraries, including libraries in split APKs. It switches existing VRIntegration and Platform SDK components as needed. For apps without a platform library, PocketXR adds one for the Horizon Java client and removes it on restore. At initialization the adapters supply selected missing Meta Java classes while preserving the app's own classes, APK, signature and saves.
+
+The experimental label indicates eligibility for testing. Startup, audio, sign-in, playback and purchases can still fail. Limitations include ARM32, native libraries loaded directly from inside an APK and apps that need missing Java classes before the adapters initialize. The verified-version filter excludes experimental entries.
+
+Generic account services require an installation verified and registered through the PocketXR owned-game Store workflow and a matching signed-in account. Manual installs and headset imports receive no automatic account access. VRChat keeps its dedicated version checks. After SDK initialization, apps can query their installed version and local CloudStorage2 save directory. PocketXR does not sync saves to the cloud.
+
+The development build records required base assets during Store installation. Games can query that list, file status and the installed pack for the current language. Older registrations may lack a catalog. In-game downloads, deletion, language pack switching and paid add-ons remain unsupported. Tests used a standalone app and simulated Store responses.
 
 ## Importing a Quest game
 
-Open **Tools → Import game from Quest**. Pick **From headset** to copy the installed APK and standard OBB over authorized LAN ADB. Enter the headset LAN IPv4 address (port 5555 by default) and approve debugging in the headset. Keep the page open. For updates, update the headset copy and refresh the list. Pick the experimental **Quest Store** option to sign in to the Meta account that owns the game, review the current Quest build and fetch its APK and standard OBB. Android displays an installation confirmation. PocketXR checks package, version and APK signer. Store downloads use Venture to check ownership and are pending live validation. Missing standard OBB files require root. Existing files stay in place. It does not transfer private saves or the remaining Store asset catalog. A game with required extra assets may not launch until they are supported. Restore VRChat direct-launch libraries before updating it.
+Open **Library** to find installed games by name or package. Choose **From headset** to copy APKs and standard OBB files over authorized LAN ADB. Enter the headset IPv4 address (port 5555 by default), approve debugging in the headset and keep the page open. To update, refresh the list after updating the headset copy.
+
+**Owned games** opens the experimental Quest Store integration. Sign in to your Meta account, return to the library and tap **Check library and updates**. Review the game version, compatibility and resource list. Downloads run in order in the background. Notifications are optional. Pause or resume in **Quest downloads**. If the process stops, use the original account to resume. Each file requires a fresh ownership and version check. Remove stale tasks when a build changes. Downloading does not start installation.
+
+If the library is marked partial, refresh later to check for missing titles. Reading a signed-in account’s library has been verified in the development build. Live store downloads, installation and updates still need testing.
+
+Tap **Install** and follow the Android confirmation prompt. PocketXR checks the package, version and signer. Restore direct launch before updating. PocketXR blocks replacing the supported VRChat build with a newer unsupported version. Root adds missing standard OBB files and required base assets from a complete store manifest, leaving existing files intact. Optional content, paid extras and private saves are excluded.
 
 ## Troubleshooting
 
 - **Mismatch**: the game or system audio library is unsupported. Do not replace it manually.
-- **Platform login required**: sign in with your Meta account under **Tools → Quest account**.
+- **Platform login required**: sign in with your Meta account under **Settings → Quest account**.
 - **Cannot connect**: use the same non-guest Wi-Fi network and enter the phone address manually, port `9757`.
 - **Stuttering** can have several causes. Compare game and headset frame rates on Home. Try automatic bitrate for network congestion or a lower stream limit for long encode times. Lower game render scale and restart if the game itself is slow.
 - **Coming from a developer build**: the signing keys differ. Restore the game in the old app and back up your settings before uninstalling it.

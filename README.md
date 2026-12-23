@@ -14,9 +14,9 @@ Run the Quest version of VRChat on an Android phone and play in your headset. No
 2. Back up your data and close the game. Open PocketXR → VRChat → Home → **Enable direct launch**. Grant root access.
 3. Tap **Launch**. In PocketXR Receiver, connect to the address on your phone and enter the pairing code on first use.
 
-Next time, tap the VRChat icon on your phone. **Before updating the game or uninstalling PocketXR, close the game and tap Home → Restore.**
+Next time, tap the VRChat icon on your phone. **Before updating the game or uninstalling PocketXR, close the game and tap Home → Manage game (…) → Restore.**
 
-Use **Video** to set game resolution, stream resolution and bitrate separately. Automatic bitrate is optional and has a configurable target and limit. Save combinations under **Home → My presets → New**. To keep using WiVRn, ALVR or ALXR, enable compatibility under **Stream**, save and restart the game.
+Use **Video** to set game and stream resolution. Set the bitrate under **Stream**. Automatic bitrate is optional and has a configurable target and limit. Save combinations under **Home → My presets → New**. To keep using WiVRn, ALVR or ALXR, enable compatibility under **Stream**, save and restart the game.
 
 [Help](docs/usage.md) · [Releases](https://github.com/ccc007ccc/PocketXR/releases) · [How it works (Chinese)](docs/how-it-works.md)
 
@@ -25,7 +25,7 @@ Use **Video** to set game resolution, stream resolution and bitrate separately. 
 
 [Build](docs/build.md) · [Validation (Chinese)](docs/validation.zh-CN.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-party notices](third_party/README.md) · [GPL-3.0-or-later](LICENSE)
 
-You can import a game from an authorized Quest. The store option is experimental. Check game compatibility before updating.
+Development builds offer experimental direct launch for other ARM64 OpenXR and VrApi titles in Library. See [usage and limitations](docs/usage.md). You can import a game from an authorized Quest. The store option is experimental. Check game compatibility before updating.
 
 PocketXR is unaffiliated with Meta, VRChat or the upstream projects. No games or accounts are included.
 

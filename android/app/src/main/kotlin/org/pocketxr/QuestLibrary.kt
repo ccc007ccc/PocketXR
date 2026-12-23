@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 
 internal class ImportError(val messageId: Int) : Exception()
 internal data class QuestGame(val id: String, val version: Long)
-internal data class QuestFile(val path: String, val bytes: Long, val storeId: String? = null) {
+internal data class QuestFile(val path: String, val bytes: Long, val storeId: String? = null, val asset:Boolean=false) {
     val name get() = path.substringAfterLast('/')
     val apk get() = name.endsWith(".apk")
 }
@@ -28,37 +28,93 @@ internal data class QuestPlan(
 ) {
     val bytes get() = files.sumOf { it.bytes }
     val apkBytes get() = files.filter { it.apk }.sumOf { it.bytes }
-    fun checkSpace(folder: File) {
-        if (folder.usableSpace < bytes*2 + (128L shl 20)) throw ImportError(R.string.quest_space)
+    fun checkSpace(folder: File, saved:Long=0) {
+        if (folder.usableSpace < bytes*2 - saved + (128L shl 20)) throw ImportError(R.string.quest_space)
     }
 }
 
-internal data class QuestStoreGame(val id:String,val name:String,val packageName:String,val version:Long)
+internal data class StoreListing(val games:List<QuestStoreGame>,val complete:Boolean)
+internal data class QuestStoreGame(val id:String,val name:String,val packageName:String,val version:Long,val art:String="")
 
-internal object QuestStore {
+internal fun validAsset(name:String)=name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,249}")) &&
+    !name.endsWith(".apk",true) && !name.endsWith(".part",true) && !name.endsWith(".obb",true)
+
+internal const val DIRECT_BUILD=1016070L
+internal fun compatibility(pkg:String,version:Long) = when {
+    pkg!=VRCHAT || version<=0 -> R.string.support_unknown
+    version==DIRECT_BUILD -> R.string.support_known
+    else -> R.string.support_missing
+}
+internal fun losesSupport(pkg:String,installed:Long?,next:Long)=
+    pkg==VRCHAT && installed==DIRECT_BUILD && next>DIRECT_BUILD
+
+internal interface StoreSource {
+    fun account():String
+    fun plan(owner:String,game:QuestStoreGame):QuestPlan
+    fun download(owner:String,game:QuestStoreGame,plan:QuestPlan,file:QuestFile,folder:File,progress:(Long,Long)->Unit)
+}
+
+internal object QuestStore:StoreSource {
+    override fun account():String {
+        val status=org.json.JSONObject(PlatformAccount.status())
+        if(status.has("error")) throw ImportError(R.string.account_error)
+        return status.optString("library_key")
+    }
+    private fun error(code:String)=ImportError(when(code) {
+        "incomplete" -> R.string.store_incomplete_library
+        "library_format" -> R.string.store_library_format
+        "library" -> R.string.store_library_failed
+        "plan" -> R.string.store_plan_failed
+        "plan_format" -> R.string.store_format_failed
+        "no_build" -> R.string.store_no_build
+        "account" -> R.string.account_error
+        "response" -> R.string.store_response_failed
+        "query" -> R.string.store_query_failed
+        "unavailable" -> R.string.store_unavailable
+        "transfer" -> R.string.store_transfer
+        "throttled" -> R.string.store_throttled
+        "login" -> R.string.store_login
+        "ownership" -> R.string.store_ownership
+        "network" -> R.string.store_network
+        "changed" -> R.string.store_changed
+        else -> R.string.quest_store_error
+    })
     private fun result(value:String): org.json.JSONObject {
         val json=org.json.JSONObject(value)
-        if(json.has("error")) throw ImportError(R.string.quest_store_error)
+        if(json.has("error")) throw error(json.getString("error"))
         return json
     }
-    fun games() = parseGames(PlatformAccount.storeLibrary())
-    internal fun parseGames(data: String):List<QuestStoreGame> {
+    private inline fun <T> parse(message:Int,block:()->T):T = try {
+        block()
+    } catch(e:ImportError) { throw e }
+      catch(_:org.json.JSONException) { throw ImportError(message) }
+      catch(_:IllegalArgumentException) { throw ImportError(message) }
+      catch(_:IllegalStateException) { throw ImportError(message) }
+
+    fun games(owner:String) = parseListing(PlatformAccount.storeLibrary(owner))
+    internal fun parseListing(data:String):StoreListing = parse(R.string.store_library_format) {
         val account=result(data)
         val rows=account.getJSONArray("games")
         check(rows.length()<=20000)
-        return (0 until rows.length()).map { i ->
-            val row=rows.getJSONObject(i)
-            val id=row.getString("id")
-            val name=row.getString("name").take(120)
-            val packageName=row.getString("package")
-            val version=row.optString("version_code").toLongOrNull() ?: 0L
-            // Some listings only supply a package name in the live build details.
-            check(id.matches(Regex("[0-9]{5,24}")) && version>=0)
-            QuestStoreGame(id,name,packageName,version)
+        var complete=account.optBoolean("complete",true)
+        val games=(0 until rows.length()).mapNotNull { i ->
+            val row=rows.optJSONObject(i)
+            val id=row?.optString("id").orEmpty()
+            if(row==null || !id.matches(Regex("[0-9]{5,24}"))) {
+                complete=false
+                return@mapNotNull null
+            }
+            fun field(key:String)=if(row.isNull(key)) "" else row.optString(key)
+            val pkg=field("package")
+            val name=field("name").take(120).ifBlank { pkg.ifBlank { id } }
+            val version=field("version_code").toLongOrNull()?.coerceAtLeast(0) ?: 0L
+            QuestStoreGame(id,name,pkg,version,field("art"))
         }.distinctBy { it.id }.sortedBy { if(it.packageName==VRCHAT) "" else it.name.lowercase() }
+        if(!complete && games.isEmpty()) throw ImportError(R.string.store_incomplete_library)
+        StoreListing(games,complete)
     }
-    fun plan(game:QuestStoreGame) = parsePlan(game,PlatformAccount.storePlan(game.id))
-    internal fun parsePlan(game:QuestStoreGame,data:String):QuestPlan {
+    override fun plan(owner:String,game:QuestStoreGame) = parsePlan(game,PlatformAccount.storePlan(owner,game.id))
+    internal fun parsePlan(game:QuestStoreGame,data:String):QuestPlan = parse(R.string.store_format_failed) {
         val json=result(data)
         val id=json.getString("app_id")
         val binary=json.getString("binary_id")
@@ -68,7 +124,7 @@ internal object QuestStore {
             (game.packageName.isEmpty() || pkg==game.packageName) && version>0 &&
             pkg.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) && pkg.length<=255)
         val rows=json.getJSONArray("files")
-        check(rows.length() in 1..128)
+        check(rows.length() in 1..2048)
         val files=(0 until rows.length()).map { i ->
             val row=rows.getJSONObject(i)
             val fileId=row.getString("id")
@@ -77,24 +133,28 @@ internal object QuestStore {
             val size=row.getLong("size")
             check(fileId.matches(Regex("[0-9]{5,24}")) &&
                 name.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")) &&
-                ((kind=="apk" && name=="$pkg.apk") || kind=="obb") && size in 1L..(1L shl 40))
+                ((kind=="apk" && name=="$pkg.apk") || kind=="obb" || kind=="asset") && size in 1L..(1L shl 40))
             if(kind=="obb") check(name.matches(Regex("(main|patch)\\.[0-9]+\\.${Regex.escape(pkg)}\\.obb")))
-            QuestFile(name,size,fileId)
+            val asset=kind=="asset"
+            if(asset) check(json.getBoolean("assets_complete") && (validAsset(name) ||
+                name.matches(Regex("(main|patch)\\.[0-9]+\\.${Regex.escape(pkg)}\\.obb"))))
+            QuestFile(name,size,fileId,asset && !name.endsWith(".obb"))
         }
-        check(files.map { it.name }.distinct().size==files.size &&
+        check(files.map { it.name.lowercase() }.distinct().size==files.size &&
             files.distinctBy { it.storeId }.size==files.size && files.count { it.apk }==1)
-        return QuestPlan(QuestGame(pkg,version),files,binary,json.optInt("unsupported_asset_files"),
+        QuestPlan(QuestGame(pkg,version),files,binary,json.optInt("unsupported_asset_files"),
             json.getBoolean("assets_complete"))
     }
-    fun download(game:QuestStoreGame,plan:QuestPlan,file:QuestFile,folder:File,
+    override fun download(owner:String,game:QuestStoreGame,plan:QuestPlan,file:QuestFile,folder:File,
                  progress:(Long,Long)->Unit) {
         check(plan.storeBuildId!=null && file.storeId!=null)
         val destination=File(folder,file.name)
-        val ok=PlatformAccount.downloadStoreFile(game.id,plan.storeBuildId,file.storeId,file.name,file.bytes,
+        val failure=PlatformAccount.downloadStoreFile(owner,game.id,plan.storeBuildId,file.storeId,file.name,file.bytes,
             object:PlatformAccount.StoreProgress {
                 override fun onProgress(done:Long,total:Long) { progress(done,total) }
             })
-        if(!ok || !destination.isFile || destination.length()!=file.bytes)
+        if(failure!=null) throw error(failure)
+        if(!destination.isFile || destination.length()!=file.bytes)
             throw ImportError(R.string.quest_transfer_error)
     }
 }

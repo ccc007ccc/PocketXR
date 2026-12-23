@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
 #include <sstream>
 #include <thread>
@@ -79,6 +80,9 @@ struct SourceFrame {
             const auto &layer=source.layers[i];
             const auto &d=layer.data;
             if(d.type==XRT_LAYER_QUAD) hold(layer.sc_array[0],d.quad.sub.image_index);
+            else if(d.type==XRT_LAYER_CYLINDER) hold(layer.sc_array[0],d.cylinder.sub.image_index);
+            else if(d.type==XRT_LAYER_EQUIRECT2) hold(layer.sc_array[0],d.equirect2.sub.image_index);
+            else if(d.type==XRT_LAYER_EQUIRECT1) hold(layer.sc_array[0],d.equirect1.sub.image_index);
             else {
                 require(d.type==XRT_LAYER_PROJECTION || d.type==XRT_LAYER_PROJECTION_DEPTH,
                         "Unsupported compositor layer type");
@@ -140,7 +144,7 @@ class Renderer {
     int64_t last_producer_failure_ns=0;
     uint64_t retry_after_reply=0;
     std::map<std::pair<uint64_t,uint32_t>, Texture> textures;
-    LayerProgram programs[2]{};
+    LayerProgram programs[4]{};
     uint64_t frames = 0, projection_frames = 0, fresh_frames = 0, trailing_repeats = 0;
     int64_t previous_source = 0;
     int64_t last_single_projection=0, last_submission_ns=0;
@@ -198,15 +202,49 @@ class Renderer {
         (void)inserted; return entry->second;
     }
     void draw_image(xrt_swapchain *sc, const xrt_sub_image &sub, const xrt_layer_data &data,
-                    const std::array<float, 16> &corners) {
+                    const std::array<float, 16> &corners, const xrt_layer_projection_view_data *view=nullptr) {
         auto &tex = texture(sc, sub.image_index);
         auto *native = reinterpret_cast<struct comp_swapchain *>(sc);
-        const auto &p = programs[tex.target == GL_TEXTURE_2D_ARRAY];
+        const bool array=tex.target==GL_TEXTURE_2D_ARRAY;
+        auto &p = programs[(view ? 2 : 0) + int(array)];
+        if(!p.id) p=program(array,true);
         glUseProgram(p.id);
+        if(view) {
+            constexpr float pi=std::numbers::pi_v<float>;
+            float radius,angle=2*pi,bottom=-pi/2,top=pi/2;
+            xrt_pose pose;
+            xrt_vec2 scale{1,1},bias{};
+            if(data.type==XRT_LAYER_CYLINDER) {
+                const auto &layer=data.cylinder;
+                pose=layer.pose; radius=layer.radius; angle=layer.central_angle;
+                top=0.5f*angle/layer.aspect_ratio; bottom=-top;
+            } else if(data.type==XRT_LAYER_EQUIRECT2) {
+                const auto &layer=data.equirect2;
+                pose=layer.pose; radius=layer.radius; angle=layer.central_horizontal_angle;
+                bottom=layer.lower_vertical_angle; top=layer.upper_vertical_angle;
+            } else {
+                const auto &layer=data.equirect1;
+                pose=layer.pose; radius=layer.radius; scale=layer.scale; bias=layer.bias;
+            }
+            if(!(angle>0 && top>bottom && std::isfinite(top))) return;
+            xrt_pose inverse{},relative{};
+            math_pose_invert(&pose,&inverse);
+            math_pose_transform(&inverse,&view->pose,&relative);
+            xrt_matrix_4x4 transform{};
+            math_matrix_4x4_isometry_from_pose(&relative,&transform);
+            const auto &f=view->fov;
+            glUniformMatrix4fv(p.eye_to_layer,1,GL_FALSE,transform.v);
+            glUniform4f(p.tangents,std::tan(f.angle_left),std::tan(f.angle_down),std::tan(f.angle_right),std::tan(f.angle_up));
+            glUniform4f(p.surface,radius>0 ? 1.f/radius : 0.f,angle,bottom,top);
+            glUniform1i(p.cylinder,data.type==XRT_LAYER_CYLINDER);
+            glUniform4f(p.scale_bias,scale.x,scale.y,bias.x,1.f-scale.y-bias.y);
+        }
         glActiveTexture(GL_TEXTURE0); glBindTexture(tex.target, tex.name);
         glUniform4fv(p.corners, 4, corners.data());
         auto rect = sub.norm_rect;
         glUniform4f(p.rectangle, rect.x, rect.y, rect.w, rect.h);
+        const bool projection=data.type==XRT_LAYER_PROJECTION || data.type==XRT_LAYER_PROJECTION_DEPTH;
+        glUniform2f(p.output_size,projection?float(eye_width):0.f,projection?float(eye_height):0.f);
         // Native layer conventions are Vulkan's. Our compositor samples through GLES.
         glUniform1f(p.flip, data.flip_y ? 0.f : 1.f);
         if (p.slice >= 0) glUniform1f(p.slice, static_cast<float>(sub.array_index));
@@ -372,6 +410,7 @@ public:
         const auto left=views[0].sub.rect.extent,right=views[1].sub.rect.extent;
         const pocketxr::EyeSize size{std::min(left.w,right.w)&~1,std::min(left.h,right.h)&~1};
         source.observe(size,now_ns());
+        pocketxr_note_source(size.width,size.height);
     }
     void apply_video_settings(const pocketxr_stream_profile &before) {
         using namespace pocketxr;
@@ -418,7 +457,11 @@ public:
             committed=true;
             requested_backend=candidate.encoder_backend;
             limit_percent=candidate.stream_limit_percent;
-            if(before.encoder_backend!=candidate.encoder_backend) v4l2_failed=false;
+            // A failed high-resolution session must not pin the original, working
+            // size to MediaCodec after a downshift. Retry only on an actual change.
+            if(before.encoder_backend!=candidate.encoder_backend || selected.codec!=previous.codec ||
+               before.eye_width!=candidate.eye_width || before.eye_height!=candidate.eye_height ||
+               before.refresh_hz!=candidate.refresh_hz) v4l2_failed=false;
             if(rebuild) create_encoder();
             __android_log_print(ANDROID_LOG_INFO,"PocketXRRuntime","Live video %dx%d %d Hz %s GOP %ds",
                 candidate.eye_width,candidate.eye_height,candidate.refresh_hz,selected.mime(),candidate.keyframe_seconds);
@@ -431,6 +474,7 @@ public:
             if(independent) require(pocketxr_change_stream(previous,before.eye_width,before.eye_height,before.refresh_hz),
                 "Cannot restore previous stream description");
             commit_video(before);
+            v4l2_failed=false;
         }
     }
     void render(const SourceFrame &frame) {
@@ -455,7 +499,7 @@ public:
             auto type = layers.layers[i].data.type;
             if (type == XRT_LAYER_PROJECTION || type == XRT_LAYER_PROJECTION_DEPTH) {
                 if (!projection) projection = &layers.layers[i];
-            } else if (type != XRT_LAYER_QUAD) throw std::runtime_error("Unsupported compositor layer type");
+            }
         }
         const auto input_ns=now_ns()-frame.queued_ns;
         auto profile=pocketxr_current_profile();
@@ -466,7 +510,7 @@ public:
                 layout=pocketxr_stream_layout();
                 stream_generation=frame.generation;
             }
-            if(projection && layout==PocketXRVideoLayout::IndependentEyes) observe_source(*projection);
+            if(projection) observe_source(*projection);
             apply_video_settings(profile);
             if(frame.generation!=pocketxr_stream_generation() || !pocketxr_stream_connected()) return;
             profile=pocketxr_current_profile();
@@ -528,7 +572,12 @@ public:
                 return;
             }
         }
-        if(!offline && !pocketxr_stream_frame(static_cast<int>(frames),layers)) {
+        // A media player may present only curved panels, without projection
+        // views. Render both eyes and submit their poses from the same sample.
+        pocketxr_tracking tracking{};
+        pocketxr_get_tracking(&tracking);
+        if(!offline && ((!projection && !tracking.connected) ||
+           !pocketxr_stream_frame(static_cast<int>(frames),layers,tracking))) {
             pocketxr_note_skipped_frame();
             return;
         }
@@ -565,12 +614,29 @@ public:
                 if (type == XRT_LAYER_PROJECTION || type == XRT_LAYER_PROJECTION_DEPTH) {
                     const auto &view = type == XRT_LAYER_PROJECTION ? layer.data.proj.v[eye] : layer.data.depth.v[eye];
                     draw_image(layer.sc_array[eye], view.sub, layer.data, fullscreen);
-                } else if (projection) {
-                    const auto &quad = layer.data.quad;
-                    if ((quad.visibility == XRT_LAYER_EYE_VISIBILITY_LEFT_BIT && eye == 1) ||
-                        (quad.visibility == XRT_LAYER_EYE_VISIBILITY_RIGHT_BIT && eye == 0)) continue;
-                    const auto &view = projection->data.type == XRT_LAYER_PROJECTION ? projection->data.proj.v[eye] : projection->data.depth.v[eye];
-                    draw_image(layer.sc_array[0], quad.sub, layer.data, quad_corners(quad, view));
+                } else {
+                    xrt_layer_projection_view_data view{};
+                    if(projection) {
+                        view=projection->data.type==XRT_LAYER_PROJECTION ? projection->data.proj.v[eye] : projection->data.depth.v[eye];
+                        if(projection->data.flags & XRT_LAYER_COMPOSITION_VIEW_SPACE_BIT) {
+                            auto local=view.pose;
+                            math_pose_transform(&tracking.head.pose,&local,&view.pose);
+                        }
+                    } else {
+                        view.fov=tracking.fov[eye];
+                        math_pose_transform(&tracking.head.pose,&tracking.eyes[eye],&view.pose);
+                    }
+                    if(layer.data.flags & XRT_LAYER_COMPOSITION_VIEW_SPACE_BIT) view.pose=tracking.eyes[eye];
+                    auto panel=[&](const auto &data) {
+                        if(!(data.visibility & (1u<<eye))) return;
+                        if constexpr(std::is_same_v<std::decay_t<decltype(data)>,xrt_layer_quad_data>)
+                            draw_image(layer.sc_array[0],data.sub,layer.data,quad_corners(data,view));
+                        else draw_image(layer.sc_array[0],data.sub,layer.data,fullscreen,&view);
+                    };
+                    if(type==XRT_LAYER_QUAD) panel(layer.data.quad);
+                    else if(type==XRT_LAYER_CYLINDER) panel(layer.data.cylinder);
+                    else if(type==XRT_LAYER_EQUIRECT2) panel(layer.data.equirect2);
+                    else if(type==XRT_LAYER_EQUIRECT1) panel(layer.data.equirect1);
                 }
             }
             require(glGetError() == GL_NO_ERROR, "Compositor GLES drawing failed");

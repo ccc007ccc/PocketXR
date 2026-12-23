@@ -116,6 +116,7 @@ struct Producer {
         glBindTexture(image.layers == 2 ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D,image.texture);
         glUniform4fv(p.corners,4,corners);
         glUniform4f(p.rectangle,v.x,v.y,v.w,v.h);
+        glUniform2f(p.output_size,float(width),float(height));
         glUniform1f(p.flip,v.flip ? 0.f : 1.f);
         glUniform1f(p.slice,float(v.layer));
         glUniform1f(p.gamma,!v.srgb || image.srgb ? 1.f : 0.f);

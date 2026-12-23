@@ -17,6 +17,22 @@ def function(source, declaration):
     return matches[0].group()
 
 
+def stage_store_header(root, output):
+    # Use the pinned Quest pagination code independently for the UI. Keep
+    # Store::library and all ownership/download checks unchanged.
+    header = Path('common/meta/store.h')
+    source = (root / '.cache/deps/venture/src' / header).read_text()
+    declaration = '  Snapshot library() const;'
+    if source.count(declaration) != 1 or 'Snapshot headset_library(' not in source:
+        raise RuntimeError('Pinned Venture library API changed')
+    staged = source.replace(declaration, declaration +
+                            '\n  Snapshot paged_library() const { return headset_library(); }')
+    path = output / header
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != staged:
+        path.write_text(staged)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('apk', nargs='?', type=Path, help='Own APK, for the reversible phone test hash check')
@@ -28,6 +44,17 @@ def main():
     java = root / '.cache/stage/platform-java/org/venture_emu/venture'
     java.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(root / '.cache/deps/venture/src/android_app/java/org/venture_emu/venture/Keys.java', java / 'Keys.java')
+    stage_store_header(root, output)
+    # Our Session can exist before Android hands the loader a Context. Let the
+    # registered worker read the installed game's actual version at request time.
+    session = (source / 'session.cpp').read_text()
+    version = 'name == "ovr_Application_GetVersion" || '
+    if session.count(version) != 1:
+        raise RuntimeError('Pinned Venture local version dispatch changed')
+    session = session.replace(version, '')
+    path = output / 'session.cpp'
+    if not path.exists() or path.read_text() != session:
+        path.write_text(session)
     provider = (source / 'provider.cpp').read_text()
     http = (source / 'http.cpp').read_text(encoding='utf-8-sig')
     text = ('// Generated from the pinned Venture source; no HTTP transport is instantiated.\n'

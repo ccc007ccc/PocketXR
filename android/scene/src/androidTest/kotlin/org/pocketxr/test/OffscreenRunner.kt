@@ -20,19 +20,24 @@ class OffscreenRunner : OffscreenSuite() {
     private var expectRecovery = false
     private var slowSource = false
     private var focusChart = false
+    private var colorChart = false
+    private var phoneSizes = false
 
     override fun onCreate(arguments: Bundle?) {
         if (arguments != null && arguments.getString("stream") in listOf("wivrn","pocketxr")) {
             slowSource = arguments.getString("slow_source")=="true"
             imageCheck = arguments.getString("image_check") == "true"
             focusChart = arguments.getString("focus_chart") == "true"
+            colorChart = arguments.getString("color_chart") == "true"
+            require(!colorChart || (imageCheck && !focusChart))
             require(!focusChart || imageCheck)
             expectRecovery = arguments.getString("expect_recovery") == "true"
+            phoneSizes = arguments.getString("sizes") == "phone"
             fun parameter(key: String) = checkNotNull(arguments.getString(key)?.toIntOrNull()) { key }
             remote = RemoteVideo(parameter("render_scale"), parameter("hz"), parameter("mbps"), parameter("seconds"),
                 arguments.getString("codec", "0").toInt(), arguments.getString("encoder","0").toInt(),
                 arguments.getString("change_rate")=="true",arguments.getString("live")=="true",
-                arguments.getString("sizes")=="true",arguments.getString("stream","pocketxr"),
+                phoneSizes || arguments.getString("sizes")=="true",arguments.getString("stream","pocketxr"),
                 arguments.getString("game_ffr","0").toInt(),arguments.getString("live_ffr")=="true",
                 arguments.getString("auto_rate") in listOf("true","start"),arguments.getString("auto_rate")=="start").also {
                 require(it.gameFocus in 0..4)
@@ -41,7 +46,7 @@ class OffscreenRunner : OffscreenSuite() {
                 if(slowSource) require(arguments.getString("api")=="openxr" && !it.live && !it.sizes && !imageCheck)
                 if(it.live) require(it.scale==100 && it.hz==72 && it.seconds>=17 && it.codec==1 && it.encoder==1 && !expectRecovery)
                 if(it.sizes) require(!it.live && !it.changeRate && !expectRecovery && it.scale==150 &&
-                    it.hz==90 && it.seconds>=23 && it.codec==1 && it.encoder in 1..2)
+                    it.hz in listOf(72,90) && it.seconds>=23 && it.codec==1 && it.encoder in 1..2)
                 require(it.encoder in 0..2 && (!it.changeRate || (it.seconds>=7 && it.mbps!=40)))
                 require(!expectRecovery || (it.encoder==2 && !it.changeRate && it.seconds>=7))
                 require(it.scale in 50..250 && it.hz in listOf(72, 80, 90, 120) &&
@@ -222,12 +227,14 @@ class OffscreenRunner : OffscreenSuite() {
         val images = capture && (imageCheck || (remote == null && trial == null && !highResolution))
         if (slowSource) android.system.Os.setenv("POCKETXR_SCENE_10FPS", "1", true)
         if (focusChart) android.system.Os.setenv("POCKETXR_FOCUS_CHART", "1", true)
+        if (colorChart) android.system.Os.setenv("POCKETXR_COLOR_CHART", "1", true)
         if (images) android.system.Os.setenv("POCKETXR_SCENE_IMAGE_CHECK", "1", true)
         return try {
             captureScene(api, capture, trial, images)
         } finally {
             if (slowSource) android.system.Os.unsetenv("POCKETXR_SCENE_10FPS")
             if (focusChart) android.system.Os.unsetenv("POCKETXR_FOCUS_CHART")
+            if (colorChart) android.system.Os.unsetenv("POCKETXR_COLOR_CHART")
             if (images) android.system.Os.unsetenv("POCKETXR_SCENE_IMAGE_CHECK")
         }
     }
@@ -271,6 +278,7 @@ class OffscreenRunner : OffscreenSuite() {
                         summary.writeText(result.put("source_fps_limit",10).toString())
                     }
                     if (focusChart) result.put("focus_chart",true)
+                    if (colorChart) result.put("color_chart",true)
                     if (images) summary.writeText(result.put("image_check", true).toString())
                     if (video != null) {
                         File(folder, "stream-info.json").delete()
@@ -323,9 +331,15 @@ class OffscreenRunner : OffscreenSuite() {
                             val rows=(0 until settings.samples.length()).map { settings.samples.getJSONObject(it) }
                             check(rows.all { it.getInt("render_width")==3096 && it.getInt("render_height")==3312 &&
                                 it.getInt("video_rejected")==0 && it.getInt("active_codec")==1 })
+                            check(rows.any { it.optInt("source_width")==3096 && it.optInt("source_height")==3312 })
+                            if (phoneSizes) {
+                                check(rows.all { it.optInt("client_fps",-1)<=0 })
+                                summary.writeText(result.put("phone_loopback",true).toString())
+                            }
                             for(width in listOf(2064,2478,3096)) check(rows.any {
-                                it.getInt("width")==width && it.getInt("active_encoder")==video.encoder && it.getInt("client_fps")>0
-                            }) { "No Quest feedback at $width" }
+                                it.getInt("width")==width && it.getInt("active_encoder")==video.encoder &&
+                                    it.getInt(if (phoneSizes) "fps" else "client_fps")>0
+                            }) { "No video feedback at $width" }
                             check(compositor.getJSONArray("segments").let { segments -> (0 until segments.length()).all {
                                 segments.getJSONObject(it).getString("encoder_backend")==if(video.encoder==2) "v4l2" else "mediacodec"
                             } }) { "Unexpected encoder fallback during a size change" }

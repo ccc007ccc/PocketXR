@@ -18,9 +18,10 @@ import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.*
 
 val Ink = Color(0xff0b1020)
-val Sheet = Color(0xff161e33)
+val Sheet = Color(0xff18233a)
 val Raised = Color(0xff222e49)
-val Rule = Color(0xff303d5a)
+val Rule = Color(0xff3d4e72)
+val Outline = Color(0xff7585ab)
 val TextMain = Color(0xfff1f4ff)
 val Muted = Color(0xffacbbd7)
 val Iris = Color(0xffb1b5ff)
@@ -37,7 +38,7 @@ fun PocketTheme(roomy: Boolean = false, content: @Composable () -> Unit) {
         MaterialTheme(
             colorScheme = darkColorScheme(primary = Iris, onPrimary = Ink, secondary = Aqua, onSecondary = Ink,
                 background = Ink, onBackground = TextMain, surface = Sheet, onSurface = TextMain,
-                surfaceVariant = Raised, onSurfaceVariant = Muted, outline = Rule, outlineVariant = Rule,
+                surfaceVariant = Raised, onSurfaceVariant = Muted, outline = Outline, outlineVariant = Rule,
                 primaryContainer = Color(0xff343765), onPrimaryContainer = Iris, error = ErrorInk,
                 inverseSurface = Raised, inverseOnSurface = TextMain, inversePrimary = Iris,
                 secondaryContainer = Color(0xff263a52), onSecondaryContainer = Aqua,
@@ -71,6 +72,7 @@ fun Tool(icon: ImageVector, name: String, enabled: Boolean = true, tint: Color =
 fun Action(title: String, icon: ImageVector, modifier: Modifier = Modifier,
            primary: Boolean = false, enabled: Boolean = true, click: () -> Unit) {
     Button(click, modifier.heightIn(min = Hit).focusLine(), enabled = enabled, shape = Edge,
+        border = if(enabled && !primary) androidx.compose.foundation.BorderStroke(1.dp,Outline) else null,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(containerColor = if (primary) Iris else Raised,
             contentColor = if (primary) Ink else TextMain)) {

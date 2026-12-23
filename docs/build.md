@@ -27,7 +27,7 @@ sh tools/build/build_android.sh
 
 The first build requires network access, several GB of storage and enough memory for eight compile jobs. It fetches [pinned sources](../third_party/sources.json), builds Android OpenSSL, sets up Rust, builds the runtime and adapters and runs Gradle. No private input is required. Gradle alone cannot prepare the native dependencies. Debug APKs are signed for development only. Release signing is not configured.
 
-The default debug build creates the phone app. The developer Scene app remains separate. A release build also compiles the independent Quest receiver and creates two release APKs. For ADB, use `adb devices` to identify the phone and replace `PHONE_SERIAL` in this command.
+The default debug build creates the phone app with experimental OpenXR, VrApi, VRIntegration and Platform SDK support. [Generic launch](usage.md) needs no VRChat files. The developer Scene app remains separate. A release build also compiles the independent Quest receiver and creates two release APKs. For ADB, use `adb devices` to identify the phone and replace `PHONE_SERIAL` in this command.
 
 ```sh
 adb -s PHONE_SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
@@ -47,7 +47,7 @@ Only debug builds show the matching signed Scene profile. Run the [offscreen tes
 
 Install gettext, librsvg2-bin and bsdextrautils in Ubuntu. Run `sh tools/build/build_receiver.sh` followed by `gradle -p android :receiver:assembleDebug`. Install `android/receiver/build/outputs/apk/debug/receiver-debug.apk` on Quest. The script prepares a separate source tree from pinned WiVRn v26.11 and verifies dependency archives.
 
-## Direct launch
+## VRChat direct launch
 
 This optional local build is specific to the [pinned game and system library](../native/game_setup.cpp). Only use inputs you are authorized to use. Put your own Quest VRChat `1016070` single APK at `private/quest/vrchat/base.apk`. From **Android/Termux** in the project root, prepare the phone input:
 
@@ -56,7 +56,7 @@ mkdir -p private/device
 cp /system/lib64/libaaudio.so private/device/libaaudio.so
 ```
 
-Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAUDIO` can select another readable path to the same library. Older workspaces can reuse `.cache/audio-api-audit/libaaudio-system.so`. The runtime still verifies the actual device and game at activation. The default build excludes all four game adapters, even after a direct build. Both modes write to the same main APK path. For subsequent direct Gradle commands include `-Ppocketxr.direct=true`.
+Then in **Ubuntu** run `sh tools/build/build_android.sh --direct`. `POCKETXR_AAUDIO` can select another readable path to the same library. Older workspaces can reuse `.cache/audio-api-audit/libaaudio-system.so`. The runtime still verifies the actual device and game at activation. Switching back to the default build omits the VRChat-specific Unity and AAudio proxies and keeps the shared components. Both modes write to the same main APK path. For subsequent direct Gradle commands include `-Ppocketxr.direct=true`.
 
 ## Release build
 

@@ -27,7 +27,7 @@ done
 check_idle() {
     if su -c 'pidof org.pocketxr.scene org.pocketxr:codec com.vrchat.oculus.quest' >/dev/null ||
        su -c 'dumpsys activity activities' | grep -Eq '(mResumedActivity:|topResumedActivity=).* org\.pocketxr[./]' ||
-       su -c 'dumpsys activity services org.pocketxr' | grep -Eq 'ServiceRecord.*(AudioCaptureService|ProbeService)'; then
+       su -c 'dumpsys activity services org.pocketxr' | grep -Eq 'ServiceRecord.*(AudioCaptureService|ProbeService|StoreDownloadService)'; then
         echo 'PocketXR, a scene, VRChat or a capture service is in use.' >&2
         exit 75
     fi
@@ -86,7 +86,7 @@ run_checks() {
 
 if test "$mode" = standard; then
     run_checks org.pocketxr org.pocketxr.OffscreenRunner control-ui
-    for name in overview global picture network controls tools landscape roomy live-sample account import-headset import-store; do
+    for name in overview global library picture network controls tools landscape roomy live-sample live-details account import-headset import-store import-signed-out; do
         test -s "$stage/control-ui/$name.png"
     done
 fi

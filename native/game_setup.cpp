@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One-shot setup and refresh. Only the pinned, extracted ARM64 game
-// installation is accepted. The APK, app data and system libraries are read-only.
+// One-shot setup and refresh for extracted ARM64 libraries. The APK, app
+// data and system libraries are read-only.
 #include <openssl/evp.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -18,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -58,21 +60,52 @@ std::string digest(const fs::path &path) {
     }
     return out;
 }
-fs::path package(bool game) {
-    auto *stream=popen(game?"/system/bin/pm path --user 0 com.vrchat.oculus.quest":
-                            "/system/bin/pm path --user 0 org.pocketxr","r");
+constexpr auto vrchat="com.vrchat.oculus.quest";
+constexpr auto controller="org.pocketxr";
+constexpr auto loader="libopenxr_loader.so";
+constexpr auto platform_loader="libovrplatformloader.so";
+constexpr auto legacy_platform="libovrplatform.so";
+constexpr auto vrapi="libvrapi.so";
+constexpr std::array<std::string_view,5> switchable={loader,vrapi,platform_loader,legacy_platform,"libvrintegrationloader.so"};
+// Keep the existing backup location so v1 OpenXR installs stay restorable.
+constexpr auto loader_marker=".pocketxr-openxr-v1";
+bool valid_package(const std::string &name) {
+    if (name.empty() || name.size()>255 || name.back()=='.' || name.find('.')==std::string::npos) return false;
+    bool first=true;
+    for(unsigned char c:name) {
+        if(first ? !std::isalpha(c) : !(std::isalnum(c) || c=='_' || c=='.')) return false;
+        first=c=='.';
+    }
+    return true;
+}
+std::string command_output(const std::string &command) {
+    auto *stream=popen(command.c_str(),"r");
     check(stream,"PACKAGE");
     char line[1024]{};
     std::string result;
     while(fgets(line,sizeof(line),stream)) result+=line;
-    check(pclose(stream)==0 && result.starts_with("package:/data/app/") &&
-        result.ends_with("/base.apk\n") && result.find('\n')==result.size()-1,"PACKAGE");
-    fs::path apk=result.substr(8,result.size()-9);
+    check(pclose(stream)==0,"PACKAGE");
+    return result;
+}
+fs::path package(const std::string &name) {
+    check(valid_package(name),"PACKAGE");
+    auto result=command_output("/system/bin/pm path --user 0 "+name);
+    std::istringstream paths(result);
+    std::string line;
+    check(std::getline(paths,line) && line.starts_with("package:/data/app/") && line.ends_with("/base.apk"),"PACKAGE");
+    fs::path apk=line.substr(8);
+    while(std::getline(paths,line)) {
+        check(name!=vrchat && name!=controller && line.starts_with("package:"),"PACKAGE");
+        fs::path split=line.substr(8);
+        check(split.parent_path()==apk.parent_path() && split.filename().string().starts_with("split_") &&
+              split.extension()==".apk" && fs::canonical(split)==split,"PACKAGE");
+    }
     check(fs::canonical(apk)==apk,"PACKAGE");
     return apk;
 }
-void idle() {
-    int status=system("/system/bin/pidof com.vrchat.oculus.quest >/dev/null");
+void idle(const std::string &game) {
+    check(valid_package(game),"PACKAGE");
+    int status=system(("/system/bin/pidof "+game+" >/dev/null").c_str());
     check(WIFEXITED(status) && WEXITSTATUS(status)==1,"BUSY");
 }
 void validate_stock(const fs::path &stock) {
@@ -164,46 +197,180 @@ void exchange(const fs::path &active,const fs::path &other) {
     // No interval where halves of two different library sets can be loaded.
     check(!syscall(SYS_renameat2,AT_FDCWD,active.c_str(),AT_FDCWD,other.c_str(),2 /* RENAME_EXCHANGE */),"SWAP");
 }
-void run(const std::string &action) {
+// Only loaders present in the original APK can be switched. XR games with
+// neither Platform SDK name get a separate Horizon client in the adapted
+// directory. It must never appear among the originals on restore.
+struct LoaderPlan {
+    std::string package_name;
+    std::map<std::string,std::string> files;
+    void add(const std::string &argument) {
+        auto pos=argument.find('=');
+        auto name=argument.substr(0,pos);
+        check(pos!=std::string::npos && std::ranges::find(switchable,name)!=switchable.end() &&
+              files.emplace(name,argument.substr(pos+1)).second,"PACKAGE");
+    }
+    const char *reference() const { return files.contains(loader) ? loader : vrapi; }
+    bool java_only() const { return !files.contains(platform_loader) && !files.contains(legacy_platform); }
+    std::string source_name(const std::string &file) const {
+        // Older games can ship only the short name. When both names exist,
+        // libovrplatform.so is an alias linked against the canonical loader.
+        return file==legacy_platform && !files.contains(platform_loader) ? platform_loader : file;
+    }
+    void validate_stock_dir(const fs::path &stock) const {
+        check(fs::is_directory(fs::symlink_status(stock)) && !fs::exists(stock/loader_marker) &&
+              !fs::exists(stock/marker),"STOCK");
+        for(auto lib:switchable) check(fs::exists(stock/lib)==files.contains(std::string(lib)),"STOCK");
+        for(const auto &[file,hash]:files) check(digest(stock/file)==hash,"STOCK");
+    }
+    bool current(const fs::path &active,const fs::path &source) const {
+        if(java_only() && (!fs::exists(active/platform_loader) ||
+            digest(active/platform_loader)!=digest(source/platform_loader))) return false;
+        return std::ranges::all_of(files,[&](const auto &entry) {
+            return digest(active/entry.first)==digest(source/source_name(entry.first));
+        });
+    }
+    void validate(const fs::path &stock,const fs::path &adapted) const {
+        validate_stock_dir(stock);
+        check(fs::is_directory(fs::symlink_status(adapted)) &&
+              fs::is_regular_file(fs::symlink_status(adapted/loader_marker)),"CONFLICT");
+        std::ifstream record(adapted/loader_marker);
+        std::string name,before,after;
+        check(bool(record>>name>>before) && name==package_name,"CONFLICT");
+        const bool supplied=before=="v3";
+        if(supplied || before=="v2") {
+            for(const auto &[file,hash]:files)
+                check(bool(record>>name>>before>>after) && name==file && before==hash &&
+                      after==digest(adapted/file),"CONFLICT");
+            if(supplied) check(java_only() && bool(record>>name>>before>>after) &&
+                name==platform_loader && before=="added" && after==digest(adapted/platform_loader),"CONFLICT");
+        } else {
+            // v1 stored just the OpenXR hash pair, then optionally Platform.
+            // Other components must still be the original hard links.
+            check(files.contains(loader) && before==files.at(loader) && bool(record>>after) &&
+                  after==digest(adapted/loader),"CONFLICT");
+            for(const auto &[file,hash]:files) {
+                if(file==loader) continue;
+                if(file==platform_loader && (record>>before)) {
+                    check(before==hash && bool(record>>after) && after==digest(adapted/file),"CONFLICT");
+                } else check(fs::equivalent(stock/file,adapted/file),"CONFLICT");
+            }
+        }
+        check((record>>std::ws).eof(),"CONFLICT");
+        std::set<fs::path> expected{loader_marker};
+        if(supplied) expected.insert(platform_loader);
+        for(const auto &entry:fs::directory_iterator(stock)) {
+            const auto file=entry.path().filename();
+            check(fs::is_regular_file(entry.symlink_status()),"STOCK");
+            if(!files.contains(file.string())) check(fs::equivalent(entry.path(),adapted/file),"CONFLICT");
+            expected.insert(file);
+        }
+        for(const auto &entry:fs::directory_iterator(adapted))
+            check(fs::is_regular_file(entry.symlink_status()) && expected.erase(entry.path().filename()),"CONFLICT");
+        check(expected.empty(),"CONFLICT");
+    }
+    void stage_loader(const fs::path &stock,const fs::path &stage,const fs::path &source) const {
+        validate_stock_dir(stock);
+        check(fs::create_directory(stage),"STAGE");
+        try {
+            for(const auto &entry:fs::directory_iterator(stock)) {
+                check(fs::is_regular_file(entry.symlink_status()),"STOCK");
+                if(!files.contains(entry.path().filename().string()))
+                    fs::create_hard_link(entry.path(),stage/entry.path().filename());
+            }
+            std::ofstream record(stage/loader_marker);
+            record<<package_name<<(java_only()?"\nv3\n":"\nv2\n");
+            for(const auto &[file,hash]:files) {
+                auto input=source/source_name(file);
+                auto replacement=digest(input);
+                fs::copy_file(input,stage/file);
+                permissions(stage/file,stock/file);
+                record<<file<<' '<<hash<<' '<<replacement<<'\n';
+            }
+            if(java_only()) {
+                auto input=source/platform_loader;
+                auto hash=digest(input);
+                fs::copy_file(input,stage/platform_loader);
+                permissions(stage/platform_loader,stock/reference());
+                record<<platform_loader<<" added "<<hash<<'\n';
+            }
+            record.close();
+            check(bool(record),"WRITE");
+            permissions(stage/loader_marker,stock/reference());
+            permissions(stage,stock);
+            validate(stock,stage);
+        } catch(...) { fs::remove_all(stage); throw; }
+    }
+};
+
+void run(const std::string &action,const LoaderPlan *plan) {
     check(geteuid()==0,"ROOT");
     check(action=="enable" || action=="restore" || action=="check" || action=="update","ACTION");
-    auto source=package(false).parent_path()/"lib/arm64";
+    auto source=package(controller).parent_path()/"lib/arm64";
     check(fs::equivalent("/proc/self/exe",source/"libpocketxr_setup.so"),"SOURCE");
-    auto apk=package(true),parent=apk.parent_path()/"lib",active=parent/"arm64",other=parent/".pocketxr-v1";
+    const std::string game=plan ? plan->package_name : vrchat;
+    if(plan) {
+        check(valid_package(game) && game!=vrchat && game!=controller && !game.starts_with("org.pocketxr."),"PACKAGE");
+        check(plan->files.contains(loader) || plan->files.contains(vrapi),"PACKAGE");
+        for(const auto &[file,hash]:plan->files)
+            check(hash.size()==64 && hash.find_first_not_of("0123456789abcdef")==std::string::npos,"PACKAGE");
+        if(action!="restore") {
+            auto launchable=[&](const std::string &category) {
+                auto component=command_output("/system/bin/cmd package resolve-activity --brief --user 0 "
+                    "-a android.intent.action.MAIN -c "+category+" -p "+game);
+                return component.starts_with(game+"/") || component.contains("\n"+game+"/");
+            };
+            check(launchable("com.oculus.intent.category.VR") ||
+                  launchable("org.khronos.openxr.intent.category.IMMERSIVE_HMD"),"PACKAGE");
+        }
+    }
+    const auto tag=plan ? loader_marker : marker;
+    auto apk=package(game),parent=apk.parent_path()/"lib",active=parent/"arm64",other=parent/tag;
     check(fs::canonical(parent)==parent && fs::canonical(active)==active,"PACKAGE");
     int lock=open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     check(lock>=0 && flock(lock,LOCK_EX|LOCK_NB)==0,"LOCK");
     // Never hash a large APK on the game's hot path when an update would
     // have to wait for the same game process to exit anyway.
-    if(action=="update" && fs::exists(active/marker)) idle();
-    check(digest(apk)==apk_hash,"VERSION");
-    bool enabled=fs::exists(active/marker);
-    if(enabled) validate_pair(other,active);
+    if(action=="update" && fs::exists(active/tag)) idle(game);
+    if(!plan) check(digest(apk)==apk_hash,"VERSION");
+    auto verify=[&](const auto &stock,const auto &adapted) {
+        if(plan) plan->validate(stock,adapted);
+        else validate_pair(stock,adapted);
+    };
+    auto build=[&](const auto &stock,const auto &stage) {
+        if(plan) plan->stage_loader(stock,stage,source);
+        else prepare(stock,stage,source);
+    };
+    auto current=[&] {
+        return plan ? plan->current(active,source) : matches_source(active,source);
+    };
+    bool enabled=fs::exists(active/tag);
+    if(enabled) verify(other,active);
+    else if(plan) plan->validate_stock_dir(active);
     else validate_stock(active);
     if(action=="check" || (action=="restore" && !enabled) || (action=="enable" && enabled) ||
-       (action=="update" && (!enabled || matches_source(active,source)))) {
+       (action=="update" && (!enabled || current()))) {
         puts(enabled?"PX_ENABLED":"PX_STOCK");
         return;
     }
-    idle();
+    idle(game);
     auto stage=parent/(".pocketxr-stage-"+std::to_string(getpid()));
     auto recheck=[&] {
-        check(package(true)==apk && package(false).parent_path()/"lib/arm64"==source &&
+        check(package(game)==apk && package(controller).parent_path()/"lib/arm64"==source &&
               fs::equivalent("/proc/self/exe",source/"libpocketxr_setup.so"),"PACKAGE");
-        idle();
+        idle(game);
     };
     if(action=="update") {
         // Keep the original backup untouched. Until verification succeeds the
         // old adapted directory is available for rollback under the stage name.
-        prepare(other,stage,source);
+        build(other,stage);
         bool switched=false;
         try {
             recheck();
             exchange(active,stage);
             switched=true;
             check(!fsync(lock),"SYNC");
-            validate_pair(other,active);
-            check(matches_source(active,source),"SOURCE");
+            verify(other,active);
+            check(current(),"SOURCE");
         } catch(...) {
             if(switched) {
                 exchange(active,stage);
@@ -219,31 +386,44 @@ void run(const std::string &action) {
     if(!enabled) {
         if(fs::exists(other)) {
             // Completed restore interrupted after the directory exchange.
-            validate_pair(active,other);
+            verify(active,other);
             fs::remove_all(other);
         }
         // Publish only a complete, validated set. A hard kill can at most
         // leave an unused staging directory. Never reuse unknown partial files.
-        prepare(active,stage,source);
+        build(active,stage);
         check(!syscall(SYS_renameat2,AT_FDCWD,stage.c_str(),AT_FDCWD,other.c_str(),1 /* RENAME_NOREPLACE */),"STAGE");
         check(!fsync(lock),"SYNC");
     }
     recheck();
     exchange(active,other);
-    check(!fsync(lock),"SYNC");
+    try {
+        check(!fsync(lock),"SYNC");
+        if(enabled) verify(active,other);
+        else verify(other,active);
+    } catch(...) {
+        exchange(active,other);
+        check(!fsync(lock),"SYNC");
+        throw;
+    }
     if(enabled) {
-        validate_pair(active,other);
         fs::remove_all(other);
         puts("PX_STOCK");
     } else {
-        validate_pair(other,active);
         puts("PX_ENABLED");
     }
 }
 }
 int main(int argc,char **argv) {
     setenv("PATH","/system/bin:/system_ext/bin",1);
-    try { run(argc==2?argv[1]:"");return 0; }
+    try {
+        if(argc>=4 && argc<=3+int(switchable.size())) {
+            LoaderPlan plan{argv[2],{}};
+            for(int i=3;i<argc;++i) plan.add(argv[i]);
+            run(argv[1],&plan);
+        } else run(argc==2?argv[1]:"",nullptr);
+        return 0;
+    }
     catch(const fs::filesystem_error &e) {fprintf(stderr,"PX_ERROR IO %d\n",e.code().value());}
     catch(const std::exception &e) {fprintf(stderr,"PX_ERROR %s\n",e.what());}
     return 1;

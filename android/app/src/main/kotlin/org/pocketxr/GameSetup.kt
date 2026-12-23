@@ -25,7 +25,7 @@ import org.pocketxr.ui.*
 
 /** Only an already adapted installation can request an unattended root update. */
 internal object GameSetup {
-    enum class State { Checking, Absent, Unsupported, Original, Enabled, Changed, Direct, Unverified, SceneOnly }
+    enum class State { Checking, Absent, Unsupported, Original, Trial, Enabled, Changed, Direct, Unverified, SceneOnly }
     enum class Operation(val verb:String) { Enable("enable"), Restore("restore"), Check("check"), Update("update") }
     class Busy(message:String):IllegalStateException(message)
     data class UpdateStatus(val running:Boolean=false, val error:String?=null)
@@ -41,14 +41,19 @@ internal object GameSetup {
 
     private fun stockState(context: Context) = if (hasAdapters(context)) State.Original else State.SceneOnly
 
-    fun inspect(context:Context, game:String):State {
+    fun inspect(context:Context,game:String):State = details(context,game).state
+
+    fun details(context:Context,game:String):QuestGameSetup.Inspection {
         val installed=try { context.packageManager.getPackageInfo(game,0) }
-            catch(_:PackageManager.NameNotFoundException) { return State.Absent }
+            catch(_:PackageManager.NameNotFoundException) { return QuestGameSetup.Inspection(State.Absent) }
+        return if(game==VRCHAT || game==SCENE) QuestGameSetup.Inspection(fixedState(context,installed))
+            else QuestGameSetup.inspect(context,installed)
+    }
+
+    private fun fixedState(context:Context,installed:android.content.pm.PackageInfo):State {
         val info=installed.applicationInfo ?: return State.Absent
-        if(game==SCENE && hasScene(context))
-            return State.Direct
-        if(game!=VRCHAT) return State.Unverified
-        if(installed.longVersionCode!=1016070L) return State.Unsupported
+        if(installed.packageName==SCENE) return if(hasScene(context)) State.Direct else State.Unverified
+        if(installed.longVersionCode!=DIRECT_BUILD) return State.Unsupported
         val dir=File(info.nativeLibraryDir)
         val marker=File(dir,".pocketxr-v1")
         val alias=File(dir,"libpocketxr_original_oculusxr.so")
@@ -96,7 +101,11 @@ internal object GameSetup {
 
     // All callers use IO threads. Serialize with manual enable and restore, then
     // inspect again under the native directory lock before touching any files.
-    @Synchronized fun run(context:Context,operation:Operation):State {
+    @Synchronized fun run(context:Context,operation:Operation,game:String=VRCHAT):State {
+        if(game!=VRCHAT) {
+            val args=QuestGameSetup.arguments(context,game,operation)
+            return invokeHelper(context,operation,args)
+        }
         try {
             val state=if(operation==Operation.Update) refresh(context) else invokeHelper(context,operation)
             if(operation!=Operation.Check) updateStatus.value=UpdateStatus()
@@ -111,13 +120,13 @@ internal object GameSetup {
         }
     }
 
-    private fun invokeHelper(context:Context,operation:Operation):State {
+    private fun invokeHelper(context:Context,operation:Operation,args:String=""):State {
         val tool=File(context.applicationInfo.nativeLibraryDir,"libpocketxr_setup.so")
         check(tool.isFile && tool.absolutePath.matches(Regex("/data/app/[A-Za-z0-9_./=~+-]+"))) {
             context.getString(R.string.missing_setup)
         }
         val process=try {
-            ProcessBuilder("su","-c","exec '${tool.absolutePath}' ${operation.verb}").redirectErrorStream(true).start()
+            ProcessBuilder("su","-c","exec '${tool.absolutePath}' ${operation.verb}$args").redirectErrorStream(true).start()
         } catch(_:java.io.IOException) { error(context.getString(R.string.missing_su)) }
         process.outputStream.close()
         if(!process.waitFor(40,TimeUnit.SECONDS)) {
@@ -127,10 +136,10 @@ internal object GameSetup {
         val lines=process.inputStream.bufferedReader().use { it.readLines() }
         if(process.exitValue()==0) {
             if("PX_ENABLED" in lines) {
-                PlatformProvider.registerInstalledGame(context)
+                if(args.isEmpty()) PlatformProvider.registerInstalledGame(context)
                 return State.Enabled
             }
-            if("PX_STOCK" in lines) return stockState(context)
+            if("PX_STOCK" in lines) return if(args.isEmpty()) stockState(context) else State.Trial
         }
         val code=lines.firstOrNull { it.startsWith("PX_ERROR ") }?.substringAfter("PX_ERROR ")?.substringBefore(' ')
         error(when(code) {
@@ -149,15 +158,17 @@ internal object GameSetup {
 internal fun GameEntry(game:String, live:Session?, dirty:Boolean, action:(Command)->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
-    var state by remember(game) { mutableStateOf(GameSetup.State.Checking) }
+    var inspection by remember(game) { mutableStateOf(QuestGameSetup.Inspection(GameSetup.State.Checking)) }
+    val state=inspection.state
     var error by remember(game) { mutableStateOf<String?>(null) }
     var busy by remember(game) { mutableStateOf(false) }
+    var menu by remember(game) { mutableStateOf(false) }
     var confirm by remember(game) { mutableStateOf<GameSetup.Operation?>(null) }
     var refresh by remember(game) { mutableIntStateOf(0) }
     val update by GameSetup.updateStatus.collectAsState()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
     LaunchedEffect(game,refresh) {
-        if(!busy) state=withContext(Dispatchers.IO) { GameSetup.inspect(context,game) }
+        if(!busy) inspection=withContext(Dispatchers.IO) { GameSetup.details(context,game) }
     }
     fun execute(op:GameSetup.Operation) {
         if(busy) return
@@ -165,26 +176,27 @@ internal fun GameEntry(game:String, live:Session?, dirty:Boolean, action:(Comman
         error=null
         scope.launch {
             val result=withContext(Dispatchers.IO) {
-                if(op==GameSetup.Operation.Update) AdapterUpdates.refresh(context)
-                else runCatching { GameSetup.run(context,op) }
+                if(op==GameSetup.Operation.Update && game==VRCHAT) AdapterUpdates.refresh(context)
+                else runCatching { GameSetup.run(context,op,game) }
             }
             result.onSuccess {
-                state=it
+                inspection=inspection.copy(state=it)
                 if(op==GameSetup.Operation.Update && it==GameSetup.State.Enabled) action(Command.Launch(game))
-            }.onFailure { if(op!=GameSetup.Operation.Update) error=it.message }
+            }.onFailure { if(op!=GameSetup.Operation.Update || game!=VRCHAT) error=it.message }
             busy=false
         }
     }
     val enabled=state==GameSetup.State.Enabled
     val working=busy || (game==VRCHAT && update.running)
-    val canSetup=state==GameSetup.State.Original || enabled
+    val canSetup=state==GameSetup.State.Original || state==GameSetup.State.Trial || enabled
     val available=live!=null || enabled || state==GameSetup.State.Direct
     val (title,hint)=when {
         live!=null -> stringResource(R.string.streaming) to stringResource(R.string.connected_hint,live.name)
         working -> stringResource(R.string.checking_components) to stringResource(R.string.please_wait)
-        enabled -> stringResource(R.string.direct_enabled) to stringResource(R.string.launch_hint)
+        enabled -> stringResource(R.string.direct_enabled) to stringResource(if(game==VRCHAT) R.string.launch_hint else R.string.quest_setup_launch)
         else -> when(state) {
             GameSetup.State.Original -> stringResource(R.string.direct_disabled) to stringResource(R.string.direct_hint)
+            GameSetup.State.Trial -> stringResource(R.string.quest_setup_trial) to stringResource(R.string.quest_setup_hint,inspection.summary)
             GameSetup.State.Absent -> stringResource(R.string.profile_only) to stringResource(R.string.not_installed)
             GameSetup.State.Unsupported -> stringResource(R.string.unsupported) to stringResource(R.string.unsupported_hint)
             GameSetup.State.Direct -> stringResource(R.string.integrated) to stringResource(R.string.scene_hint)
@@ -200,15 +212,28 @@ internal fun GameEntry(game:String, live:Session?, dirty:Boolean, action:(Comman
             Icon(if(available) Lucide.CircleCheck else Lucide.Info,null,Modifier.size(18.dp),
                 tint=if(available) Aqua else Gold)
             Label(title,Modifier.weight(1f),if(available) Aqua else TextMain)
-            if(canSetup) Caption("VrApi  ·  ARM64")
+            if(enabled && live==null && !working) Box {
+                Tool(Lucide.Ellipsis,stringResource(R.string.manage_game)) { menu=true }
+                DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
+                    DropdownMenuItem(text={Text(stringResource(R.string.restore))},onClick={
+                        menu=false
+                        confirm=GameSetup.Operation.Restore
+                    })
+                }
+            } else if(canSetup) Caption(if(game==VRCHAT) "VrApi  ·  ARM64" else "ARM64")
         }
         Caption(if(dirty && available) stringResource(R.string.dirty) else hint,Modifier.padding(top=4.dp))
         error?.let { Caption(it,tint=ErrorInk) }
-        if(enabled) update.error?.let { Caption(it,tint=ErrorInk) }
+        if(enabled && game==VRCHAT) update.error?.let { Caption(it,tint=ErrorInk) }
         if(working) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
+        else if(live==null && state==GameSetup.State.Absent) {
+            Row(Modifier.fillMaxWidth().padding(top=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Action(stringResource(R.string.quest_from_headset),Lucide.Glasses,Modifier.weight(1f),primary=true){action(Command.Import)}
+                Action(stringResource(R.string.owned_games),Lucide.ShoppingBag,Modifier.weight(1f)){action(Command.Store)}
+            }
+        }
         else if(live==null && (canSetup || state==GameSetup.State.Direct || state==GameSetup.State.Changed)) {
             Row(Modifier.fillMaxWidth().padding(top=10.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                if(enabled) Action(stringResource(R.string.restore),Lucide.RotateCcw,Modifier.weight(.8f)){confirm=GameSetup.Operation.Restore}
                 if(available) {
                     Action(if(enabled)stringResource(R.string.launch) else stringResource(R.string.stream_test),Lucide.Play,Modifier.weight(1.2f),primary=true,enabled=!dirty) {
                         if(game==SCENE) action(Command.Scene(false,false)) else execute(GameSetup.Operation.Update)
@@ -223,8 +248,11 @@ internal fun GameEntry(game:String, live:Session?, dirty:Boolean, action:(Comman
         val start=op==GameSetup.Operation.Enable
         AlertDialog(onDismissRequest={confirm=null},shape=Edge,
             title={Label(if(start) stringResource(R.string.enable_title,gameName(game)) else stringResource(R.string.restore_title))},
-            text={Caption(if(start) stringResource(R.string.enable_warning)
-                else stringResource(R.string.restore_warning))},
+            text={Caption(when {
+                !start -> stringResource(R.string.restore_warning)
+                game==VRCHAT -> stringResource(R.string.enable_warning)
+                else -> stringResource(R.string.quest_setup_warning,inspection.summary)
+            })},
             confirmButton={TextButton(onClick={confirm=null;execute(op)}){Text(if(start)stringResource(R.string.enable) else stringResource(R.string.confirm_restore))}},
             dismissButton={TextButton(onClick={confirm=null}){Text(stringResource(R.string.cancel))}})
     }

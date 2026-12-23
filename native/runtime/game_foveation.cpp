@@ -19,6 +19,7 @@ struct Pattern {
     uint32_t layer[2]{};
     Fovea focus[2]{};
     int level=0;
+    bool accepted=false;
     bool matches(const Pattern &other) const {
         if (level!=other.level) return false;
         for (int i=0;i<2;++i)
@@ -35,7 +36,7 @@ std::map<xrt_compositor *,EGLContext> bindings;
 // Multiple projection layers can alternate between different swapchains.
 // Only retain IDs and parameters, never textures or runtime pointers.
 std::map<uint64_t,Pattern> applied;
-std::atomic<int> active{0};
+std::atomic<int> status{0};
 
 bool supported() {
     GLint count=0;
@@ -129,7 +130,7 @@ extern "C" void pocketxr_foveation_context(xrt_compositor *xc,void *context) {
 extern "C" void pocketxr_forget_foveation(uint64_t id) {
     std::lock_guard lock(guard);
     applied.erase(id);
-    if (applied.empty()) active=0;
+    if (applied.empty()) status=0;
 }
 
 extern "C" void pocketxr_game_projection(xrt_compositor *xc,xrt_swapchain **eyes,const xrt_layer_data *data) {
@@ -137,12 +138,19 @@ extern "C" void pocketxr_game_projection(xrt_compositor *xc,xrt_swapchain **eyes
     Pattern pattern;
     pattern.level=pocketxr_current_profile().game_foveation;
     std::lock_guard lock(guard);
-    if (!pattern.level && applied.empty()) return;
+    if (!pattern.level && applied.empty()) {
+        if (status.load()!=0) status=0;
+        return;
+    }
+    auto blocked=[&](int reason) {
+        if (pattern.level && status.load()<=0) status=reason;
+    };
     struct client_gl_swapchain *chains[2]{};
     const auto *views=data->type==XRT_LAYER_PROJECTION ? data->proj.v : data->depth.v;
     for (int eye=0;eye<2;++eye) {
         auto *sc=chains[eye]=reinterpret_cast<struct client_gl_swapchain *>(eyes[eye]);
-        if (sc->tex_target!=GL_TEXTURE_2D && sc->tex_target!=GL_TEXTURE_2D_ARRAY) return;
+        if (sc->tex_target!=GL_TEXTURE_2D && sc->tex_target!=GL_TEXTURE_2D_ARRAY)
+            return blocked(POCKETXR_FOCUS_LAYOUT);
         pattern.chain[eye]=sc->xscn->limited_unique_id.data;
         pattern.layer[eye]=views[eye].sub.array_index;
         const auto &rect=views[eye].sub.norm_rect;
@@ -155,22 +163,26 @@ extern "C" void pocketxr_game_projection(xrt_compositor *xc,xrt_swapchain **eyes
         f.ry*=rect.h;
     }
     // Two viewports in one texture layer cannot use one focal point.
-    if (eyes[0]==eyes[1] && pattern.layer[0]==pattern.layer[1]) return;
+    if (eyes[0]==eyes[1] && pattern.layer[0]==pattern.layer[1]) return blocked(POCKETXR_FOCUS_LAYOUT);
     auto it=applied.find(pattern.chain[0]);
     if (it==applied.end() && !pattern.level) return;
-    if (it!=applied.end() && it->second.matches(pattern)) return;
+    if (it!=applied.end() && it->second.matches(pattern)) {
+        const int result=it->second.accepted ? pattern.level : POCKETXR_FOCUS_DRIVER;
+        if (status.load()!=result) status=result;
+        return;
+    }
     const auto app=bindings.find(xc);
-    if (app==bindings.end() || eglGetCurrentContext()!=app->second) return;
-    const bool success=configure(chains,pattern);
+    if (app==bindings.end() || eglGetCurrentContext()!=app->second) return blocked(POCKETXR_FOCUS_CONTEXT);
+    pattern.accepted=configure(chains,pattern);
     if (pattern.level) applied[pattern.chain[0]]=pattern;
     else applied.erase(pattern.chain[0]);
-    active=success ? pattern.level : 0;
-    __android_log_print(ANDROID_LOG_INFO,"PocketXRFocus","GLES game FFR requested=%d active=%d",pattern.level,active.load());
+    status=pattern.accepted ? pattern.level : POCKETXR_FOCUS_DRIVER;
+    __android_log_print(ANDROID_LOG_INFO,"PocketXRFocus","GLES game FFR requested=%d status=%d",pattern.level,status.load());
 }
 
-extern "C" int pocketxr_game_foveation_active() { return active.load(); }
+extern "C" int pocketxr_game_foveation_status() { return status.load(); }
 extern "C" void pocketxr_reset_foveation() {
     std::lock_guard lock(guard);
-    active=0;
+    status=0;
     applied.clear();
 }

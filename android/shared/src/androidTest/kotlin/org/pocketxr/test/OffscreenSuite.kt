@@ -166,7 +166,7 @@ abstract class OffscreenSuite : Instrumentation() {
             check(SemanticsProperties.Disabled !in target.config)
             check(target.config[SemanticsActions.OnClick].action!!.invoke())
         }
-        Thread.sleep(if (label in listOf("总览","画面","串流","控制","工具","全局默认画面","返回游戏","保存","撤销修改")) 360 else 150)
+        Thread.sleep(if (label in listOf("首页","游戏库","画面","串流","设置","全局默认画面","返回游戏","保存","撤销修改")) 360 else 150)
     }
     protected fun setProgress(label: String, value: Float) {
         main {

@@ -70,7 +70,7 @@ class AccountActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    if (signOut) PlatformAccount.signOut()
+                    if (signOut) { StoreDownloads.pauseAll(applicationContext); PlatformAccount.signOut() }
                     JSONObject(PlatformAccount.status()).getBoolean("signed_in")
                 }
             }
