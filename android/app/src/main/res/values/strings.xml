@@ -122,8 +122,13 @@
     <string name="stop_share">Stop sharing</string>
     <string name="share_audio">Share game audio</string>
     <string name="management">Manage profile</string>
+    <string name="about">About PocketXR</string>
+    <string name="version_info">Version %1$s · build %2$d</string>
     <string name="phone_notifications">Phone notifications</string>
     <string name="phone_notifications_hint">Mirror notification titles and icons in the headset. Android must grant Notification access.</string>
+    <string name="notifications_allow_game">Mirror notifications for %1$s</string>
+    <string name="notifications_allow_game_hint">The selected game process relays titles, text and icons to the headset. Enable this only for a game you trust.</string>
+    <string name="notifications_install_game">Install this game before enabling notification mirroring.</string>
     <string name="enable_notifications">Enable notification access</string>
     <string name="notification_settings">Notification access settings</string>
     <string name="gpu_driver">GPU driver</string>

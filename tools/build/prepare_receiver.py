@@ -193,40 +193,10 @@ menu=menu.replace('''void scenes::stream::gui_toasts()
 \t\tImGui::Image(notification_icon_texture, {48, 48});
 \t\tImGui::SameLine();
 \t}
+\tImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 420);
 \tImGui::TextWrapped("%s", current.content.c_str());
-\tif (!current.notification_package.empty())
-\t{
-\t\tif (wivrn::ui::button(_S("Open on phone"), wivrn::ui::button_style::primary))
-\t\t{
-\t\t\tstart_application("pocketxr.notify." + current.notification_package);
-\t\t\tnotification_pending = false;
-\t\t\ttoast->reset();
-\t\t}
-\t}
+\tImGui::PopTextWrapPos();
 }''')
-menu=menu.replace('''\t\tcase stream_tab::hidden:
-\t\tcase stream_tab::foveation_settings:
-\t\tcase stream_tab::overlay_only:
-\t\tcase stream_tab::compact:
-\t\t\tinteractable = false;
-\t\t\tbreak;''', '''\t\tcase stream_tab::hidden:
-\t\t\tinteractable = notification_pending;
-\t\t\tbreak;
-\t\tcase stream_tab::foveation_settings:
-\t\tcase stream_tab::overlay_only:
-\t\tcase stream_tab::compact:
-\t\t\tinteractable = false;
-\t\t\tbreak;''')
-menu=menu.replace('''\t\tif (alpha == 0)
-\t\t{
-\t\t\ttoast->reset();
-\t\t\treturn;
-\t\t}''', '''\t\tif (alpha == 0)
-\t\t{
-\t\t\tnotification_pending = false;
-\t\t\ttoast->reset();
-\t\t\treturn;
-\t\t}''')
 write('client/scenes/stream_gui.cpp',menu)
 patch('client/scenes/app_launcher.cpp', ('on the PC.', 'on the phone.'))
 po='locale/zh_CN/wivrn.po'
@@ -235,7 +205,7 @@ for old,(new,zh) in labels.items():
     text,n=re.subn('msgid "'+re.escape(old)+'"\nmsgstr "[^\n]*"',lambda _:f'msgid "{new}"\nmsgstr "{zh}"',text)
     if not n: raise ValueError(old)
 for en,zh in [('Hand tracking, posture and height.','手部追踪、姿势与高度。'),('Waiting for video. Start or resume the game on your phone.','正在等待画面。请在手机上启动或继续游戏。'),('Device check','设备自检'),('Local rendering and tracking only. Streaming latency is not measured.','仅检查本地渲染和追踪，不测量串流延迟。'),
-              ('Headset','头显'),('Left grip','左手柄'),('Right grip','右手柄'),('Pose unavailable','暂无追踪数据'),('Open on phone','在手机打开')]:
+              ('Headset','头显'),('Left grip','左手柄'),('Right grip','右手柄'),('Pose unavailable','暂无追踪数据')]:
     if f'\nmsgid "{en}"\n' not in text: text+=f'\nmsgid "{en}"\nmsgstr "{zh}"\n'
 text=text.replace('the PC when','the phone when').replace('the PC.', 'the phone.').replace('电脑', '手机').replace('在 PC 上','在手机上')
 text=text.replace('display the WiVRn window','display the PocketXR window').replace('显示 WiVRn 窗口','显示 PocketXR 窗口')
@@ -250,8 +220,7 @@ patch('client/scenes/stream.h',
       ('stored_gui_status = stream_tab::applications;', 'stored_gui_status = stream_tab::stats;'),
       ('void gui_bitrate_settings(float predicted_display_period);',''),
       ('ImTextureID wivrn_logo = 0;', 'ImTextureID wivrn_logo = 0;\n\tImTextureID notification_icon_texture = 0;\n\tstd::string notification_icon_key;'),
-      ('\t\tstd::string content;\n\t\tbool is_urgent = false;', '\t\tstd::string content;\n\t\tbool is_urgent = false;\n\t\tstd::string notification_package;\n\t\tstd::vector<std::byte> notification_icon;\n\t\tstd::string notification_icon_key;'),
-      ('thread_safe<std::optional<gui_toast>> gui_toast;', 'thread_safe<std::optional<gui_toast>> gui_toast;\n\tstd::atomic<bool> notification_pending = false;'),
+      ('\t\tstd::string content;\n\t\tbool is_urgent = false;', '\t\tstd::string content;\n\t\tbool is_urgent = false;\n\t\tstd::vector<std::byte> notification_icon;\n\t\tstd::string notification_icon_key;'),
       # Destroy the Vulkan image views before their OpenXR swapchain.
       ('\tstd::optional<stream_defoveator> defoveator;\n',''),
       ('\txr::swapchain swapchain;', '\txr::swapchain swapchain;\n\tstd::unique_ptr<stream_defoveator> defoveator;'),
@@ -294,7 +263,6 @@ std::string notification_decode(std::string_view input)
 }
 struct notification_data
 {
-\tstd::string package;
 \tstd::string content;
 \tstd::vector<std::byte> icon;
 };
@@ -319,7 +287,7 @@ std::optional<notification_data> parse_notification(std::string_view message)
 \tconst auto icon_string = notification_decode(fields[3]);
 \tstd::vector<std::byte> icon(icon_string.size());
 \tstd::transform(icon_string.begin(), icon_string.end(), icon.begin(), [](char value) { return std::byte(static_cast<unsigned char>(value)); });
-\treturn notification_data{std::string(fields[0]), std::string(fields[1]) + (fields[2].empty() ? "" : "\\n" + std::string(fields[2])), std::move(icon)};
+\treturn notification_data{std::string(fields[1]) + (fields[2].empty() ? "" : "\\n" + std::string(fields[2])), std::move(icon)};
 }
 } // namespace'''),
       ('''\t\tcase to_headset::server_message::kind::toast:
@@ -338,14 +306,11 @@ std::optional<notification_data> parse_notification(std::string_view message)
 \t\t\t\ttoast->emplace();
 \t\t\t\ttoast->value().content = std::move(notification->content);
 \t\t\t\ttoast->value().is_urgent = true;
-\t\t\t\ttoast->value().notification_package = std::move(notification->package);
 \t\t\t\ttoast->value().notification_icon = std::move(notification->icon);
-\t\t\t\ttoast->value().notification_icon_key = message.msg.substr(0, message.msg.rfind('\\t'));
-\t\t\t\tnotification_pending = true;
+\t\t\t\ttoast->value().notification_icon_key = message.msg.substr(message.msg.rfind('\\t') + 1);
 \t\t\t}
 \t\t\telse
 \t\t\t{
-\t\t\t\tnotification_pending = false;
 \t\t\t\ttoast->emplace(message.msg, message.kind == to_headset::server_message::kind::toast_urgent);
 \t\t\t}
 
@@ -451,7 +416,6 @@ stream = replace_once(stream, '\tquery_pool_filled = true;', '\tquery_pool_fille
 stream=between(stream,'network_session->send_control(from_headset::get_application_list{','next_gui_status = stream_tab::hidden;')
 stream=between(stream,'if (config.codec)', 'return info;', 'info.supported_codecs = decoder::supported_codecs();\n\t\t')
 stream=stream.replace('next_gui_status = stream_tab::applications;', 'next_gui_status = stream_tab::stats;')
-stream=stream.replace('return is_interactable(gui_status);', 'return notification_pending.load() || is_interactable(gui_status);')
 stream=stream.replace(' * config.resolution_scale;', ';').replace('auto scale = config.get_stream_scale();','constexpr float scale = 1.f;')
 write('client/scenes/stream.cpp',stream)
 

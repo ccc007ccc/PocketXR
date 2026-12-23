@@ -84,3 +84,5 @@ sh tools/build/build_streaming_probes.sh
 - 缺少 `libcrypto.a`：执行 `sh tools/build/prepare_dependencies.sh`，检查 `.cache/build/openssl-logs/`。
 - 宿主程序无法执行：用 `file` 核对 AAPT2、Clang 和 CMake 架构，确认 chroot 内路径。
 - 搬迁项目后：CMake 记录绝对路径，请使用新的构建目录。不要分发 `.cache/`、`private/`、`artifacts/`、本机配置、签名密钥和诊断采集。
+
+每次 GitHub Release 都必须提供简体中文和英文说明，分别使用 `## 简体中文` 和 `## English` 标题。

@@ -3,7 +3,10 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 android {
-    buildFeatures { compose true }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
     namespace 'org.pocketxr'
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     buildToolsVersion '37.0.0'

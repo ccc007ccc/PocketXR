@@ -55,7 +55,7 @@ ProbeConfig probe_config{};
 std::jthread probe_timeout;
 std::atomic<bool> submitted_video{};
 std::shared_ptr<PocketXRStreamBackend> current_stream() { std::lock_guard lock(stream_mutex); return stream; }
-// Publish only aggregate counters. No Binder or JSON work on the codec or tracking threads.
+// Keep runtime broker calls off the codec and tracking threads.
 void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketXRStreamBackend>& backend) {
     auto vm=reinterpret_cast<JavaVM *>(info->platform_info.vm);
     JNIEnv *env=nullptr;
@@ -86,6 +86,8 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
         auto put=jni->GetMethodID(bundle,"putInt","(Ljava/lang/String;I)V");
         auto get=jni->GetMethodID(bundle,"getInt","(Ljava/lang/String;I)I");
         // Stable keys are local to this attached telemetry thread, never the render path.
+        auto get_bytes=jni->GetMethodID(bundle,"getByteArray","(Ljava/lang/String;)[B");
+        auto notification=jni->NewStringUTF("phone_notification");
         auto bitrate=jni->NewStringUTF("total_bitrate_mbps");
         auto preview=jni->NewStringUTF("phone_preview");
         auto last=steady_clock::now();
@@ -224,6 +226,14 @@ void start_telemetry(const xrt_instance_info *info,const std::shared_ptr<PocketX
                         if(!initial.headset_mic) p.headset_mic=0;
                     }
                     if(!jni->ExceptionCheck() && backend->connected() && generation==backend->generation()) {
+                        if (auto payload=static_cast<jbyteArray>(jni->CallObjectMethod(reply,get_bytes,notification))) {
+                            auto length=jni->GetArrayLength(payload);
+                            if (length>0 && length<=32768) {
+                                std::string message(length,'\0');
+                                jni->GetByteArrayRegion(payload,0,length,reinterpret_cast<jbyte *>(message.data()));
+                                if (!jni->ExceptionCheck()) backend->notification(std::move(message));
+                            }
+                        }
                         const bool automatic=read("auto_bitrate",p.auto_bitrate_cap?1:0)==1;
                         p.auto_bitrate_cap=automatic?std::clamp(read("bitrate_cap_mbps",200),10,200):0;
                         p.auto_bitrate_goal=std::clamp(read("bitrate_goal_mbps",100),10,automatic?p.auto_bitrate_cap:200);

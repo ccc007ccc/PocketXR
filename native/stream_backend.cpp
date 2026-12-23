@@ -92,6 +92,7 @@ public:
     }
     void encoded(const PocketXRCodecPacket &packet) override { stream->encoded(packet); }
     bool haptic(int h,int64_t d,float f,float a) override { return stream->haptic(h,d,f,a); }
+    void notification(std::string message) override { stream->notification(std::move(message)); }
     bool speaker(std::span<const uint8_t> p,int64_t t) override { return stream->speaker(p,t); }
     bool microphone(bool value) override { return stream->microphone(value); }
     unsigned take_keyframe_request() override { return stream->take_keyframe_request(); }
@@ -278,6 +279,7 @@ public:
     bool begin_frame(int frame,const PocketXRFrameViews &views) override {auto b=active();return b && b->begin_frame(frame,views);}
     void encoded(const PocketXRCodecPacket &packet) override {if(auto b=active()) b->encoded(packet);}
     bool haptic(int h,int64_t d,float f,float a) override {auto b=active();return b && b->haptic(h,d,f,a);}
+    void notification(std::string message) override { if(auto b=active()) b->notification(std::move(message)); }
     bool speaker(std::span<const uint8_t> p,int64_t t) override {auto b=active();return b && b->speaker(p,t);}
     bool microphone(bool value) override {auto b=active();return b && b->microphone(value);}
     unsigned take_keyframe_request() override {auto b=active();return b ? b->take_keyframe_request() : 0;}

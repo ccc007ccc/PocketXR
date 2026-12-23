@@ -122,8 +122,13 @@
     <string name="stop_share">停止共享</string>
     <string name="share_audio">共享游戏声音</string>
     <string name="management">配置管理</string>
+    <string name="about">关于 PocketXR</string>
+    <string name="version_info">版本 %1$s · 构建 %2$d</string>
     <string name="phone_notifications">手机通知</string>
     <string name="phone_notifications_hint">在头显中镜像通知标题和图标，需要在 Android 中授予通知访问权限。</string>
+    <string name="notifications_allow_game">为 %1$s 镜像通知</string>
+    <string name="notifications_allow_game_hint">串流时由所选游戏进程转发通知标题、正文和图标。请只为你信任的游戏开启。</string>
+    <string name="notifications_install_game">请先安装这个游戏，再开启通知镜像。</string>
     <string name="enable_notifications">开启通知访问</string>
     <string name="notification_settings">通知访问设置</string>
     <string name="gpu_driver">GPU 驱动</string>

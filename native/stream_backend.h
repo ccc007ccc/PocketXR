@@ -92,6 +92,7 @@ public:
     virtual bool begin_frame(int,const PocketXRFrameViews &)=0;
     virtual void encoded(const PocketXRCodecPacket &)=0;
     virtual bool haptic(int,int64_t,float,float)=0;
+    virtual void notification(std::string) {}
     virtual bool speaker(std::span<const uint8_t>,int64_t)=0;
     virtual bool microphone(bool)=0;
     // Bit i requests a sync frame for encoder i. Packed stereo uses bit 0.

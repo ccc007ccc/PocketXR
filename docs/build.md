@@ -77,3 +77,5 @@ The first command runs host checks only. The last builds Android probes and runs
 - Missing `libcrypto.a`: run `sh tools/build/prepare_dependencies.sh`; inspect `.cache/build/openssl-logs/`.
 - Host executable errors: check `file` on AAPT2, Clang and CMake, and verify the SDK paths inside the chroot.
 - Moved checkout: CMake records absolute paths. Use a fresh build directory. Never distribute `.cache/`, `private/`, `artifacts/`, local settings, signing keys or diagnostic captures.
+
+Every GitHub Release must include both Simplified Chinese and English release notes. Use `## 简体中文` and `## English` headings in the notes file.

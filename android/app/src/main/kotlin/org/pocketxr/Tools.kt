@@ -2,10 +2,16 @@ package org.pocketxr
 
 import androidx.compose.ui.res.stringResource
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
@@ -54,7 +60,10 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
     var probe by remember { mutableStateOf(ProbeResult()) }
     var sharedGame by remember { mutableStateOf(AudioBridge.target()) }
     var error by remember { mutableStateOf(false) }
+    var about by rememberSaveable { mutableStateOf(false) }
     var lastRun by remember { mutableStateOf("") }
+    var notificationsEnabled by remember { mutableStateOf(NotificationRelayService.isEnabled(context)) }
+    var notificationsAllowed by remember(game) { mutableStateOf(NotificationRelayService.isAllowed(context, game)) }
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
@@ -63,6 +72,7 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
                     probe = withContext(Dispatchers.IO) { probeResult(context, run) }
                     lastRun = run
                 }
+                notificationsEnabled = NotificationRelayService.isEnabled(context)
                 sharedGame = AudioBridge.target()
                 error = AudioCaptureService.lastError != null
                 delay(600)
@@ -71,37 +81,44 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
     }
     Section(stringResource(R.string.management), Lucide.Settings2)
     Action(stringResource(R.string.quest_account), Lucide.CircleUserRound, Modifier.fillMaxWidth()) { action(Command.Account) }
-    var notificationsEnabled by remember { mutableStateOf(NotificationRelayService.isEnabled(context)) }
+    Action(stringResource(R.string.about), Lucide.Info, Modifier.fillMaxWidth()) { about = true }
     Section(stringResource(R.string.phone_notifications), Lucide.Bell,
         if (notificationsEnabled) stringResource(R.string.enabled) else stringResource(R.string.disabled))
     Caption(stringResource(R.string.phone_notifications_hint))
     Action(stringResource(if (notificationsEnabled) R.string.notification_settings else R.string.enable_notifications), Lucide.Bell,
         Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         action(Command.Notifications)
-        notificationsEnabled = NotificationRelayService.isEnabled(context)
+    }
+    if (notificationsEnabled) {
+        Toggle(stringResource(R.string.notifications_allow_game, gameName(game)),
+            stringResource(R.string.notifications_allow_game_hint), notificationsAllowed) { allowed ->
+                notificationsAllowed = NotificationRelayService.setAllowed(context, game, allowed)
+                if (allowed && !notificationsAllowed) {
+                    android.widget.Toast.makeText(context, R.string.notifications_install_game, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
     }
     HorizontalDivider()
-    var drivers by remember { mutableStateOf(GpuDriverManager.list(context)) }
-    var selectedDriver by remember { mutableStateOf(GpuDriverManager.selectedIcd(context)) }
+    val driverRevision = GpuDriverManager.importRevision.intValue
+    val drivers = remember(driverRevision) { GpuDriverManager.list(context) }
+    var selectedDriver by remember(driverRevision) { mutableStateOf(GpuDriverManager.selected(context)?.id) }
     Section(stringResource(R.string.gpu_driver), Lucide.Cpu, stringResource(R.string.driver_restart_hint))
     Caption(stringResource(R.string.gpu_driver_hint))
     Action(stringResource(R.string.import_gpu_driver), Lucide.Download, Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         action(Command.ImportGpuDriver)
-        drivers = GpuDriverManager.list(context)
-        selectedDriver = GpuDriverManager.selectedIcd(context)
     }
     Row(Modifier.fillMaxWidth().heightIn(min = Hit).clickable {
-        GpuDriverManager.select(context, null); selectedDriver = ""
+        GpuDriverManager.select(context, null); selectedDriver = null
     }.padding(vertical = 8.dp)) {
         Label(stringResource(R.string.system_gpu_driver), Modifier.weight(1f))
-        if (selectedDriver.isEmpty()) Caption(stringResource(R.string.selected), tint = Aqua)
+        if (selectedDriver == null) Caption(stringResource(R.string.selected), tint = Aqua)
     }
     drivers.forEach { driver ->
         Row(Modifier.fillMaxWidth().heightIn(min = Hit).clickable {
-            GpuDriverManager.select(context, driver.id); selectedDriver = driver.icd.absolutePath
+            GpuDriverManager.select(context, driver.id); selectedDriver = driver.id
         }.padding(vertical = 8.dp)) {
             Column(Modifier.weight(1f)) { Label(driver.name); Caption(driver.version) }
-            if (selectedDriver == driver.icd.absolutePath) Caption(stringResource(R.string.selected), tint = Aqua)
+            if (selectedDriver == driver.id) Caption(stringResource(R.string.selected), tint = Aqua)
         }
     }
     HorizontalDivider()
@@ -124,4 +141,25 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
     Action(if (sharing) stringResource(R.string.stop_share) else stringResource(R.string.share_audio), if (sharing) Lucide.Square else Lucide.AudioLines,
         Modifier.fillMaxWidth().padding(vertical = 12.dp)) { action(if (sharing) Command.Stop else Command.Share(game)) }
     HorizontalDivider()
+    if (about) {
+        AlertDialog(
+            onDismissRequest = { about = false },
+            title = { Label(stringResource(R.string.about)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Caption(stringResource(R.string.version_info, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
+                    Text(
+                        REPOSITORY_URL,
+                        color = Aqua,
+                        modifier = Modifier.clickable {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY_URL))) }
+                        }
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { about = false }) { Text(stringResource(R.string.close)) } }
+        )
+    }
 }
+
+private const val REPOSITORY_URL = "https://github.com/ccc007ccc/PocketXR"

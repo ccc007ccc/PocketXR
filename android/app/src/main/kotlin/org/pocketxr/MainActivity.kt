@@ -15,6 +15,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 open class MainActivity : ComponentActivity() {
     private var sharingGame:String?=null
@@ -105,9 +106,14 @@ open class MainActivity : ComponentActivity() {
 
     private val driverPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        runCatching { GpuDriverManager.import(this, uri) }
-            .onSuccess { message(getString(R.string.driver_imported, it.name)) }
-            .onFailure { message(getString(R.string.driver_import_failed, it.message ?: getString(R.string.try_again))) }
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { runCatching { GpuDriverManager.import(this@MainActivity, uri) } }
+                .onSuccess {
+                    GpuDriverManager.importRevision.intValue++
+                    message(getString(R.string.driver_imported, it.name))
+                }
+                .onFailure { message(getString(R.string.driver_import_failed, it.message ?: getString(R.string.try_again))) }
+        }
     }
 }
 

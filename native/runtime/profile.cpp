@@ -123,11 +123,18 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                         try {
                         auto get_parcelable=env->GetMethodID(bundle_type,"getParcelable","(Ljava/lang/String;)Landroid/os/Parcelable;");
                         auto pfd_type=env->FindClass("android/os/ParcelFileDescriptor");
-                        auto get_fd=pfd_type?env->GetMethodID(pfd_type,"getFd","()I"):nullptr;
+                        auto detach_fd=pfd_type?env->GetMethodID(pfd_type,"detachFd","()I"):nullptr;
                         auto parcel=get_parcelable?env->CallObjectMethod(reply,get_parcelable,env->NewStringUTF("vulkan_driver_fd")):nullptr;
-                        if(!parcel || !get_fd || env->ExceptionCheck()) { if(env->ExceptionCheck()) env->ExceptionClear(); return; }
-                        const int source=env->CallIntMethod(parcel,get_fd);
-                        if(source<0 || env->ExceptionCheck()) { if(env->ExceptionCheck()) env->ExceptionClear(); return; }
+                        if(!parcel || !detach_fd || env->ExceptionCheck()) { if(env->ExceptionCheck()) env->ExceptionClear(); return; }
+                        auto get_string=env->GetMethodID(bundle_type,"getString","(Ljava/lang/String;)Ljava/lang/String;");
+                        auto version=static_cast<jstring>(env->CallObjectMethod(reply,get_string,env->NewStringUTF("vulkan_driver_api")));
+                        std::string api="1.3.0";
+                        if(version && !env->ExceptionCheck()) {
+                            if(const char *chars=env->GetStringUTFChars(version,nullptr)) {
+                                api=chars;
+                                env->ReleaseStringUTFChars(version,chars);
+                            }
+                        }
                         auto files_method=env->GetMethodID(type,"getFilesDir","()Ljava/io/File;");
                         auto file=files_method?env->CallObjectMethod(context,files_method):nullptr;
                         auto file_type=file?env->GetObjectClass(file):nullptr;
@@ -141,7 +148,8 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                         std::filesystem::create_directories(directory);
                         const std::string library=directory+"/libvulkan_freedreno.so";
                         const std::string icd=directory+"/icd.json";
-                        const int input=dup(source);
+                        const int input=env->CallIntMethod(parcel,detach_fd);
+                        if(input<0 || env->ExceptionCheck()) { if(env->ExceptionCheck()) env->ExceptionClear(); return; }
                         const int output=open(library.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0700);
                         if(input<0 || output<0) { if(input>=0) close(input); if(output>=0) close(output); return; }
                         std::array<unsigned char,65536> buffer{};
@@ -161,12 +169,12 @@ extern "C" void pocketxr_load_profile(const xrt_instance_info *info) {
                            header[18]!=0xb7 || header[19]!=0) ok=false;
                         if(!ok) { std::error_code ignored; std::filesystem::remove(library,ignored); return; }
                         std::ofstream descriptor(icd,std::ios::trunc);
-                        descriptor<<"{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\""<<library<<"\",\"api_version\":\"1.4.370\"}}\n";
+                        descriptor<<"{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\""<<library<<"\",\"api_version\":\""<<api<<"\"}}\n";
                         descriptor.close();
                         if(!descriptor) return;
                         setenv("VK_ICD_FILENAMES",icd.c_str(),1);
                         setenv("VK_DRIVER_FILES",icd.c_str(),1);
-                        __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","Using imported Vulkan driver");
+                        __android_log_print(ANDROID_LOG_INFO,"PocketXRProfile","Imported Vulkan ICD staged for the loader");
                         } catch (const std::exception &error) {
                             __android_log_print(ANDROID_LOG_WARN,"PocketXRProfile","Imported Vulkan driver unavailable: %s",error.what());
                         }

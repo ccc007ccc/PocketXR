@@ -48,6 +48,7 @@ public:
     bool begin_frame(int index, const Views &views);
     void encoded(const PocketXRCodecPacket &packet);
     bool haptic(int hand, int64_t duration_ns, float frequency, float amplitude);
+    void notification(std::string message);
     bool speaker(std::span<const uint8_t> pcm,int64_t timestamp_ns);
     bool microphone(bool enabled);
     unsigned take_keyframe_request();

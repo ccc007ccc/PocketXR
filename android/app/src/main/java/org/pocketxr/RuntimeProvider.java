@@ -53,6 +53,10 @@ public final class RuntimeProvider extends ContentProvider {
             Bundle reply=StreamProfiles.read(getContext(),caller);
             int saved=reply.getInt("phone_preview");
             reply.putInt("phone_preview",PreviewTrial.sample(getContext(),caller,arg,extras,saved));
+            if ("pocketxr".equals(arg)) {
+                byte[] notification = NotificationRelayService.take(getContext(), caller, android.os.Binder.getCallingUid());
+                if (notification != null) reply.putByteArray("phone_notification", notification);
+            }
             return reply;
         }
         if("session_status".equals(method)) return session(caller);
@@ -68,14 +72,14 @@ public final class RuntimeProvider extends ContentProvider {
         // The runtime executes in the game's process. Do not expose a path
         // inside PocketXR's private data directory. Pass a read-only FD and
         // let native code copy it into the game's own private directory.
-        String driver = profile.getString("vulkan_driver", "");
-        profile.remove("vulkan_driver");
-        if (!driver.isEmpty()) {
+        GpuDriver driver = GpuDriverManager.INSTANCE.selected(getContext());
+        if (driver != null) {
             try {
                 profile.putParcelable("vulkan_driver_fd", ParcelFileDescriptor.open(
-                        new java.io.File(driver), ParcelFileDescriptor.MODE_READ_ONLY));
-            } catch (Exception ignored) {
-                // The system driver remains the safe fallback.
+                        driver.getLibrary(), ParcelFileDescriptor.MODE_READ_ONLY));
+                profile.putString("vulkan_driver_api", driver.getApi());
+            } catch (java.io.FileNotFoundException ignored) {
+                // The system driver remains available when the imported file is missing.
             }
         }
         return profile;
