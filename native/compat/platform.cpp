@@ -323,7 +323,7 @@ struct Platform {
         for(auto read:pocketxr::rpc::reads)
             if(read.route!=pocketxr::rpc::Route::identity) service(read.name,read.model);
         for(auto name:pocketxr::assets::reads)
-            service(name,name.ends_with("GetList") ? "AssetDetailsArray" : "AssetDetails");
+            service(name,pocketxr::assets::model_for(name));
         std::map<std::string_view,hle::Handler> handlers;
         for (const auto &entry : exports()) handlers.emplace(entry.name,entry.handler);
         // Games can ask before Android supplies a Context. Borrow by value so

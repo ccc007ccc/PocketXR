@@ -98,6 +98,12 @@ static void asset_reads(const std::filesystem::path &root) {
     assert(read("ovr_AssetFile_StatusByName",{{std::string("unknown")}}).error.code==ErrorCode::not_entitled);
     assert(read("ovr_AssetFile_StatusById",{{Id{123456}}}).model.kind=="AssetDetails");
     assert(read("ovr_AssetFile_Status",{{Id{UINT64_MAX}}}).model.kind=="AssetDetails");
+    for(auto name:assets::reads) {
+        auto result=read(name, name=="ovr_AssetFile_GetList" || name=="ovr_LanguagePack_GetCurrent"
+            ? RequestArgs{} : RequestArgs{{Id{123456}}});
+        if(std::ranges::find(assets::implemented_reads,name)==std::end(assets::implemented_reads))
+            assert(result.error.code==ErrorCode::unsupported);
+    }
     assert(read("ovr_AssetFile_DeleteById",{{Id{123456}}}).error.code==ErrorCode::unsupported);
     std::cout<<"Asset pages, file checks, language selection and read-only selectors passed offline\n";
 }

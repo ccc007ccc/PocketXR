@@ -125,14 +125,36 @@ inline sdk::Model details(const Asset &file,const fs::path &root) {
     return result;
 }
 
-inline constexpr std::string_view reads[]={"ovr_AssetFile_GetList","ovr_AssetFile_Status",
-    "ovr_AssetFile_StatusById","ovr_AssetFile_StatusByName","ovr_LanguagePack_GetCurrent"};
+// Register the complete asset request family even while the phone-side
+// controller does not expose the asynchronous launcher queue.  Returning a
+// stable SDK error is safer than leaving an entry point unregistered, which
+// would make the HLE layer return a null handle with no result model.
+inline constexpr std::string_view reads[]={
+    "ovr_AssetFile_GetList","ovr_AssetFile_Status","ovr_AssetFile_StatusById",
+    "ovr_AssetFile_StatusByName","ovr_AssetFile_Download","ovr_AssetFile_DownloadById",
+    "ovr_AssetFile_DownloadByName","ovr_AssetFile_DownloadCancel",
+    "ovr_AssetFile_DownloadCancelById","ovr_AssetFile_DownloadCancelByName",
+    "ovr_AssetFile_Delete","ovr_AssetFile_DeleteById","ovr_AssetFile_DeleteByName",
+    "ovr_LanguagePack_GetCurrent","ovr_LanguagePack_SetCurrent"};
+inline constexpr std::string_view implemented_reads[]={
+    "ovr_AssetFile_GetList","ovr_AssetFile_Status","ovr_AssetFile_StatusById",
+    "ovr_AssetFile_StatusByName","ovr_LanguagePack_GetCurrent"};
+
+inline constexpr std::string_view model_for(std::string_view name) {
+    if(name=="ovr_AssetFile_GetList") return "AssetDetailsArray";
+    if(name.contains("Status") || name=="ovr_LanguagePack_GetCurrent") return "AssetDetails";
+    if(name.contains("DownloadCancel")) return "AssetFileDownloadCancelResult";
+    if(name.contains("Delete")) return "AssetFileDeleteResult";
+    return "AssetFileDownloadResult";
+}
 
 inline sdk::Result read(const std::vector<Asset> &files,const fs::path &root,std::string_view name,
                         const sdk::RequestArgs &args,std::string_view locale) {
     using enum sdk::ErrorCode;
     if(args.error) return {args.error};
-    if(std::ranges::find(reads,name)==std::end(reads)) return {sdk::failure(unsupported)};
+    if(std::ranges::find(reads,name)==std::end(reads) ||
+       std::ranges::find(implemented_reads,name)==std::end(implemented_reads))
+        return {sdk::failure(unsupported)};
     const bool list=name=="ovr_AssetFile_GetList", current=name=="ovr_LanguagePack_GetCurrent";
     if(args.values.size()!=(list || current ? 0u : 1u)) return {sdk::failure(invalid_argument)};
     std::error_code ec;
