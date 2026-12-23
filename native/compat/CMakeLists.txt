@@ -116,7 +116,8 @@ add_library(venture_platform_loader SHARED platform.cpp "${platform_helpers}"
     "${V}/src/android_game/platform/memory.cpp" microphone.cpp
     "${rt}/hle/ovrplatform/hle.cpp" "${platform_session}"
     "${rt}/hle/ovrplatform/model.cpp" "${rt}/hle/ovrplatform/request_args.cpp"
-    "${rt}/hle/ovrplatform/identity_iap.cpp" "${rt}/hle/ovrplatform/social.cpp")
+    "${rt}/hle/ovrplatform/identity_iap.cpp" "${rt}/hle/ovrplatform/social.cpp"
+    "${rt}/hle/ovrplatform/emulated.cpp" platform_http_stubs.cpp)
 set_target_properties(venture_platform_loader PROPERTIES OUTPUT_NAME ovrplatformloader
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_compile_definitions(venture_platform_loader PRIVATE VENTURE_PLATFORM_NATIVE_HOST)

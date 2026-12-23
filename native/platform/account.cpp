@@ -124,7 +124,7 @@ Json sdk_request(const Json &query,const sdk::AppIdentity &app,const std::string
     const auto operation=str(query,"operation");
     const bool assets=operation=="assets" && !fixed;
     auto *read=operation=="read" ? pocketxr::rpc::lookup(str(query,"method")) : nullptr;
-    if(operation!="prepare" && operation!="entitlement" && operation!="logged_in_user" &&
+    if(operation!="prepare" && operation!="entitlement" && operation!="logged_in_user" && operation!="graph" &&
        operation!="access_token" && operation!="user_proof" && operation!="heartbeat" && !read && !assets)
         return encode_error(sdk::failure(sdk::ErrorCode::unsupported));
     if(assets && !pocketxr::assets::valid_offset(field(query,"offset")))
@@ -148,12 +148,35 @@ Json sdk_request(const Json &query,const sdk::AppIdentity &app,const std::string
         try { args=pocketxr::rpc::decode_args(*read,field(query,"args"),client.pages); }
         catch(...) { return encode_error(sdk::failure(sdk::ErrorCode::invalid_argument)); }
     }
-    if(operation=="entitlement" || ((!fixed || read) && std::chrono::steady_clock::now()>=client.entitled_until)) {
+    if(operation=="entitlement" || operation=="graph" || ((!fixed || read) && std::chrono::steady_clock::now()>=client.entitled_until)) {
         client.entitled_until={};
         auto proof=current.entitlement({});
         if(proof.error) return encode_error(proof.error);
         client.entitled_until=std::chrono::steady_clock::now()+std::chrono::minutes(1);
         if(operation=="entitlement") return result(proof);
+    }
+    if(operation=="graph") {
+        const auto endpoint=str(query,"endpoint");
+        const auto next=str(query,"next_url");
+        const auto &values=field(query,"parameters");
+        if(endpoint.empty() || endpoint.size()>128 || (!next.empty() && next.size()>8192) ||
+           !values.is_array() || values.size()>64)
+            return encode_error(sdk::failure(sdk::ErrorCode::invalid_argument));
+        sdk::HttpRequest request;
+        request.endpoint=endpoint; request.next_url=next;
+        request.retry_reads=query.value("retry_reads",true);
+        try {
+            for(const auto &item:values) {
+                if(!item.is_array() || item.size()!=2 || !item[0].is_string() || !item[1].is_string())
+                    return encode_error(sdk::failure(sdk::ErrorCode::invalid_argument));
+                request.parameters.emplace_back(item[0].get<std::string>(),item[1].get<std::string>());
+            }
+            auto response=current.graph_request(std::move(request),{});
+            auto reply=encode_error(response.error);
+            reply["status"]=response.status;
+            if(!response.error) reply["body"]=response.body;
+            return reply;
+        } catch(...) { return encode_error(sdk::failure(sdk::ErrorCode::invalid_response)); }
     }
     if(assets) return catalog();
     if(read) {

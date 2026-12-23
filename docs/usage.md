@@ -36,7 +36,7 @@ The experimental label indicates eligibility for testing. Startup, audio, sign-i
 
 Generic account services require an installation verified and registered through the PocketXR owned-game Store workflow and a matching signed-in account. Manual installs and headset imports receive no automatic account access. VRChat keeps its dedicated version checks. After SDK initialization, apps can query their installed version and local CloudStorage2 save directory. PocketXR does not sync saves to the cloud.
 
-Development builds register required base assets during Store installation. Existing installations from an older PocketXR build are reconciled when selected, after the current Store build, version and signer are checked. Games can query the resource list, file status and installed pack for the current language. In-game downloads, deletion, language-pack switching and paid add-ons remain unsupported.
+Development builds register required base assets during Store installation. Existing installations from an older PocketXR build are reconciled when selected, after the current Store build, version and signer are checked. Games can query the resource list, file status, installed language pack, local CloudStorage and Venture-style device-side room, party and matchmaking states. In-game downloads, deletion, language-pack switching and paid add-ons remain unsupported.
 
 ## Importing a Quest game
 

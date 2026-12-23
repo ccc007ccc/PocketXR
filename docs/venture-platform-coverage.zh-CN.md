@@ -6,14 +6,14 @@
 
 | 功能组 | Venture 请求数 | PocketXR 当前证据 | 状态 |
 | --- | ---: | --- | --- |
-| Platform 总请求 | 240 | 固定版本导出表与 Android ABI 已接入。缺少处理器的请求会返回空句柄并记录一次警告。 | 大部分只有符号 |
+| Platform 总请求 | 240 | 固定版本导出表与 Android ABI 已接入。Session 现在接入 Venture 的本地 emulated handlers、social/progression handlers、CloudStorage 和账号 Broker 图请求路由。资源异步队列仍单独限制。 | 入口全部接入，按服务组区分本地语义、在线账号语义和明确不支持 |
 | 身份、商品与购买读取 | 7 个 IAP 请求，另有用户身份接口 | 24 个受限读取入口通过离线回归，Java 与原生请求共享会话。 | 模拟服务已测，真实账号服务待测 |
-| 好友、目的地与邀请读取 | 30 个 User 请求及社交入口 | 现有只读 RPC 覆盖好友、目的地及可邀请用户查询。 | 离线测试已过 |
-| 排行榜与成就读取 | 9 个 Leaderboard 请求、9 个 Achievements 请求 | 现有只读 RPC 覆盖所登记的 24 个读取入口。写入与解锁不在只读 RPC 中。 | 离线测试已过 |
+| 好友、目的地与邀请读取 | 30 个 User 请求及社交入口 | Venture 社交处理器已注册，在线请求经账号 Broker 的受限 Graph 路由。 | 离线测试已过，真实社交账号结果待测 |
+| 排行榜与成就读取 | 9 个 Leaderboard 请求、9 个 Achievements 请求 | 读取、分页、写入和解锁处理器已注册。在线请求经账号 Broker，写入仍受已登记账号和应用身份保护。 | 解析和错误码离线通过，真实写入待测 |
 | 资源和语言包 | 13 个 AssetFile 请求、2 个 LanguagePack 请求 | 15 个入口均已注册。列表、状态、按 ID/名称查询和当前语言包已实现，其余入口返回稳定的 `unsupported` 结果，等待手机队列接入。 | 5 个读取入口已测，10 个操作明确不支持 |
-| 应用生命周期与启动参数 | 3 个 ApplicationLifecycle 请求，另有 GroupPresence 和 Application 启动接口 | 普通启动信息与 Java 初始化已测。邀请、深层链接、会话启动参数尚未贯通游戏启动器。 | 部分本地行为 |
-| 云存档 | CloudStorage2 本地目录入口 | 已返回游戏本地目录。CloudStorage 云端读写未实现。 | 本地路径已测 |
-| 其他服务 | 其余请求包括房间、匹配、挑战、直播、设备等 | 逐项尚未盘点与验证。 | 未覆盖 |
+| 应用生命周期与启动参数 | 3 个 ApplicationLifecycle 请求，另有 GroupPresence 和 Application 启动接口 | Venture Session 本地生命周期、GroupPresence 状态和启动详情处理器已接入。跨应用启动仍按 PocketXR 安全边界处理。 | 本地语义已接入，深层链接现场验收待测 |
+| 云存档 | CloudStorage2 与 CloudStorage v1 | CloudStorage v1 使用游戏外部文件目录持久化。CloudStorage2 返回同一安全目录。 | 离线和本地路径已测 |
+| 其他服务 | 房间、派对、匹配、挑战、UserDataStore、系统对话、直播、设备和 NetSync | Venture 本地 emulated handlers 已接入，网络和真实头显服务缺失时返回设备侧定义的空状态或本地结果。 | 处理器已接入，逐项行为回归待补 |
 
 ## 资源接口逐项状态
 
@@ -27,7 +27,7 @@
 | `ovr_LanguagePack_GetCurrent` | 选择并返回已安装的当前语言包 | 已实现。完整标签优先于主语言标签 |
 | `ovr_LanguagePack_SetCurrent` | 下载或选定语言包，完成后保存语言状态 | 已注册，当前返回 `unsupported` |
 
-Venture 的 `AssetService` 可复用的部分是模型、参数校验、别名映射、进度字段、结果语义和语言匹配规则。它的下载执行器依赖 Venture `Manager`、启动器 Binder/IPC、安装目录计划文件、OBB 同步和应用内购买授权。PocketXR 没有这些同名组件，不能直接链接该服务。实现下载前，需定义 PocketXR 游戏进程到控制台队列的受限 Binder 操作，并确认 SDK 请求线程可以等待或返回 Venture 兼容的异步通知；需要同步 Android OBB 可见目录与 APK 资源清单。未完成这些工作前，下载、取消、删除和语言切换应明确报不支持。
+Venture 的 `AssetService` 可复用的部分是模型、参数校验、别名映射、进度字段、结果语义和语言匹配规则。它的下载执行器依赖 Venture `Manager`、启动器 Binder/IPC、安装目录计划文件、OBB 同步和应用内购买授权。PocketXR 目前仍未把游戏进程资源请求接入商店队列，因此下载、取消、删除和语言切换继续返回明确的 `unsupported`，避免伪装成和 Venture 相同的交付能力。
 
 ## 下一组工作顺序
 

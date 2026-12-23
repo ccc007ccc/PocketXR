@@ -17,6 +17,9 @@
 #include "android_game/platform/microphone.h"
 #include "cpu/native_entry.h"
 #include "hle/ovrplatform/hle.h"
+#include "hle/ovrplatform/emulated.h"
+#include "hle/ovrplatform/progression.h"
+#include "hle/ovrplatform/session.h"
 #include "java/natives/horizon_bridge.h"
 #include "../platform/asset_catalog.h"
 
@@ -38,6 +41,12 @@ std::mutex context_mutex;
 JavaVM *java_vm=nullptr;
 jobject application=nullptr;
 std::string game_locale;
+Session *local_session=nullptr;
+bool local_storage_registered=false;
+bool local_handlers_registered=false;
+
+void register_local_storage();
+void register_local_handlers();
 
 jobject object_method(JNIEnv *env,jobject owner,const char *name,const char *signature) {
     if(!owner || env->ExceptionCheck()) return nullptr;
@@ -76,12 +85,16 @@ void remember_application(JNIEnv *env,jobject owner) {
     auto app=method ? env->CallObjectMethod(owner,method) : nullptr;
     if(app && !env->ExceptionCheck()) {
         auto locale=read_locale(env,app);
-        std::lock_guard lock(context_mutex);
-        if(!application && !env->ExceptionCheck()) {
-            application=env->NewGlobalRef(app);
-            java_vm=vm;
-            game_locale=std::move(locale);
+        {
+            std::lock_guard lock(context_mutex);
+            if(!application && !env->ExceptionCheck()) {
+                application=env->NewGlobalRef(app);
+                java_vm=vm;
+                game_locale=std::move(locale);
+            }
         }
+        register_local_handlers();
+        register_local_storage();
     }
     if(env->ExceptionCheck()) env->ExceptionClear();
     if(app) {
@@ -270,6 +283,20 @@ class PhoneProvider final : public Provider {
         }
         return result;
     }
+    HttpResponse graph_request(HttpRequest request,std::stop_token stop) override {
+        Json parameters=Json::array();
+        for(const auto &[key,value]:request.parameters) parameters.push_back(Json::array({key,value}));
+        auto reply=call("graph",{{"endpoint",request.endpoint},{"parameters",std::move(parameters)},
+            {"next_url",request.next_url},{"retry_reads",request.retry_reads}});
+        if(stop.stop_requested()) return {0,{},failure(ErrorCode::cancelled)};
+        auto error=pocketxr::rpc::decode_error(reply);
+        if(error) return {reply.value("status",0),{},std::move(error)};
+        auto status=reply.value("status",0);
+        auto body=reply.value("body",std::string{});
+        if(status<100 || status>599 || body.size()>1024*1024)
+            return {0,{},failure(ErrorCode::invalid_response)};
+        return {status,std::move(body),{}};
+    }
 public:
     void declare_app_id(std::string_view id) override { std::lock_guard lock(mutex); app_id=id; }
     Error prepare() override { return pocketxr::rpc::decode_error(call("prepare")); }
@@ -313,6 +340,7 @@ struct Platform {
         [](Handle address) { std::free(reinterpret_cast<void *>(address)); }}};
     std::vector<hle::FunctionInfo> functions;
     Platform() {
+        local_session=&session;
         session.register_handler("ovr_Application_GetVersion",{local_version,"ApplicationVersion"});
         session.register_handler("ovr_CloudStorage2_GetUserDirectoryPath",{local_directory,"String"});
         auto service=[&](std::string_view name,std::string_view model) {
@@ -347,6 +375,44 @@ struct Platform {
     }
 };
 Platform &platform() { static Platform instance; return instance; }
+
+void register_local_storage() {
+    {
+        std::lock_guard lock(context_mutex);
+        if(local_storage_registered || !local_session || !application) return;
+    }
+    const auto root=game_directory(false);
+    if(!root.is_absolute()) return;
+    const auto cloud=root/"cloud/data";
+    std::error_code error;
+    std::filesystem::create_directories(cloud,error);
+    if(error) return;
+    std::lock_guard lock(context_mutex);
+    if(local_storage_registered || !local_session) return;
+    venture::ovrplatform::register_cloud_storage_handler(*local_session,cloud.string(),cloud);
+    local_storage_registered=true;
+}
+
+void register_local_handlers() {
+    Session *session_ptr=nullptr;
+    {
+        std::lock_guard lock(context_mutex);
+        if(local_handlers_registered || !local_session || !application) return;
+        session_ptr=local_session;
+    }
+    const auto root=game_directory(false);
+    if(!root.is_absolute()) return;
+    const auto state=root/"platform-state";
+    std::error_code error;
+    std::filesystem::create_directories(state,error);
+    if(error) return;
+    std::lock_guard lock(context_mutex);
+    if(local_handlers_registered || !session_ptr) return;
+    venture::ovrplatform::register_emulated_handlers(*session_ptr, AppIdentity{}, state);
+    venture::ovrplatform::register_progression_handlers(*session_ptr, {
+        true, true, true, true, true});
+    local_handlers_registered=true;
+}
 
 std::uint32_t dispatch(NativeContext &context) noexcept {
     const auto id=context.x[16];
