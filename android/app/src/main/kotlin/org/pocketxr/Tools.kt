@@ -98,7 +98,7 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
                 }
             }
     }
-    HorizontalDivider()
+    NotificationSettings()
     val driverRevision = GpuDriverManager.importRevision.intValue
     val drivers = remember(driverRevision) { GpuDriverManager.list(context) }
     var selectedDriver by remember(driverRevision) { mutableStateOf(GpuDriverManager.selected(context)?.id) }

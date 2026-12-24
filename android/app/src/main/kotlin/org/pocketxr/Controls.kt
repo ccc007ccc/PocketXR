@@ -72,11 +72,11 @@ private fun TimingHint(timing:Timing) {
 }
 
 @Composable
-internal fun Tune(title:String, value:Int, unit:String, range:IntRange, step:Int=1, timing:Timing, change:(Int)->Unit) {
+internal fun Tune(title:String, value:Int, unit:String, range:IntRange, step:Int=1, timing:Timing?=null, change:(Int)->Unit) {
     Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Label(title)
-            TimingHint(timing)
+            if (timing != null) TimingHint(timing)
         }
         Text("$value$unit",color=Iris,fontSize=18.sp,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Monospace)
     }
@@ -102,7 +102,7 @@ internal fun Toggle(title:String, hint:String, checked:Boolean, change:(Boolean)
 }
 
 @Composable
-private fun Link(title:String, detail:String, icon:ImageVector, click:()->Unit) {
+internal fun Link(title:String, detail:String, icon:ImageVector, click:()->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=Hit).focusLine().clickable(onClick=click).padding(vertical=11.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         Icon(icon,null,Modifier.size(21.dp),tint=Muted)

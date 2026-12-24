@@ -14,3 +14,10 @@ for test in notification resolution foveation auto_bitrate wake_margin link_qual
     "${CXX:-c++}" -std=c++23 -Wall -Wextra -Werror "tools/android/test_$test.cpp" -o "$tmp/$test"
     "$tmp/$test"
 done
+# The receiver build caches the same GLM and OpenXR headers used on Quest.
+archives=.cache/receiver/archives
+if test -f "$archives/glm-src/glm/glm.hpp" && test -f "$archives/openxr_loader-src/include/openxr/openxr.h"; then
+    "${CXX:-c++}" -std=c++23 -Wall -Wextra -Werror -isystem "$archives/glm-src" \
+        -isystem "$archives/openxr_loader-src/include" tools/android/test_notification_blur.cpp -o "$tmp/notification-blur"
+    "$tmp/notification-blur"
+fi

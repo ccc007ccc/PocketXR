@@ -26,7 +26,10 @@ If distant text looks soft, keep the game at 150%, choose **Phone**, turn off th
 
 **To check gestures**, rest your thumb on the stick or a face button, then lift it. For bare hands, enable hand tracking on Quest and in the receiver, put the controllers down and hold your hands in view. Gestures and hand tracking depend on game support.
 
-**To mirror notifications**, open **Settings → Phone notifications**, grant Android notification access and enable mirroring for the selected game. Only enable this for a game you trust. Its process relays titles, text and icons. Update both apps to v0.7.0 for notification cards. Older receivers get short text previews.
+**To mirror notifications**, open **Settings → Phone notifications**, grant Android notification access and enable mirroring for the selected game. Only enable this for a game you trust. Its process relays the notifications you allow. Update the phone and Quest to v0.7.1, then restart the game from PocketXR.
+
+- Under **Manage notification apps**, choose **Blocklist** to exclude selected apps or **Allowlist** to receive only their notifications. The lists are saved separately. An empty allowlist blocks everything. Search by app or package name, then select individual apps or all results. If Android hides an app, enter its full package name.
+- Under **Notification appearance**, adjust size (60–120%), background opacity (10–100%), blur and display time (1–10 seconds). The defaults are 80% size, 50% opacity, medium blur and three seconds. The Quest GPU blurs the game behind the card. Turn off **Show message text** or **Show app icon** to keep that data on the phone. Titles still pass through the game. Tap **Save** to apply the changes to new notifications.
 
 **To update PocketXR**, install the new direct launch build signed with the same key. PocketXR automatically refreshes the bundled adapters for the supported VRChat build with direct launch enabled. It keeps the original backup and defers changes while the game is running. Some phones block the update broadcast. To use the new libraries on the first run, tap **Launch** in PocketXR. Starting from the game icon may use the previous libraries once. PocketXR checks again when the game process exits.
 

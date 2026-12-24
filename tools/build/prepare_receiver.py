@@ -160,39 +160,12 @@ menu=re.sub(r'^.*(?:const .*kill_apps|settings_item.*settings_page::(?:video|str
 menu=between(menu,'case stream_tab::applications:\n\t\t\tImGui::SetCursorPos', '\n\t}\n\n\tImGui::PopStyleVar(2);',
              'case stream_tab::applications:\n\t\tcase stream_tab::application_launcher:\n\t\t\tnext_gui_status = stream_tab::stats;\n\t\t\tbreak;')
 menu=menu.replace('network_session->send_control(from_headset::get_running_applications{});\n\t\t\tImGui::OpenPopup','ImGui::OpenPopup')
-# A notification is an unframed, non-interactive quad. The settings overlay
-# and regular WiVRn status toasts retain their normal style and behavior.
-menu=replace_once(menu,'bool is_urgent = false;', '''bool is_urgent = false;
-    bool card = false;
-    std::shared_ptr<const std::string> payload;''')
+# A card that arrived after the frame snapshot waits for the next projection.
+# Keep the text preview for a failed layout and the standard WiVRn status toasts.
 menu=replace_once(menu,'is_urgent = (*toast)->is_urgent;', '''{
+            if ((*toast)->notification && !notification.failed((*toast)->notification)) return;
             is_urgent = (*toast)->is_urgent;
-            payload = (*toast)->notification;
         }''')
-menu=replace_once(menu,'float delay = is_urgent ?', 'float delay = payload ? 4.0f : is_urgent ?')
-menu=replace_once(menu,'toast->reset();','toast->reset();\n\t\t\tnotification.reset(*imgui_ctx);')
-menu=replace_once(menu,'// Lock the GUI position', '''if (payload)
-    {
-        card = notification.prepare(*imgui_ctx, payload);
-        if (notification.pending()) return;
-    }
-    else notification.reset(*imgui_ctx);
-
-    // Lock the GUI position''')
-menu=replace_once(menu,'ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {8, 8});\n\t\tImGui::Begin("Compact view", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize);',
-                  '''if (card)
-        {
-            ImGui::SetNextWindowSize(notification.extent());
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-            ImGui::Begin("##phone-notification", nullptr, ImGuiWindowFlags_NoDecoration |
-                ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
-        }
-        else
-        {
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {8, 8});
-            ImGui::Begin("Compact view", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize);
-        }''')
-menu=replace_once(menu,'\t\t\tgui_toasts();','\t\t\tif (card) notification.draw(); else gui_toasts();')
 write('client/scenes/stream_gui.cpp',menu)
 patch('client/scenes/app_launcher.cpp', ('on the PC.', 'on the phone.'))
 po='locale/zh_CN/wivrn.po'
@@ -217,7 +190,7 @@ patch('client/scenes/stream.h',
       ('void gui_bitrate_settings(float predicted_display_period);',''),
       ('#include "render/imgui_impl.h"', '#include "render/imgui_impl.h"\n#include "notification_overlay.h"'),
       ('ImTextureID wivrn_logo = 0;', 'pocketxr::NotificationOverlay notification;\n\tImTextureID wivrn_logo = 0;'),
-      ('bool is_urgent = false;', 'bool is_urgent = false;\n\t\tstd::shared_ptr<const std::string> notification;'),
+      ('bool is_urgent = false;', 'bool is_urgent = false;\n\t\tpocketxr::NotificationOverlay::Payload notification;'),
       # Destroy the Vulkan image views before their OpenXR swapchain.
       ('\tstd::optional<stream_defoveator> defoveator;\n',''),
       ('\txr::swapchain swapchain;', '\txr::swapchain swapchain;\n\tstd::unique_ptr<stream_defoveator> defoveator;'),
@@ -225,6 +198,7 @@ patch('client/scenes/stream.h',
 write('common/notification.h',(root/'native/notification.h').read_text())
 write('client/java/NotificationCard.java',(root/'receiver/NotificationCard.java').read_text())
 write('client/scenes/notification_overlay.h',(root/'receiver/notification_overlay.h').read_text())
+write('client/scenes/notification_blur.h',(root/'receiver/notification_blur.h').read_text())
 patch('client/java/MainActivity.java', ('\tstatic\n\t{', '''    public byte[] renderNotification(byte[] payload) {
         return NotificationCard.render(payload);
     }
@@ -234,8 +208,15 @@ patch('client/java/MainActivity.java', ('\tstatic\n\t{', '''    public byte[] re
 # Retain replaced textures until the last command buffer referencing them has completed.
 patch('client/render/imgui_impl.h',
       ('vk::raii::Fence fence = nullptr;', 'vk::raii::Fence fence = nullptr;\n\t\tstd::vector<ImTextureID> retired;'),
+      ('load_texture(const std::span<const std::byte> & bytes, const std::string & name = "");',
+       'load_texture(const std::span<const std::byte> & bytes, const std::string & name = "", bool premultiply = true);'),
       ('~imgui_context();', '~imgui_context();\n\tvoid retire_texture(ImTextureID id) { get_command_buffer().retired.push_back(id); }'))
-patch('client/render/imgui_impl.cpp', ('device.resetFences(*fence);', '''for (auto id : get_command_buffer().retired) free_texture(id);
+patch('client/render/imgui_impl.cpp',
+      # ImGui already multiplies straight PNG colors by the source alpha.
+      ('imgui_textures::load_texture(const std::span<const std::byte> & bytes, const std::string & name)',
+       'imgui_textures::load_texture(const std::span<const std::byte> & bytes, const std::string & name, bool premultiply)'),
+      ('true /* premultiply alpha */', 'premultiply'),
+      ('device.resetFences(*fence);', '''for (auto id : get_command_buffer().retired) free_texture(id);
     get_command_buffer().retired.clear();
     device.resetFences(*fence);'''))
 patch('client/scenes/stream_network.cpp',
@@ -245,7 +226,8 @@ patch('client/scenes/stream_network.cpp',
                 const auto fields = pocketxr::parse_notification(message.msg);
                 if (!fields) break;
                 auto &card = toast->emplace(fields->preview(), false);
-                card.notification = std::make_shared<const std::string>(std::move(message.msg));
+                card.notification = std::make_shared<const pocketxr::NotificationMessage>(
+                    std::move(message.msg), fields->style, instance.now());
             }
             else toast->emplace(message.msg, message.kind == to_headset::server_message::kind::toast_urgent);'''))
 stream = (upstream/'client/scenes/stream.cpp').read_text()
@@ -256,7 +238,7 @@ stream = stream[:start] + (root/'receiver/stream_frame.cpp.inc').read_text() + s
 stream = replace_once(stream, '#include "stream.h"', '#include "stream.h"\n#include "stereo_frames.h"\n#include "notification.h"')
 stream = replace_once(stream, 'info.hand_tracking = config.check_feature(feature::hand_tracking);',
                       'info.variant = pocketxr::notification_variant;\n\t\tinfo.hand_tracking = config.check_feature(feature::hand_tracking);')
-stream = replace_once(stream, '\timgui_ctx.reset();', '\tif (imgui_ctx) notification.reset(*imgui_ctx);\n\timgui_ctx.reset();')
+stream = replace_once(stream, '\timgui_ctx.reset();', '\tnotification.reset();\n\timgui_ctx.reset();')
 for hand in ('left','right'):
     line = '{"/user/hand/'+hand+'/input/thumb_meta/proximity_meta",'
     stream = replace_once(stream, line, '{"/user/hand/'+hand+'/input/thumb_fb/proximity_fb",device_id::'+hand.upper()+'_THUMB_PROXIMITY},\n\t'+line)
@@ -349,7 +331,38 @@ stream=between(stream,'network_session->send_control(from_headset::get_applicati
 stream=between(stream,'if (config.codec)', 'return info;', 'info.supported_codecs = decoder::supported_codecs();\n\t\t')
 stream=stream.replace('next_gui_status = stream_tab::applications;', 'next_gui_status = stream_tab::stats;')
 stream=stream.replace(' * config.resolution_scale;', ';').replace('auto scale = config.get_stream_scale();','constexpr float scale = 1.f;')
+stream = replace_once(stream, 'const bool reuse = pocketxr::reuse_projection(',
+                      (root/'receiver/stream_notification.cpp.inc').read_text() +
+                      '    const bool reuse = !was_blurred && !notification.blurred() && pocketxr::reuse_projection(')
+stream = replace_once(stream, 'defoveator->defoveate(command_buffer,', '''for (size_t i = 0; i < view_count; ++i)
+            images[i].notification = notification.backdrop(pose[i], fov[i], extents[i]);
+        defoveator->defoveate(command_buffer,''')
+stream = replace_once(stream, 'draw_gui(frame_state.predictedDisplayTime, frame_state.predictedDisplayPeriod);', '''if (notification.visible())
+        {
+            const auto &layer = notification.layer();
+            add_quad_layer(layer.layerFlags, layer.space, layer.eyeVisibility, layer.subImage, layer.pose, layer.size);
+            if (card_alpha < 1 && composition_layer_color_scale_bias_supported)
+                set_color_scale_bias({card_alpha, card_alpha, card_alpha, card_alpha}, {});
+        }
+        else if (!card || notification.failed(card))
+            draw_gui(frame_state.predictedDisplayTime, frame_state.predictedDisplayPeriod);''')
 write('client/scenes/stream.cpp',stream)
+
+# Each eye samples its own decoder image in the existing reprojection pass.
+patch('client/scenes/stream_defoveator.h',
+      ('#include "vk/allocation.h"', '#include "vk/allocation.h"\n#include "notification_blur.h"'),
+      ('vk::ImageLayout layout_a;', 'vk::ImageLayout layout_a;\n\t\tpocketxr::NotificationBlur notification{};'))
+patch('client/scenes/stream_defoveator.cpp',
+      ('std::array<float, 4> bias;\n};', 'std::array<float, 4> bias;\n\tpocketxr::NotificationBlur notification;\n};\nstatic_assert(sizeof(vert_pc) == 128);'),
+      ('.bias = bias,', '.bias = bias,\n\t\t        .notification = input.notification,'))
+patch('client/shaders/reprojection.glsl',
+      ('vec4 bias;', 'vec4 bias;\n\tvec4 card_x, card_y, card_w, card_shape;'),
+      ('float sRGB_to_linear(float x)', (root/'receiver/notification_blur.glsl.inc').read_text() +
+       '\nfloat sRGB_to_linear(float x)'),
+      ('if (do_srgb)', '''if (card_shape.z > 0.0)
+        outColor.rgb = notification_backdrop(outColor.rgb);
+
+    if (do_srgb)'''))
 
 patch('client/decoder/android/android_decoder.cpp',
       ('#include <android/hardware_buffer.h>', '#include <android/hardware_buffer.h>\n#include <android/api-level.h>'),

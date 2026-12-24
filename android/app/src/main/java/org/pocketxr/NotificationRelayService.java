@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package org.pocketxr;
 
 import android.app.Notification;
@@ -7,6 +8,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.service.notification.NotificationListenerService;
@@ -16,6 +18,9 @@ import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /** Mirrors new notifications through the runtime's existing session broker. */
 public final class NotificationRelayService extends NotificationListenerService {
@@ -24,8 +29,12 @@ public final class NotificationRelayService extends NotificationListenerService 
     private static final String UID = "uid";
     private static final int NO_WRAP = Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING;
     private static final LinkedHashMap<String, String> recent = new LinkedHashMap<>();
+    // Only the newest card matters. Drawable loading and PNG compression never
+    // hold up the notification callback or the game's Binder polling thread.
+    private static final ThreadPoolExecutor icons = new ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
     private static byte[] pending;
-    private static long postedAt;
+    private static long postedAt, generation;
 
     public static boolean isEnabled(Context context) {
         return context.getSystemService(NotificationManager.class).isNotificationListenerAccessGranted(
@@ -56,10 +65,25 @@ public final class NotificationRelayService extends NotificationListenerService 
         } else {
             editor.clear();
         }
-        pending = null;
-        recent.clear();
+        clearPending();
         editor.apply();
         return allowed;
+    }
+
+    static synchronized void saveOptions(Context context, NotificationOptions options) {
+        options.store(context);
+        clearPending();
+    }
+
+    private static synchronized void clearPending() {
+        ++generation;
+        icons.getQueue().clear();
+        pending = null;
+        recent.clear();
+    }
+
+    @Override public void onListenerDisconnected() {
+        clearPending();
     }
 
     static synchronized byte[] take(Context context, String game, int uid) {
@@ -69,22 +93,56 @@ public final class NotificationRelayService extends NotificationListenerService 
         return isEnabled(context) && SystemClock.elapsedRealtime() - postedAt < 3500 ? result : null;
     }
 
-    private String icon(StatusBarNotification status) {
+    private static String png(Drawable drawable) {
+        if (drawable == null) return "";
+        Bitmap bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
         try {
-            var smallIcon = status.getNotification().getSmallIcon();
-            if (smallIcon == null) return "";
-            Drawable drawable = smallIcon.loadDrawable(this);
-            if (drawable == null) return "";
-            int size = 64;
-            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            drawable.setBounds(0, 0, size, size);
+            drawable.setBounds(0, 0, 64, 64);
             drawable.draw(new Canvas(bitmap));
+            // A few apps provide a transparent placeholder as their small icon.
+            int[] pixels = new int[64 * 64];
+            bitmap.getPixels(pixels, 0, 64, 0, 0, 64, 64);
+            boolean visible = false;
+            for (int pixel : pixels) {
+                if ((pixel >>> 24) >= 32) {
+                    visible = true;
+                    break;
+                }
+            }
+            if (!visible) return "";
             ByteArrayOutputStream output = new ByteArrayOutputStream();
-            return bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            return bitmap.compress(Bitmap.CompressFormat.PNG, 100, output) && output.size() <= 18432
                     ? Base64.encodeToString(output.toByteArray(), NO_WRAP) : "";
-        } catch (Exception ignored) {
-            return "";
+        } finally {
+            bitmap.recycle();
         }
+    }
+
+    static String icon(Context context, String pkg, Notification notification) {
+        var manager = context.getPackageManager();
+        // Some apps override the application icon on the launcher activity.
+        try {
+            var launch = manager.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                var drawable = manager.getActivityIcon(launch);
+                if (Build.VERSION.SDK_INT < 30 || !manager.isDefaultApplicationIcon(drawable)) {
+                    String image = png(drawable);
+                    if (!image.isEmpty()) return image;
+                }
+            }
+        } catch (Exception ignored) { }
+        try {
+            var drawable = manager.getApplicationIcon(pkg);
+            if (Build.VERSION.SDK_INT < 30 || !manager.isDefaultApplicationIcon(drawable)) {
+                String image = png(drawable);
+                if (!image.isEmpty()) return image;
+            }
+        } catch (Exception ignored) { }
+        try {
+            var small = notification.getSmallIcon();
+            if (small != null) return png(small.loadDrawable(context));
+        } catch (Exception ignored) { }
+        return "";
     }
 
     private static String clean(CharSequence value, int maxLength) {
@@ -94,29 +152,51 @@ public final class NotificationRelayService extends NotificationListenerService 
         return length <= maxLength ? text : text.substring(0, text.offsetByCodePoints(0, maxLength - 1)) + "…";
     }
 
+    static String content(String pkg, Notification notification, NotificationOptions options) {
+        if (!options.accepts(pkg) || notification == null || notification.visibility == Notification.VISIBILITY_SECRET ||
+                (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return null;
+        Bundle extras = notification.extras;
+        if (extras == null) return null;
+        String title = clean(extras.getCharSequence(Notification.EXTRA_TITLE), 96);
+        String body = options.getStyle().getShowBody() ? clean(extras.getCharSequence(Notification.EXTRA_TEXT), 256) : "";
+        if (title.isEmpty() && body.isEmpty() && (options.getStyle().getShowBody() ||
+                !extras.containsKey(Notification.EXTRA_TEXT))) return null;
+        return (title.isEmpty() ? pkg : title) + '\t' + body;
+    }
+
+    static byte[] encode(Context context, String pkg, Notification notification, String content, NotificationStyle style) {
+        String image = style.getShowIcon() ? icon(context, pkg, notification) : "";
+        String message = "PXN2\t" + pkg + '\t' + content + '\t' + image + '\t' + style.getScale() + '\t' +
+                style.getOpacity() + '\t' + style.getBlur() + '\t' + style.getSeconds() + '\t' +
+                (style.getShowIcon() ? "1" : "0");
+        return message.getBytes(StandardCharsets.UTF_8);
+    }
+
     @Override public void onNotificationPosted(StatusBarNotification status) {
         if (status == null || getPackageName().equals(status.getPackageName())) return;
         var prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String game = prefs.getString(GAME, "");
         Bundle session = RuntimeProvider.session(game);
         if (session == null || !"pocketxr".equals(session.getString("backend"))) return;
+        String pkg = status.getPackageName();
         Notification notification = status.getNotification();
-        if (notification == null || notification.visibility == Notification.VISIBILITY_SECRET ||
-                (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
-        Bundle extras = notification.extras;
-        String title = clean(extras == null ? null : extras.getCharSequence(Notification.EXTRA_TITLE), 96);
-        String text = clean(extras == null ? null : extras.getCharSequence(Notification.EXTRA_TEXT), 256);
-        if (title.isEmpty() && text.isEmpty()) return;
-        String content = title + '\n' + text;
         String key = status.getKey();
         synchronized (NotificationRelayService.class) {
-            if (!game.equals(prefs.getString(GAME, "")) || content.equals(recent.get(key))) return;
+            if (!game.equals(prefs.getString(GAME, ""))) return;
+            var options = NotificationOptions.read(this);
+            String content = content(pkg, notification, options);
+            if (content == null || content.equals(recent.get(key))) return;
             recent.put(key, content);
             if (recent.size() > 64) recent.remove(recent.keySet().iterator().next());
-            String message = "PXN1\t" + status.getPackageName() + '\t' +
-                    (title.isEmpty() ? status.getPackageName() : title) + '\t' + text + '\t' + icon(status);
-            pending = message.getBytes(StandardCharsets.UTF_8);
+            long id = ++generation;
+            pending = null;
             postedAt = SystemClock.elapsedRealtime();
+            icons.execute(() -> {
+                byte[] message = encode(getApplicationContext(), pkg, notification, content, options.getStyle());
+                synchronized (NotificationRelayService.class) {
+                    if (id == generation) pending = message;
+                }
+            });
         }
     }
 }

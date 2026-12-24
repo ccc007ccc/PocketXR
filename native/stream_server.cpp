@@ -542,13 +542,12 @@ public:
     }
     void notification(std::string message) {
         if (!pocketxr_client || !healthy()) return;
-        auto notification=pocketxr::parse_notification(message);
+        auto notification=pocketxr::notification_for_receiver(std::move(message),info.variant);
         if(!notification) return;
-        if(info.variant!=pocketxr::notification_variant) message=notification->preview();
         try {
             control.send(wivrn::to_headset::server_message{
                 .kind = wivrn::to_headset::server_message::kind::toast_urgent,
-                .msg = std::move(message)});
+                .msg = std::move(*notification)});
         } catch (const std::exception &error) { fail("Notification",error); }
     }
     bool speaker(std::span<const uint8_t> pcm,int64_t timestamp) {
@@ -884,9 +883,14 @@ int main(int argc,char** argv) {
             PocketXRCodecHooks hooks;
             hooks.begin_frame=[&](int frame) {
                 if (check_receiver && frame==72)
-                    session.notification("PXN1\torg.test\t周末骑行 🚲\t明天九点在东门集合，记得带上头盔和水。\t");
+                    // A synthetic blue and orange 64 px chat icon.
+                    session.notification("PXN2\torg.test\t周末骑行 🚲\t明天九点在东门集合，记得带上头盔和水。\t"
+                        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAgMAAADXB5lNAAAADFBMVEUAAAA4bfb_ihL___8JfFUsAAAAYkl"
+                        "EQVR4nGMMZUAFTAyjAngFWBgYGFbBeWGDx2HECoQ1fItgCGsgTgsLSvoIxaKCcRUDA0LR6sHmW3wCLAwM"
+                        "DKtZAxhWo6n4j67lDbrAATSB3-i2fEAT-H8ATeAPZU4fLAIAGiIQJPDOOPsAAAAASUVORK5CYII"
+                        "\t80\t50\t2\t3\t1");
                 if (check_receiver && frame==288)
-                    session.notification("PXN1\torg.test\tPocketXR · 100%\t通知显示测试完成。\t");
+                    session.notification("PXN2\torg.test\tPocketXR · 100%\t\t\t60\t30\t0\t1\t0");
                 return session.begin_frame(frame);
             };
             hooks.encoded=[&](const PocketXRCodecPacket& packet){session.encoded(packet);};

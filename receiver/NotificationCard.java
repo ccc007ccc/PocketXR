@@ -7,8 +7,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -22,16 +20,16 @@ import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
-/** Render once on the headset, using Android font fallback and line breaking. */
+/** Render the foreground once. The headset fragment shader samples the game separately. */
 final class NotificationCard {
-    private static final int WIDTH = 640, LEFT = 106, TEXT_WIDTH = WIDTH - LEFT - 28;
+    private static final int WIDTH = 640, RADIUS = 26;
 
-    private static StaticLayout lines(String text, boolean heading) {
+    private static StaticLayout lines(String text, boolean heading, int width) {
         TextPaint style = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        style.setColor(heading ? Color.WHITE : 0xffc6d4e6);
+        style.setColor(heading ? Color.WHITE : 0xffe2edf9);
         style.setTextSize(heading ? 30 : 25);
         style.setTypeface(Typeface.create(heading ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
-        return StaticLayout.Builder.obtain(text, 0, text.length(), style, TEXT_WIDTH)
+        return StaticLayout.Builder.obtain(text, 0, text.length(), style, width)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false)
                 .setEllipsize(TextUtils.TruncateAt.END).setMaxLines(heading ? 1 : 2)
                 .setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE).build();
@@ -51,44 +49,62 @@ final class NotificationCard {
         }
     }
 
+    private static void drawIcon(Canvas canvas, Paint paint, float y, String data) {
+        Bitmap image = icon(data);
+        if (image != null) {
+            // Preserve the original RGB and alpha, including adaptive launcher icons.
+            canvas.drawBitmap(image, 22, y - 32, paint);
+            image.recycle();
+            return;
+        }
+        paint.setColor(0xff8ff4e5);
+        canvas.drawRoundRect(32, y - 18, 76, y + 13, 9, 9, paint);
+        canvas.drawCircle(41, y + 14, 5, paint);
+        paint.setColor(0xff193548);
+        for (int x = 43; x <= 65; x += 11) canvas.drawCircle(x, y - 2, 3, paint);
+    }
+
     static byte[] render(byte[] payload) {
         String[] fields = new String(payload, StandardCharsets.UTF_8).split("\t", -1);
-        if (fields.length != 5 || !"PXN1".equals(fields[0]) || fields[2].isEmpty()) return null;
-        StaticLayout title = lines(fields[2], true);
-        StaticLayout body = fields[3].isEmpty() ? null : lines(fields[3], false);
-        int textHeight = title.getHeight() + (body == null ? 0 : 6 + body.getHeight());
-        int height = Math.max(108, textHeight + 42);
+        boolean styled = "PXN2".equals(fields[0]);
+        if (styled) {
+            if (fields.length != 10) return null;
+        } else if (fields.length != 5 || !"PXN1".equals(fields[0])) return null;
+        if (fields[2].isEmpty()) return null;
+        int opacity;
+        try {
+            opacity = styled ? Integer.parseInt(fields[6]) : 50;
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+        if (opacity < 10 || opacity > 100) return null;
+        boolean showIcon = !styled || "1".equals(fields[9]);
+        int left = showIcon ? 104 : 26;
+        int textWidth = WIDTH - left - 26;
+        StaticLayout title = lines(fields[2], true, textWidth);
+        StaticLayout body = fields[3].isEmpty() ? null : lines(fields[3], false, textWidth);
+        int textHeight = title.getHeight() + (body == null ? 0 : 5 + body.getHeight());
+        int height = Math.max(showIcon ? 100 : 74, textHeight + 36);
         Bitmap card = Bitmap.createBitmap(WIDTH, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(card);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         RectF bounds = new RectF(1, 1, WIDTH - 1, height - 1);
-        paint.setShader(new LinearGradient(0, 0, WIDTH, height, 0xfa192d41, 0xfa101627, Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(bounds, 28, 28, paint);
+        int alpha = (opacity * 255 + 50) / 100 << 24;
+        paint.setShader(new LinearGradient(0, 0, WIDTH, height,
+                alpha | 0x142639, alpha | 0x0c1426, Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(bounds, RADIUS, RADIUS, paint);
         paint.setShader(null);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(2);
-        paint.setColor(0x5e95cde3);
-        canvas.drawRoundRect(bounds, 28, 28, paint);
+        paint.setColor(0x32d4ecff);
+        canvas.drawRoundRect(bounds, RADIUS, RADIUS, paint);
         paint.setStyle(Paint.Style.FILL);
-        float y = height / 2f;
-        paint.setColor(0xff244858);
-        canvas.drawRoundRect(23, y - 32, 87, y + 32, 19, 19, paint);
-        Bitmap icon = icon(fields[4]);
-        if (icon != null) {
-            paint.setColorFilter(new PorterDuffColorFilter(0xff8ff4e5, PorterDuff.Mode.SRC_IN));
-            canvas.drawBitmap(icon, null, new RectF(35, y - 20, 75, y + 20), paint);
-            icon.recycle();
-        } else {
-            paint.setColor(0xff8ff4e5);
-            canvas.drawRoundRect(37, y - 15, 73, y + 10, 8, 8, paint);
-            canvas.drawCircle(44, y + 11, 4, paint);
-            paint.setColor(0xff244858);
-            for (int x = 46; x <= 64; x += 9) canvas.drawCircle(x, y - 2, 2.4f, paint);
-        }
-        canvas.translate(LEFT, (height - textHeight) / 2f);
+        paint.setColor(Color.WHITE);
+        if (showIcon) drawIcon(canvas, paint, height / 2f, fields[4]);
+        canvas.translate(left, (height - textHeight) / 2f);
         title.draw(canvas);
         if (body != null) {
-            canvas.translate(0, title.getHeight() + 6);
+            canvas.translate(0, title.getHeight() + 5);
             body.draw(canvas);
         }
         ByteArrayOutputStream png = new ByteArrayOutputStream();

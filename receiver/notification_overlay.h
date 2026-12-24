@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "application.h"
+#include "notification.h"
+#include "notification_blur.h"
 #include "render/imgui_impl.h"
 #include <chrono>
 #include <future>
@@ -9,15 +11,24 @@
 #include <vector>
 
 namespace pocketxr {
+struct NotificationMessage {
+    std::string bytes;
+    NotificationStyle style;
+    XrTime received;
+};
+
 // At most one layout task runs. Superseded cards never reach the GPU. The
 // native activity outlives the stream, whose future joins before destruction.
 class NotificationOverlay {
-    using Payload=std::shared_ptr<const std::string>;
+public:
+    using Payload=std::shared_ptr<const NotificationMessage>;
+private:
     using Image=std::vector<std::byte>;
     std::future<Image> job;
     Payload rendering, displayed;
-    ImTextureID texture=0;
-    ImVec2 size{};
+    XrSwapchainSubImage image{};
+    XrCompositionLayerQuad quad{};
+    float fade=0;
 
     static Image render(ANativeActivity *activity,Payload payload) {
         JNIEnv *env=nullptr;
@@ -34,49 +45,66 @@ class NotificationOverlay {
         if(!cls) return {};
         auto method=env->GetMethodID(cls,"renderNotification","([B)[B");
         if(!method) return {};
-        auto bytes=env->NewByteArray(payload->size());
+        auto &data=payload->bytes;
+        auto bytes=env->NewByteArray(data.size());
         if(!bytes) return {};
-        env->SetByteArrayRegion(bytes,0,payload->size(),reinterpret_cast<const jbyte *>(payload->data()));
+        env->SetByteArrayRegion(bytes,0,data.size(),reinterpret_cast<const jbyte *>(data.data()));
         if(env->ExceptionCheck()) return {};
         auto png=static_cast<jbyteArray>(env->CallObjectMethod(activity->clazz,method,bytes));
         if(env->ExceptionCheck() || !png) return {};
         const auto length=env->GetArrayLength(png);
         if(length<24 || length>1024*1024) return {};
-        Image image(length);
-        env->GetByteArrayRegion(png,0,length,reinterpret_cast<jbyte *>(image.data()));
+        Image result(length);
+        env->GetByteArrayRegion(png,0,length,reinterpret_cast<jbyte *>(result.data()));
         if(env->ExceptionCheck()) return {};
-        return image;
+        return result;
     }
-public:
-    void reset(imgui_context &ctx) {
-        if(texture) ctx.retire_texture(texture);
-        texture=0;
+
+    // The GUI is hidden while a card owns this swapchain. Submit the same
+    // released subimage until it changes instead of redrawing it every frame.
+    static XrSwapchainSubImage upload(imgui_context &ctx,const Image &png,XrTime time) {
+        if(png.empty()) return {};
+        const auto dimension=[&](size_t index) {
+            uint32_t n=0;
+            for(size_t i=index;i<index+4;++i) n=(n<<8)|std::to_integer<unsigned>(png[i]);
+            return n;
+        };
+        const auto w=dimension(16),h=dimension(20);
+        if(!w || !h || w>1024 || h>512) return {};
+        const ImVec2 size{float(w),float(h)};
+        auto texture=ctx.load_texture(std::span<const std::byte>(png),"",false);
+        if(!texture) return {};
+        ctx.set_controllers_enabled(false);
+        ctx.new_frame(time);
+        ImGui::SetNextWindowPos(ctx.layers()[0].vp_center(),ImGuiCond_Always,{0.5f,0.5f});
+        ImGui::SetNextWindowSize(size);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+        ImGui::Begin("##phone-notification",nullptr,ImGuiWindowFlags_NoDecoration |
+            ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::Image(texture,size);
+        ImGui::End();
+        ImGui::PopStyleVar();
+        auto layers=ctx.end_frame();
+        ctx.retire_texture(texture);
+        for(auto &[_,layer]:layers) {
+            auto extent=layer.subImage.imageRect.extent;
+            if(extent.width==int(w) && extent.height==int(h)) return layer.subImage;
+        }
+        return {};
+    }
+
+    void replace(imgui_context &ctx,const Payload &current,XrTime time) {
+        image={};
         displayed.reset();
-    }
-    // Called by the render thread once per visible toast frame.
-    bool prepare(imgui_context &ctx,const Payload &current) {
-        if(current==displayed) return texture!=0;
-        reset(ctx);
-        if(!current) return false;
         try {
             if(job.valid()) {
-                if(job.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return false;
-                auto image=job.get();
+                if(job.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+                auto png=job.get();
                 if(rendering==current) {
                     rendering.reset();
                     displayed=current;
-                    if(image.empty()) return false;
-                    // Width and height from the locally generated PNG's IHDR.
-                    const auto dimension=[&](size_t index) {
-                        uint32_t n=0;
-                        for(size_t i=index;i<index+4;++i) n=(n<<8)|std::to_integer<unsigned>(image[i]);
-                        return n;
-                    };
-                    const auto w=dimension(16),h=dimension(20);
-                    if(!w || !h || w>1024 || h>512) return false;
-                    size={float(w),float(h)};
-                    texture=ctx.load_texture(std::span<const std::byte>(image));
-                    return texture!=0;
+                    image=upload(ctx,png,time);
+                    return;
                 }
             }
             rendering=current;
@@ -85,10 +113,51 @@ public:
             rendering.reset();
             displayed=current;
         }
-        return false;
     }
-    bool pending() const { return job.valid(); }
-    ImVec2 extent() const { return size; }
-    void draw() const { ImGui::Image(texture,size); }
+
+public:
+    void reset() {
+        displayed.reset();
+        rendering.reset();
+        image={};
+        quad={};
+    }
+    bool failed(const Payload &message) const { return message && displayed==message && !image.swapchain; }
+    bool visible() const { return quad.subImage.swapchain!=XR_NULL_HANDLE; }
+    bool blurred() const { return visible() && displayed->style.blur && displayed->style.opacity<100; }
+    const XrCompositionLayerQuad &layer() const { return quad; }
+
+    void prepare(imgui_context &ctx,const Payload &current,XrTime time,float alpha) {
+        if(!current) {
+            if(displayed || rendering) reset();
+            if(job.valid() && job.wait_for(std::chrono::seconds(0))==std::future_status::ready) job={};
+            return;
+        }
+        quad={};
+        if(current!=displayed) replace(ctx,current,time);
+        if(!image.swapchain) return;
+        const auto world=application::space(xr::spaces::world);
+        auto head=application::locate_controller(application::space(xr::spaces::view),world,time);
+        if(!head) return;
+        fade=alpha;
+        const auto q=head->second;
+        const auto p=head->first+q*glm::vec3(0,-0.4f,-1);
+        const auto &vp=ctx.layers()[0];
+        const float meters=vp.size.x/vp.vp_size.x*(current->style.scale/100.f);
+        quad={
+            .type=XR_TYPE_COMPOSITION_LAYER_QUAD,
+            .layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
+            .space=world,
+            .eyeVisibility=XR_EYE_VISIBILITY_BOTH,
+            .subImage=image,
+            .pose={{q.x,q.y,q.z,q.w},{p.x,p.y,p.z}},
+            .size={meters*image.imageRect.extent.width,meters*image.imageRect.extent.height}
+        };
+    }
+
+    NotificationBlur backdrop(const XrPosef &eye,const XrFovf &fov,XrExtent2Di extent) const {
+        if(!blurred()) return {};
+        return NotificationBlur::project(quad,eye,fov,extent,displayed->style.blur,fade);
+    }
 };
 }

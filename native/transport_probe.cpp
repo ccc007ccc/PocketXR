@@ -252,6 +252,11 @@ public:
         server.notification(sample);
         auto toast=take<wivrn::to_headset::server_message>();
         require(toast.msg==(cards?sample:"单车 🚲\n出发啦！"),"Notification format or UTF-8 mismatch");
+        const std::string styled="PXN2\torg.test\t标题 🏠\t\t\t60\t10\t3\t1\t0";
+        server.notification("PXN2\torg.test\tinvalid\t\t\t60\t10\t3\t999\t0");
+        server.notification(styled);
+        toast=take<wivrn::to_headset::server_message>();
+        require(toast.msg==(cards?styled:"标题 🏠"),"Styled notification negotiation failed");
         if(!cards) return;
         using Hand=wivrn::from_headset::hand_tracking;
         Hand hand{}; hand.hand=Hand::right; hand.production_timestamp=now_ns(); hand.timestamp=now_ns()+35'000'000;

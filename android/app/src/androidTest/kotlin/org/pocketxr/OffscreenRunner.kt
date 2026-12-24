@@ -24,6 +24,7 @@ import android.view.KeyEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import org.pocketxr.test.OffscreenSuite
 import org.pocketxr.ui.PocketTheme
@@ -33,7 +34,7 @@ class OffscreenRunner : OffscreenSuite() {
     private class TestContext(base: Context) : ContextWrapper(base) {
         override fun getSharedPreferences(name: String, mode: Int) =
             super.getSharedPreferences(when (name) {
-                "console", "stream_profiles", "picture_presets" -> "offscreen_$name"
+                "console", "stream_profiles", "picture_presets", "notification_options", "notification_relay" -> "offscreen_$name"
                 else -> name
             }, mode)
     }
@@ -144,6 +145,51 @@ class OffscreenRunner : OffscreenSuite() {
         }
     }
 
+    private fun notificationChecks() {
+        checkNotificationRules(targetContext)
+        val apps = listOf(NotificationApp("org.test.one", "单车骑行"), NotificationApp("org.test.two", "运动日历"),
+            NotificationApp("com.example.other", "周末旅行"))
+        val options = mutableStateOf(NotificationOptions())
+        display(384, 760, { PocketTheme { NotificationApps(options.value, apps) { options.value = it } } }) {
+            click("单车骑行")
+            await { !options.value.accepts("org.test.one") }
+            click("通知应用管理 · 白名单")
+            await { has("只看已选（0）") && !options.value.accepts("org.test.two") }
+            setText("org.test")
+            await { has("运动日历") && !has("周末旅行") }
+            click("全选结果")
+            await { has("只看已选（2）") && options.value.allowed == setOf("org.test.one", "org.test.two") }
+            shot("notification-apps")
+            click("取消全选")
+            setText("日历")
+            click("运动日历")
+            setText("org.test.hidden")
+            click("按包名添加")
+            await { options.value.allowed == setOf("org.test.two", "org.test.hidden") }
+            setText("")
+            click("通知应用管理 · 黑名单")
+            click("只看已选（1）")
+            await { has("单车骑行") && !has("运动日历") && options.value.blocked == setOf("org.test.one") }
+        }
+        val style = mutableStateOf(NotificationStyle())
+        display(390, 860, { PocketTheme { NotificationAppearance(style.value) { style.value = it } } }) {
+            shot("notification-style")
+            setProgress("弹窗大小", 65f)
+            setProgress("背景不透明度", 30f)
+            setProgress("显示时间", 7f)
+            click("背景模糊 · 高")
+            click("显示应用图标")
+            click("显示通知正文")
+            await { style.value == NotificationStyle(65, 30, 3, 7, false, false) }
+            click("恢复默认")
+            await { style.value == NotificationStyle() }
+        }
+        display(360, 740, { PocketTheme(true) { NotificationAppearance(style.value) {} } }, language = "en") {
+            await { has("Background blur") && has("Show message text") }
+            shot("notification-style-en")
+        }
+    }
+
     override fun exercise() {
         storeCheck?.let { mode ->
             when(mode) {
@@ -233,6 +279,7 @@ class OffscreenRunner : OffscreenSuite() {
             File(output,"setup.txt").writeText(result.name)
             return
         }
+        notificationChecks()
         checkQuestComponents(targetContext)
         checkQuestImport(targetContext)
         val imports=QuestImportModel(targetContext.applicationContext as android.app.Application)
