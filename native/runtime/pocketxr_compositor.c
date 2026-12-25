@@ -428,6 +428,7 @@ pocketxr_compositor_mark_frame(struct xrt_compositor *xc,
 
 	switch (point) {
 	case XRT_COMPOSITOR_FRAME_POINT_WOKE:
+		pocketxr_latch_woke(frame_id, when_ns);
 		u_pc_mark_point(c->upc, U_TIMING_POINT_WAKE_UP, frame_id, when_ns);
 		return XRT_SUCCESS;
 	default: assert(false);
@@ -442,10 +443,8 @@ pocketxr_compositor_begin_frame(struct xrt_compositor *xc, int64_t frame_id)
 	struct pocketxr_compositor *c = pocketxr_compositor(xc);
 	PXR_TRACE(c, "BEGIN_FRAME");
 
-	/*
-	 * No logic needed here for the null compositor, if using the null
-	 * compositor as a base for a new compositor put desired logic here.
-	 */
+	// Between timing broadcast and layer transfer, outside Monado's client lock.
+	pocketxr_latch_begin(frame_id);
 
 	return XRT_SUCCESS;
 }

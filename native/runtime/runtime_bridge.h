@@ -11,6 +11,8 @@ struct xrt_system_compositor;
 struct comp_layer_accum;
 struct u_pacing_app_factory;
 xrt_result_t pocketxr_pacing_create(struct u_pacing_app_factory **);
+void pocketxr_latch_woke(int64_t frame_id, int64_t when_ns);
+void pocketxr_latch_begin(int64_t frame_id);
 void pocketxr_note_app_delivery(void);
 
 // Offline poses are enabled only by the self-test, never by default.

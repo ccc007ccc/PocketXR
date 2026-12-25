@@ -61,12 +61,14 @@ struct SourceFrame {
     uint64_t generation=0;
     int64_t queued_ns=0;
     pocketxr::SelectedSource timing;
+    pocketxr::LatchSample latch;
     SourceFrame(const SourceFrame &)=delete;
     SourceFrame &operator=(const SourceFrame &)=delete;
     explicit SourceFrame(const comp_layer_accum &source) {
         generation=pocketxr_stream_generation();
         queued_ns=now_ns();
         timing=pocketxr::source_latch.take(source.data.frame_id);
+        latch=pocketxr::latch_trial.result(source.data.frame_id);
         layers.data=source.data;
         size_t count=0;
         auto hold=[&](xrt_swapchain *chain,uint32_t index) {
@@ -155,7 +157,7 @@ class Renderer {
     bool source_regressed = false;
     uint64_t stream_generation = 0;
     std::string directory, summary_directory;
-    std::ofstream journal;
+    std::ofstream journal, latch_journal;
     bool failed = false;
     PocketXRVideoLayout layout=PocketXRVideoLayout::IndependentEyes;
     int eye_width=0,eye_height=0,refresh_hz=0,bitrate_mbps=0,rejected_mbps=0;
@@ -379,6 +381,8 @@ public:
     }
     void close_encoder(bool disconnected=false) {
         if(!encoder) return;
+        // A new stream must submit its own projection before a repeat is eligible.
+        pocketxr::last_trial_projection.store(0,std::memory_order_relaxed);
         bool success=encoder->finish(disconnected);auto stats=encoder->statistics();encoders_completed&=success;
         std::ostringstream result;
         result<<"{\"backend\":\""<<backend_name<<"\",\"layout\":\""
@@ -553,6 +557,15 @@ public:
         }
         if(!offline && (frame.generation!=stream_generation || !pocketxr_stream_connected())) return;
         const auto single=projection && layers.layer_count==1 ? projection->data.timestamp : 0;
+        if(frame.latch.period && !directory.empty()) {
+            // Log before coalescing, including repeats where the candidate missed.
+            if(!latch_journal.is_open()) latch_journal.open(directory+"/latch-trial.jsonl");
+            latch_journal << "{\"system\":" << layers.data.frame_id << ",\"display_ns\":" << layers.data.display_time_ns
+                          << ",\"period_ns\":" << frame.latch.period << ",\"trial\":" << frame.latch.trial
+                          << ",\"candidate\":" << frame.latch.candidate << ",\"selected\":" << frame.timing.app.id
+                          << ",\"wait_ns\":" << frame.latch.wait << "}\n";
+            require(static_cast<bool>(latch_journal),"Cannot write latch trial journal");
+        }
         const auto output=pocketxr_phone_output();
         if(producer && (output.window || (layers.layer_count && (!projection || layers.layer_count!=1)))) {
             local_only=true;
@@ -683,6 +696,7 @@ public:
         });
         fence.wait(*encoder);
         last_single_projection=layers.layer_count==0 ? -1 : single;
+        if(frame.latch.period) pocketxr::last_trial_projection.store(single,std::memory_order_relaxed);
         last_submission_ns=now;
         const auto left_swap=encoder->swap_wait_ns(0);
         const auto right_swap=layout==PocketXRVideoLayout::SideBySide ? 0 : encoder->swap_wait_ns(1);
