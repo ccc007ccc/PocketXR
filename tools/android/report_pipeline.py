@@ -193,7 +193,9 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
                 raise ValueError('Ambiguous eye feedback for one prediction')
     slots = trace_rows(trace)
     matched, first, unique = {}, set(), {}
-    by_policy = defaultdict(lambda: dict(slots=0, period_ns=0, sources=0, post_decode=[], total=[]))
+    policy_metrics = ('without_network', 'network', 'post_decode', 'total')
+    by_policy = defaultdict(lambda: dict(slots=0, period_ns=0, sources=0,
+                                         **{key: [] for key in policy_metrics}))
     stages = defaultdict(list)
     incomplete = 0
     for t, eyes in sorted(displays.items()):
@@ -220,23 +222,33 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         start = min(x['encode_begin'] for x in eyes.values())
         if not start or not all(x['received_from_decoder'] for x in eyes.values()):
             raise ValueError('Missing encoding or decoder time')
-        marks = [start, last['encode_end'], last['send_begin'], last['received_last_packet'],
-                 last['received_from_decoder'], last['blitted'], t]
-        for key, a, b in zip(('encode', 'send_queue', 'network', 'decode', 'ready_to_blit', 'prediction'),
-                             marks[:-1], marks[1:], strict=True):
-            stages[key].append(b-a)
+        # Keep the same critical eye across all stages. Sum local spans on
+        # each observation before computing percentiles. The transfer can
+        # still affect which eye finishes last and the phase of the next blit.
+        send, received_at = last['send_begin'], last['received_last_packet']
+        decoded_at = last['received_from_decoder']
+        sample = dict(post_decode=t-decoded_at, total=t-start,
+                      ready_to_blit=last['blitted']-decoded_at, prediction=t-last['blitted'])
+        if start <= last['encode_end'] <= send:
+            sample.update(encode=last['encode_end']-start, send_queue=send-last['encode_end'])
+        if 0 < received_at <= decoded_at:
+            sample['decode'] = decoded_at-received_at
+        if 'encode' in sample and 'decode' in sample:
+            sample.update(phone_to_send=send-start, headset_to_prediction=t-received_at,
+                          without_network=(send-start)+(t-received_at), network=received_at-send)
+        for key, duration in sample.items():
+            stages[key].append(duration)
         # The receiver also timestamps incomplete pictures when abandoning
         # them. Only split the network interval for a complete first display.
         arrival = last.get('received_first_packet', 0)
         if 0 < arrival <= last['received_last_packet'] and last['send_begin'] > 0:
             stages['send_to_first_packet'].append(arrival-last['send_begin'])
             stages['first_to_last_packet'].append(last['received_last_packet']-arrival)
-        stages['post_decode'].append(t-last['received_from_decoder'])
-        stages['total'].append(t-start)
         if t in slots:
             group['sources'] += int(bool(new_source))
-            for key in ('post_decode', 'total'):
-                group[key].append(stages[key][-1])
+            for key in policy_metrics:
+                if key in sample:
+                    group[key].append(sample[key])
     # Use only contiguous stretches. Never bridge a black/loading interval
     # or a different synchronization mode in an interleaved capture.
     points = sorted(keep)
@@ -263,7 +275,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         group['source_fps'] = round(group['sources']*1e9/period, 3) if period > 0 else None
         group['first_pairs_under_50ms'] = sum(t < 50_000_000 for t in group['total'])
         group['selection'] = selection_timing([x for x in matched.values() if x['policy'] == policy])
-        for key in ('post_decode', 'total'):
+        for key in policy_metrics:
             group[key+'_ms'] = describe(group.pop(key))
     result.update(received_pairs=len(received[0] & received[1]), decoded_pairs=len(decoded[0] & decoded[1]),
                   delivery=delivery_by_frame_type(packets, keep, reported, received, decoded, first),

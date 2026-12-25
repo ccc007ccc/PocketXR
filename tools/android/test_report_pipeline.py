@@ -9,6 +9,54 @@ from report_pipeline import (delivery_by_frame_type, receiver_timing, selection_
 
 
 class PipelineReport(unittest.TestCase):
+    def test_without_network_uses_local_spans_of_each_first_pair(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            ms = 1_000_000
+            feedback, trace = [], []
+            # The critical eye alternates. The first two pairs have the
+            # same local cost despite a 40 ms difference in transport.
+            for frame, (network, headset) in enumerate([(10, 10), (50, 10), (5, 28)]):
+                start = (frame+1)*100
+                received = start+10+network
+                prediction = (received+headset)*ms
+                for eye in (0, 1):
+                    early = int(eye != frame % 2)
+                    feedback.append(dict(frame=frame, eye=eye, encode_begin=(start+1-early)*ms,
+                                         encode_end=(start+8-early)*ms, send_begin=(start+10-early)*ms,
+                                         received_last_packet=(received-2*early)*ms,
+                                         received_from_decoder=(received+4-early)*ms,
+                                         blitted=(received+5)*ms, predicted_display_time=prediction))
+                trace.append(f'xr {prediction} 10000000 {frame} 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n')
+            for eye in (0, 1):
+                (root / f'eye-{eye}-packets.jsonl').write_text(''.join(
+                    json.dumps(dict(frame=i, pts_us=i*100000))+'\n' for i in range(3)))
+            (root / 'compositor-frames.jsonl').write_text('')
+            path = root / 'trace.txt'
+            path.write_text(''.join(trace))
+
+            def report():
+                (root / 'feedback-run.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in feedback))
+                return summarize(root, path)
+
+            result = report()
+            stages = result['first_pair_ms']
+            self.assertEqual(stages['phone_to_send']['mean'], 10)
+            self.assertEqual(stages['headset_to_prediction']['mean'], 16)
+            self.assertEqual(stages['without_network']['mean'], 26)
+            self.assertEqual(stages['without_network']['p95'], 20)
+            self.assertEqual(stages['total']['p95']-stages['network']['p95'], 33)
+            self.assertEqual(result['by_policy'][0]['without_network_ms'], stages['without_network'])
+            self.assertEqual(result['by_policy'][0]['network_ms'], stages['network'])
+            # Keep the display in the total but never reuse a previous
+            # pair's local timing when either endpoint is unavailable.
+            feedback[3]['received_last_packet'] = 0
+            feedback[4]['send_begin'] = 0
+            result = report()
+            self.assertEqual(result['first_pairs'], 3)
+            self.assertEqual(result['first_pair_ms']['without_network']['count'], 1)
+            self.assertEqual(result['by_policy'][0]['without_network_ms']['count'], 1)
+
     def test_traffic_requires_two_confirmed_eyes(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -92,6 +140,8 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['received_pairs'], 3)
             self.assertEqual(result['decoded_pairs'], 2)
             self.assertEqual(result['first_pairs'], 2)
+            self.assertEqual(result['first_pair_ms']['without_network']['count'], 2)
+            self.assertEqual(result['by_policy'][1]['without_network_ms']['count'], 1)
             self.assertEqual(result['first_pairs_under_50ms'], 1)
             self.assertEqual(result['first_pair_ms']['send_to_first_packet']['count'], 1)
             self.assertEqual(result['first_pair_ms']['send_to_first_packet']['mean'], 1)
