@@ -201,10 +201,16 @@ class Renderer {
         auto [entry, inserted] = textures.emplace(key, Texture{name, image, target, buffer, frames,format});
         (void)inserted; return entry->second;
     }
+    static bool needs_gamma(xrt_swapchain *sc, const Texture &tex) {
+        // Native AHardwareBuffer imports can expose an sRGB swapchain as a
+        // plain RGBA texture. Avoid applying sRGB twice in either shader.
+        const auto format=reinterpret_cast<struct comp_swapchain *>(sc)->vkic.info.format;
+        const bool srgb=format==VK_FORMAT_R8G8B8A8_SRGB || format==VK_FORMAT_B8G8R8A8_SRGB;
+        return !srgb || tex.format==GL_SRGB8_ALPHA8;
+    }
     void draw_image(xrt_swapchain *sc, const xrt_sub_image &sub, const xrt_layer_data &data,
                     const std::array<float, 16> &corners, const xrt_layer_projection_view_data *view=nullptr) {
         auto &tex = texture(sc, sub.image_index);
-        auto *native = reinterpret_cast<struct comp_swapchain *>(sc);
         const bool array=tex.target==GL_TEXTURE_2D_ARRAY;
         auto &p = programs[(view ? 2 : 0) + int(array)];
         if(!p.id) p=program(array,true);
@@ -248,13 +254,7 @@ class Renderer {
         // Native layer conventions are Vulkan's. Our compositor samples through GLES.
         glUniform1f(p.flip, data.flip_y ? 0.f : 1.f);
         if (p.slice >= 0) glUniform1f(p.slice, static_cast<float>(sub.array_index));
-        // Native AHardwareBuffer imports can expose an sRGB swapchain as a
-        // plain RGBA texture. In that case sampling already returns encoded
-        // RGB: encoding it again raises midtones and washes out the image.
-        const bool encoded_source=native->vkic.info.format==VK_FORMAT_R8G8B8A8_SRGB ||
-                                  native->vkic.info.format==VK_FORMAT_B8G8R8A8_SRGB;
-        const bool decoded_sample=tex.format==GL_SRGB8_ALPHA8;
-        glUniform1f(p.gamma, !encoded_source || decoded_sample ? 1.f : 0.f);
+        glUniform1f(p.gamma,needs_gamma(sc,tex) ? 1.f : 0.f);
         bool alpha = data.flags & XRT_LAYER_COMPOSITION_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         glUniform1f(p.use_alpha, alpha ? 1.f : 0.f);
         // These fields are zeroed when the optional color-scale extension is
@@ -604,11 +604,31 @@ public:
                 return;
             }
         } else encoder->submit(static_cast<int>(frames), [&](int eye) {
+            bool direct=false;
+            auto *nv12=v4l2 ? static_cast<pocketxr::V4L2VideoEncoder *>(encoder.get()) : nullptr;
+            if(nv12 && nv12->accepts_projection() && !output.window && projection && layers.layer_count==1) {
+                const auto &data=projection->data;
+                const auto &sub=(data.type==XRT_LAYER_PROJECTION ? data.proj.v[eye] : data.depth.v[eye]).sub;
+                auto *sc=projection->sc_array[eye];
+                auto &tex=texture(sc,sub.image_index);
+                const auto &r=sub.norm_rect;
+                pocketxr::V4L2VideoEncoder::Projection input{
+                    .texture=tex.name, .slice=sub.array_index, .array=tex.target==GL_TEXTURE_2D_ARRAY,
+                    .flip=!data.flip_y, .gamma=needs_gamma(sc,tex),
+                    .alpha=bool(data.flags & XRT_LAYER_COMPOSITION_BLEND_TEXTURE_SOURCE_ALPHA_BIT),
+                    .straight=bool(data.flags & XRT_LAYER_COMPOSITION_UNPREMULTIPLIED_ALPHA_BIT),
+                    .rect={r.x,r.y,r.w,r.h}};
+                if(data.flags & XRT_LAYER_COMPOSITION_COLOR_BIAS_SCALE) {
+                    const auto &s=data.color_scale, &b=data.color_bias;
+                    input.scale={s.r,s.g,s.b,s.a}; input.bias={b.r,b.g,b.b,b.a};
+                }
+                direct=nv12->projection(input);
+            }
             if(!v4l2) glBindFramebuffer(GL_FRAMEBUFFER,0);
             glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST);
             if(layout==PocketXRVideoLayout::SideBySide) {glEnable(GL_SCISSOR_TEST);glScissor(eye*eye_width,0,eye_width,eye_height);}
-            glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
-            for (uint32_t i = 0; i < layers.layer_count; ++i) {
+            if(!direct) { glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT); }
+            for (uint32_t i = 0; !direct && i < layers.layer_count; ++i) {
                 const auto &layer = layers.layers[i];
                 auto type = layer.data.type;
                 if (type == XRT_LAYER_PROJECTION || type == XRT_LAYER_PROJECTION_DEPTH) {
@@ -648,7 +668,9 @@ public:
                 if(copy) preview->copy_eye(eye,eye_width,eye_height,layout==PocketXRVideoLayout::SideBySide);
             }
             if(eye!=1) return;
-            fence.insert();
+            // V4L2 waits for both NV12 writes, including direct source reads,
+            // before returning from submit. Surface swaps need their own fence.
+            if(!v4l2) fence.insert();
             if(copy) preview->publish();
             else if(!output.window && preview) preview.reset();
             while (textures.size() > 32) {

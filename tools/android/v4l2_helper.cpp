@@ -9,7 +9,7 @@
 #include <poll.h>
 #include <fcntl.h>
 #include <array>
-#include <tuple>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <system_error>
@@ -18,6 +18,10 @@ namespace {
 using namespace pocketxr::v4l2;
 constexpr int channel=STDIN_FILENO;
 constexpr auto input=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, capture=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+int64_t timestamp() {
+    using namespace std::chrono;
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+}
 void check(int rc,const char *op) {
     if(rc<0) throw std::system_error(errno,std::generic_category(),op);
 }
@@ -74,6 +78,22 @@ class Encoder {
     std::array<Message,slots> pending{};
     unsigned count=0,eye=0;
     bool streaming=false;
+    static constexpr uint32_t priority=0x0099202au, low_latency=0x00992003u;
+    ControlReport report;
+    void optional(uint32_t id,const char *name,int value,ControlResult &result) {
+        v4l2_queryctrl query{}; query.id=id;
+        if(TEMP_FAILURE_RETRY(ioctl(fd(),VIDIOC_QUERYCTRL,&query))<0) { result.set_error=errno; return; }
+        if(strncmp(reinterpret_cast<char *>(query.name),name,sizeof(query.name))) return;
+        v4l2_control ctrl{id,value};
+        result.set_error=TEMP_FAILURE_RETRY(ioctl(fd(),VIDIOC_S_CTRL,&ctrl))<0 ? errno : 0;
+        result.get_error=0;
+    }
+    void readback(uint32_t id,ControlResult &result) {
+        if(result.get_error) return;
+        v4l2_control ctrl{id,0};
+        if(TEMP_FAILURE_RETRY(ioctl(fd(),VIDIOC_G_CTRL,&ctrl))<0) result.get_error=errno;
+        else result.value=ctrl.value;
+    }
     void format(v4l2_buf_type type,uint32_t code,const Config &cfg) {
         v4l2_format fmt{}; fmt.type=type;
         auto &p=fmt.fmt.pix_mp;
@@ -132,12 +152,8 @@ public:
         setting(V4L2_CID_MPEG_VIDEO_HEADER_MODE,V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME,"join headers");
         setting(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR,1,"repeat headers");
         // Use optional Qualcomm controls only when the driver reports their expected names.
-        for(auto [id,name,value]:{std::tuple{0x0099202au,"PRIORITY",0},std::tuple{0x00992003u,"LOWLATENCY_MODE",1}}) {
-            v4l2_queryctrl query{}; query.id=id;
-            if(!ioctl(fd(),VIDIOC_QUERYCTRL,&query) && !strncmp(reinterpret_cast<char *>(query.name),name,sizeof(query.name))) {
-                v4l2_control ctrl{id,value}; ioctl(fd(),VIDIOC_S_CTRL,&ctrl);
-            }
-        }
+        optional(priority,"PRIORITY",0,report.priority);
+        optional(low_latency,"LOWLATENCY_MODE",1,report.low_latency);
         v4l2_format fmt{}; fmt.type=input;
         control(fd(),VIDIOC_G_FMT,&fmt,"G_FMT NV12");
         auto &p=fmt.fmt.pix_mp;
@@ -156,11 +172,14 @@ public:
         check(heap.value,"open system DMA heap");
         for(unsigned i=0;i<count;++i) compressed[i].allocate(heap.value,capacity);
     }
-    void start() {
+    ControlReport start() {
         for(auto &b:raw) b.import(layout.bytes);
         for(auto type:{capture,input}) control(fd(),VIDIOC_STREAMON,&type,"VIDIOC_STREAMON");
         streaming=true;
         for(unsigned i=0;i<count;++i) queue(capture,i);
+        readback(priority,report.priority);
+        readback(low_latency,report.low_latency);
+        return report;
     }
     bool bitrate(unsigned mbps) {
         v4l2_control c{V4L2_CID_MPEG_VIDEO_BITRATE,int(mbps*500000)};
@@ -171,8 +190,9 @@ public:
         auto slot=std::find_if(pending.begin(),pending.end(),[](const auto &p){return !p.pts;});
         require(slot!=pending.end(),"Too many pending frames");
         if(m.flags) setting(V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME,1,"request IDR");
+        *slot=m; slot->qbuf_ns=timestamp();
         queue(input,m.slot,m.pts);
-        *slot=m; queued[m.slot]=true;
+        queued[m.slot]=true;
     }
     void drain(v4l2_buf_type type) {
         for(;;) {
@@ -189,6 +209,7 @@ public:
                 post(channel,{Release,eye,b.index});
                 continue;
             }
+            const auto ready=timestamp();
             auto &buf=compressed.at(b.index);
             require(p.bytesused>p.data_offset && p.bytesused<=buf.size,"Invalid compressed buffer bounds");
             const int64_t pts=int64_t(b.timestamp.tv_sec)*1000000+b.timestamp.tv_usec;
@@ -196,7 +217,8 @@ public:
             require(pts>0 && frame!=pending.end(),"Unmatched V4L2 timestamp");
             const uint32_t bytes=p.bytesused-p.data_offset;
             buf.sync(DMA_BUF_SYNC_START);
-            post(channel,{Encoded,eye,frame->slot,frame->frame,(b.flags&V4L2_BUF_FLAG_KEYFRAME)?1u:0u,bytes,pts});
+            post(channel,{Encoded,eye,frame->slot,frame->frame,(b.flags&V4L2_BUF_FLAG_KEYFRAME)?1u:0u,bytes,pts,
+                          frame->qbuf_ns,ready});
             transfer(channel,static_cast<uint8_t *>(buf.address)+p.data_offset,bytes);
             buf.sync(DMA_BUF_SYNC_END);
             *frame={};
@@ -216,8 +238,9 @@ void run() {
     auto &a=enc[0].layout,&b=enc[1].layout;
     require(a.bytes==b.bytes && a.frame==b.frame && a.flags==b.flags,"Different eye layouts");
     post(channel,a);
-    for(auto &e:enc) e.start();
+    ControlReport reports[]{enc[0].start(),enc[1].start()};
     post(channel,{Ready});
+    transfer(channel,reports,sizeof(reports));
     timeouts(channel,500);
     bool stopping=false;
     for(;;) {

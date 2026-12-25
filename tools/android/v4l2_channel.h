@@ -13,9 +13,9 @@ namespace pocketxr::v4l2 {
 // registration transfers descriptors. No raw video travels over the channel.
 constexpr uint32_t slots=4, max_bytes=64*1024*1024, chunk=65536;
 struct Config {
-    uint32_t version=0x50585201, width, height, hz, mbps, seconds, hevc;
+    uint32_t version=0x50585202, width, height, hz, mbps, seconds, hevc;
     bool valid() const {
-        return version==0x50585201 && width>=128 && width<=4096 && !(width&1) &&
+        return version==0x50585202 && width>=128 && width<=4096 && !(width&1) &&
             height>=128 && height<=4096 && !(height&1) && hz>=1 && hz<=120 &&
             mbps>=10 && mbps<=200 && seconds>=1 && seconds<=5 && hevc<=1;
     }
@@ -24,7 +24,30 @@ enum Kind : uint32_t { Layout, Ready, Frame, Release, Encoded, Rate, Applied, Re
 struct Message {
     Kind kind;
     uint32_t eye=0, slot=0, frame=0, flags=0, bytes=0;
-    int64_t pts=0;
+    int64_t pts=0, qbuf_ns=0, dqbuf_ns=0;
+};
+// Optional controls are never a prerequisite for starting the codec. Read
+// them back *after* STREAMON, including when the write was rejected.
+struct ControlResult {
+    int32_t set_error=ENOTSUP, get_error=ENOTSUP, value=0;
+    bool verified(int expected) const { return !set_error && !get_error && value==expected; }
+};
+struct ControlReport { ControlResult priority, low_latency; };
+
+// Tighten the queue only on sustained slow output. Keep a third slot for
+// short bursts and restore it after a run of on-time completions.
+class Backlog {
+    unsigned slow=0, fast=0, limit=3;
+public:
+    unsigned capacity() const { return limit; }
+    void observe(int64_t duration,int64_t period,unsigned depth) {
+        slow=duration>2*period ? std::min(slow+1,4u) : 0;
+        // A saturated two-deep queue can itself shorten completion times.
+        // Do not interpret this as spare capacity until the backlog clears.
+        fast=depth==1 && duration<period+period/2 ? std::min(fast+1,16u) : 0;
+        if(slow==4) limit=2;
+        if(fast==16) limit=3;
+    }
 };
 struct Fd {
     int value=-1;

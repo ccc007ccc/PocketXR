@@ -16,54 +16,9 @@ struct LayerProgram {
     GLint corners, rectangle, flip, slice, gamma, use_alpha, color_scale, color_bias, output_size;
     GLint eye_to_layer, tangents, surface, cylinder, scale_bias;
 };
-inline LayerProgram program(bool array, bool curved=false) {
-    const char *vertex = R"(#version 300 es
-        uniform vec4 corners[4]; out vec2 uv;
-        void main() {
-            int indices[6] = int[6](0,1,2,2,1,3);
-            int i = indices[gl_VertexID];
-            uv = vec2(float(i & 1), float(i >> 1)); gl_Position = corners[i];
-        })";
-    std::string fragment = R"(#version 300 es
-        precision highp float;
-        in vec2 uv; out vec4 color;
-        uniform vec4 rectangle; uniform float flip, slice, gamma, use_alpha;
-        uniform vec4 color_scale, color_bias;
-        uniform vec2 output_size;
-        )";
-    fragment += array ? "uniform highp sampler2DArray image;\n" : "uniform sampler2D image;\n";
-    fragment += array ? "vec4 sampleEye(vec2 p) { return texture(image,vec3(p,slice)); }\n" :
-                        "vec4 sampleEye(vec2 p) { return texture(image,p); }\n";
-    // Only the panorama program pays for ray intersections. Work in units of
-    // the layer radius. Zero inverse radius means a surface at infinity.
-    if (curved) fragment += R"(
-    uniform mat4 eye_to_layer;
-    uniform vec4 tangents, surface, scale_bias;
-    uniform bool cylinder;
-    vec2 layerUV() {
-        vec3 ray = mat3(eye_to_layer) * vec3(mix(tangents.xy,tangents.zw,uv),-1.0);
-        vec3 origin = eye_to_layer[3].xyz * surface.x;
-        vec3 mask = cylinder ? vec3(1,0,1) : vec3(1);
-        float a = dot(ray*mask,ray);
-        float b = dot(ray*mask,origin);
-        float c = dot(origin*mask,origin)-1.0;
-        float disc = b*b-a*c;
-        if (a < 1e-10 || disc < 0.0) discard;
-        // The inside face is the farther intersection.
-        float distanceAlongRay = (sqrt(disc)-b)/a;
-        if (distanceAlongRay <= 0.0) discard;
-        vec3 hit = origin + distanceAlongRay*ray;
-        float lon = atan(hit.x,-hit.z);
-        float y = cylinder ? hit.y : asin(clamp(hit.y,-1.0,1.0));
-        vec2 st = vec2(0.5+lon/surface.y, (y-surface.z)/(surface.w-surface.z));
-        st = st*scale_bias.xy + scale_bias.zw;
-        if (any(lessThan(st,vec2(0))) || any(greaterThan(st,vec2(1)))) discard;
-        return st;
-    })";
-    else fragment += "vec2 layerUV() { return uv; }\n";
-    fragment += R"(
-    void main() {
-        vec2 st = layerUV();
+// Shared by the compositor and direct-to-NV12 projection compute shader.
+inline constexpr char layer_filter[]=R"(
+    vec4 filterLayer(vec2 st) {
         vec2 t = rectangle.xy + vec2(st.x, mix(st.y, 1.0-st.y, flip)) * rectangle.zw;
         vec4 c;
         vec2 size = vec2(textureSize(image,0).xy);
@@ -96,9 +51,61 @@ inline LayerProgram program(bool array, bool curved=false) {
         } else {
             c = sampleEye(t);
         }
+        if (gamma > 0.5) c.rgb = mix(12.92*c.rgb, 1.055*pow(max(c.rgb,vec3(0.0)),vec3(1.0/2.4))-0.055, step(vec3(0.0031308),c.rgb));
+        return c;
+    })";
+inline LayerProgram program(bool array, bool curved=false) {
+    const char *vertex = R"(#version 300 es
+        uniform vec4 corners[4]; out vec2 uv;
+        void main() {
+            int indices[6] = int[6](0,1,2,2,1,3);
+            int i = indices[gl_VertexID];
+            uv = vec2(float(i & 1), float(i >> 1)); gl_Position = corners[i];
+        })";
+    std::string fragment = R"(#version 300 es
+        precision highp float;
+        in vec2 uv; out vec4 color;
+        uniform vec4 rectangle; uniform float flip, slice, gamma, use_alpha;
+        uniform vec4 color_scale, color_bias;
+        uniform vec2 output_size;
+        )";
+    fragment += array ? "uniform highp sampler2DArray image;\n" : "uniform sampler2D image;\n";
+    fragment += array ? "vec4 sampleEye(vec2 p) { return texture(image,vec3(p,slice)); }\n" :
+                        "vec4 sampleEye(vec2 p) { return texture(image,p); }\n";
+    fragment += layer_filter;
+    // Only the panorama program pays for ray intersections. Work in units of
+    // the layer radius. Zero inverse radius means a surface at infinity.
+    if (curved) fragment += R"(
+    uniform mat4 eye_to_layer;
+    uniform vec4 tangents, surface, scale_bias;
+    uniform bool cylinder;
+    vec2 layerUV() {
+        vec3 ray = mat3(eye_to_layer) * vec3(mix(tangents.xy,tangents.zw,uv),-1.0);
+        vec3 origin = eye_to_layer[3].xyz * surface.x;
+        vec3 mask = cylinder ? vec3(1,0,1) : vec3(1);
+        float a = dot(ray*mask,ray);
+        float b = dot(ray*mask,origin);
+        float c = dot(origin*mask,origin)-1.0;
+        float disc = b*b-a*c;
+        if (a < 1e-10 || disc < 0.0) discard;
+        // The inside face is the farther intersection.
+        float distanceAlongRay = (sqrt(disc)-b)/a;
+        if (distanceAlongRay <= 0.0) discard;
+        vec3 hit = origin + distanceAlongRay*ray;
+        float lon = atan(hit.x,-hit.z);
+        float y = cylinder ? hit.y : asin(clamp(hit.y,-1.0,1.0));
+        vec2 st = vec2(0.5+lon/surface.y, (y-surface.z)/(surface.w-surface.z));
+        st = st*scale_bias.xy + scale_bias.zw;
+        if (any(lessThan(st,vec2(0))) || any(greaterThan(st,vec2(1)))) discard;
+        return st;
+    })";
+    else fragment += "vec2 layerUV() { return uv; }\n";
+    fragment += R"(
+    void main() {
+        vec2 st = layerUV();
+        vec4 c = filterLayer(st);
     )";
-    fragment += "if (gamma > 0.5) c.rgb = mix(12.92*c.rgb, 1.055*pow(max(c.rgb,vec3(0.0)),vec3(1.0/2.4))-0.055, step(vec3(0.0031308),c.rgb));\n"
-                "c.a = mix(1.0,c.a,use_alpha); color = c * color_scale + color_bias; }";
+    fragment += "c.a = mix(1.0,c.a,use_alpha); color = c * color_scale + color_bias; }";
     GLuint vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment.c_str());
     GLuint p = glCreateProgram(); glAttachShader(p, vs); glAttachShader(p, fs); glLinkProgram(p);
     glDeleteShader(vs); glDeleteShader(fs); GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
