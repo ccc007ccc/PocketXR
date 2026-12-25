@@ -390,6 +390,15 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['gaps_over_100ms'], 0)
             self.assertEqual(result['encoded_source_fps'], 100)
             self.assertEqual(result['source_fps'], 66.667)
+            # A refresh change can occur during a repeat. Count the new
+            # period in that group without crediting a second first display.
+            trace.write_text(trace.read_text().replace(' 10000000 0 1 ', ' 12500000 0 1 ')
+                             .replace(' 10000000 3 1 ', ' 12500000 3 1 '))
+            rates = summarize(root, trace, fenced=1, direct=1)['by_hz']
+            self.assertEqual(rates[100]['slots'], 1)
+            self.assertEqual(rates[80]['slots'], 2)
+            self.assertEqual(rates[80]['source_fps'], 40)
+            self.assertEqual(rates[80]['without_network_ms']['count'], 1)
             write('traffic-run.jsonl', (dict(eye=e, frame=i, dscp=34 if i in (0, 2, 5) or e else 0)
                                         for i in range(6) for e in (0, 1)))
             marked = summarize(root, trace, dscp=34, direct=1)

@@ -373,8 +373,9 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
     slots = trace_rows(trace)
     matched, first, unique = {}, {}, {}
     policy_metrics = ('without_network', 'network', 'post_decode', 'total')
-    by_policy = defaultdict(lambda: dict(slots=0, period_ns=0, sources=0, draw=[],
-                                         **{key: [] for key in policy_metrics}))
+    def new_group():
+        return dict(observations=[], sources=0, draw=[], **{key: [] for key in policy_metrics})
+    by_policy, by_hz = defaultdict(new_group), defaultdict(new_group)
     stages = defaultdict(list)
     draw_samples, source_stages = [], defaultdict(list)
     incomplete = 0
@@ -385,13 +386,17 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         frame = eyes[0]['frame']
         if frame != eyes[1]['frame'] or eyes[0]['blitted'] != eyes[1]['blitted']:
             raise ValueError('Mismatched stereo feedback')
+        groups = []
         if t in slots:
             if slots[t]['frame'] != frame:
                 raise ValueError('Receiver trace frame mismatch')
             matched[t] = slots[t]
-            group = by_policy[slots[t]['policy']]
-            group['slots'] += 1
-            group['period_ns'] += slots[t]['period']
+            groups.append(by_policy[slots[t]['policy']])
+            period = slots[t]['period']
+            if period > 0:
+                groups.append(by_hz[round(1e9 / period)])
+            for group in groups:
+                group['observations'].append(slots[t])
         if frame in first:
             continue
         last = max(eyes.values(), key=lambda x: x['received_from_decoder'])
@@ -428,7 +433,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
                     raise ValueError('Encoder interval does not match receiver feedback')
                 software = output['received_ns']-draw + sample['send_queue'] + sample['headset_to_prediction']
                 draw_samples.append(software)
-                if t in slots:
+                for group in groups:
                     group['draw'].append(software)
                 if new_source:
                     for key, duration in source_path(source, draw, software).items():
@@ -441,7 +446,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         if 0 < arrival <= last['received_last_packet'] and last['send_begin'] > 0:
             stages['send_to_first_packet'].append(arrival-last['send_begin'])
             stages['first_to_last_packet'].append(last['received_last_packet']-arrival)
-        if t in slots:
+        for group in groups:
             group['sources'] += int(bool(new_source))
             for key in policy_metrics:
                 if key in sample:
@@ -469,13 +474,15 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         result['first_source_ms'] = {k: describe(v) for k, v in source_stages.items()}
     # Use only matched refresh slots for policy comparisons. A repeat that
     # crosses a policy boundary contributes time but never another first pair.
-    for policy, group in by_policy.items():
-        period = group.pop('period_ns')
+    for group in (*by_policy.values(), *by_hz.values()):
+        observations = group.pop('observations')
+        group['slots'] = len(observations)
+        period = sum(x['period'] for x in observations)
         group['matched_seconds'] = round(period/1e9, 4)
         group['source_fps'] = round(group['sources']*1e9/period, 3) if period > 0 else None
         group['first_pairs_under_50ms'] = sum(t < 50_000_000 for t in group['total'])
         group.update(draw_summary(group.pop('draw')))
-        group['selection'] = selection_timing([x for x in matched.values() if x['policy'] == policy])
+        group['selection'] = selection_timing(observations)
         for key in policy_metrics:
             group[key+'_ms'] = describe(group.pop(key))
     if result['v4l2']:
@@ -488,7 +495,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
                   encoded_sources=len(encoded_sources), encoded_source_fps=fps(len(encoded_sources)),
                   gaps_ms=describe(gaps), gaps_over_100ms=sum(x > 100_000_000 for x in gaps),
                   unmatched_trace=len(displays)-incomplete-len(matched), receiver=receiver_timing(matched),
-                  by_policy=dict(by_policy),
+                  by_policy=dict(by_policy), by_hz=dict(by_hz),
                   first_pair_ms={k: describe(v) for k, v in stages.items()})
     return result
 

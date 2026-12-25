@@ -122,6 +122,8 @@ python3 -B tools/android/report_pipeline.py RUN --latch-only
 
 `delivery.pictures` 按单眼关键帧和非关键帧统计，`delivery.pairs` 按同一帧号中有零眼、一眼或两眼为关键帧分组。`no_feedback` 表示缺少至少一份所需反馈，`incomplete` 表示有反馈但未确认收齐。`displayed` 要求首次双眼提交，`first_pairs_under_50ms` 的分母是 `first_pairs`。对于最后解码完成的眼睛，`send_to_first_packet` 与 `first_to_last_packet` 将网络区间拆为首包等待与后续收齐。前者跨设备，受时钟估计误差影响，后者在头显时钟上计量，两项均仅采纳有首包时间的完整首显样本。
 
+`by_hz` 按每次 OpenXR 预测周期换算并四舍五入到整数 Hz，与 `by_policy` 使用相同的统计口径。头显中途切换刷新率时，重复画面只给新组累计时间，同一画面的首显仍只归入首次使用的组。周期缺失或非正的记录不参与刷新率分组。该值描述头显调度，与视频目标和编码器工作速率分开。
+
 #### 手机编码提交前的耗时
 
 V4L2 的两组分段均从双眼较早的编码 PTS 算起，使用手机单调时钟。`v4l2.last_output` 对每一对编码帧选择手机最后收到编码输出的眼，无需头显日志。带 `--trace` 时另有 `v4l2.first_display`，沿用首次双眼显示反馈中较晚解码完成的眼。无线到达顺序可能改变这只眼的选择。`eyes` 给出各眼被选中的次数。若缺少提交时间戳或没有对应样本，该组为 `null`。
