@@ -113,7 +113,43 @@ def v4l2_timing(packets, keep):
     return result
 
 
-def encoder_path(packets, critical):
+def gpu_rows(path):
+    if not path.is_file():
+        return None
+    result = {}
+    for row in rows(path):
+        frame, state = row['frame'], row['state']
+        if frame in result or state not in ('off', 'ok', 'unsupported', 'error', 'disjoint', 'unavailable', 'invalid'):
+            raise ValueError('Ambiguous GPU timing journal')
+        if state == 'ok':
+            t = row['offsets_ns']
+            if (len(t) != 6 or any(type(x) is not int or x < 0 for x in t) or
+                    t != sorted(t) or t[-1] == t[0]):
+                raise ValueError('Invalid GPU timestamp order')
+        result[frame] = row
+    return result
+
+
+def encoder_gpu(journal, frames):
+    states, stages = Counter(), defaultdict(list)
+    for frame in frames:
+        row = journal.get(frame)
+        state = row['state'] if row else 'missing'
+        states[state] += 1
+        if state != 'ok':
+            continue
+        a, b, c, d, e, f = row['offsets_ns']
+        # Only subtract timestamps in the GPU clock domain. The CPU fence
+        # waits overlap these intervals and cannot be added to them.
+        spans = dict(issue_to_start=a, draw_0=b-a, compute_0=c-b, between_eyes=d-c,
+                     draw_1=e-d, compute_1=f-e, draw=(b-a)+(e-d), compute=(c-b)+(f-e),
+                     start_to_end=f-a, issue_to_end=f)
+        for k, v in spans.items():
+            stages[k].append(v)
+    return dict(states=dict(states), ms={k: describe(v) for k, v in stages.items()})
+
+
+def encoder_path(packets, critical, gpu=None):
     """Split phone time from the earliest stereo PTS to the selected eye's output."""
     samples = []
     for frame, eye in critical.items():
@@ -143,13 +179,16 @@ def encoder_path(packets, critical):
         if min(spans.values()) < 0:
             raise ValueError('Out-of-order encoder path')
         spans['sync_wait'] = spans['wait_0'] + spans['wait_1']
-        samples.append((eye, spans))
+        samples.append((frame, spans))
     if not samples:
         return None
 
     def stats(group):
-        return dict(eyes=dict(Counter(eye for eye, _ in group)),
-                    ms={k: describe(row[k] for _, row in group) for k in group[0][1]})
+        result = dict(eyes=dict(Counter(critical[i] for i, _ in group)),
+                      ms={k: describe(row[k] for _, row in group) for k in group[0][1]})
+        if gpu is not None:
+            result['gpu'] = encoder_gpu(gpu, (i for i, _ in group))
+        return result
 
     # Select whole observations at or above the unrounded pre-QBUF P95.
     # The slowest samples of different stages need not be the same frames.
@@ -201,7 +240,7 @@ def traffic_frames(root, dscp):
     return {i for i, mark in eyes[0].items() if mark == dscp and eyes[1].get(i) == dscp}
 
 
-def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, operating_hz=None):
+def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, operating_hz=None, gpu_timing=None):
     if list(root.glob('segment-*')):
         raise ValueError('A single capture segment is required')
     packets = [{x['frame']: x for x in rows(root / f'eye-{eye}-packets.jsonl') if x['frame'] >= 0}
@@ -216,12 +255,18 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
             keep = {i for i in keep if all(p[i].get(flag) == value for p in packets)}
     if dscp is not None:
         keep &= traffic_frames(root, dscp)
+    gpu = gpu_rows(root / 'v4l2-gpu.jsonl')
+    if gpu_timing is not None:
+        if gpu is None:
+            raise ValueError('GPU timing filter requires v4l2-gpu.jsonl')
+        # Keep failed attempts in the timed arm to avoid sampling only fast queries.
+        keep = {i for i in keep if i in gpu and (gpu[i]['state'] != 'off') == gpu_timing}
     if not keep:
         raise ValueError('No complete encoded pairs in the requested sample')
     result = dict(encoded_pairs=len(keep), v4l2=v4l2_timing(packets, keep))
     if result['v4l2']:
         last_output = {i: int(packets[1][i]['received_ns'] > packets[0][i]['received_ns']) for i in keep}
-        result['v4l2']['last_output'] = encoder_path(packets, last_output)
+        result['v4l2']['last_output'] = encoder_path(packets, last_output, gpu)
     if not trace:
         return result
     sources = {x['frame']: x['source_display_time_ns'] for x in rows(root / 'compositor-frames.jsonl')}
@@ -329,7 +374,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         for key in policy_metrics:
             group[key+'_ms'] = describe(group.pop(key))
     if result['v4l2']:
-        result['v4l2']['first_display'] = encoder_path(packets, first)
+        result['v4l2']['first_display'] = encoder_path(packets, first, gpu)
     result.update(received_pairs=len(received[0] & received[1]), decoded_pairs=len(decoded[0] & decoded[1]),
                   delivery=delivery_by_frame_type(packets, keep, reported, received, decoded, first.keys()),
                   first_pairs_under_50ms=sum(t < 50_000_000 for t in stages['total']),
@@ -352,6 +397,7 @@ if __name__ == '__main__':
     parser.add_argument('--direct', type=int, choices=(0, 1), help='select pairs using the same NV12 path in both eyes')
     parser.add_argument('--dscp', type=int, choices=(0, 34), help='require the same verified UDP marking for both eyes')
     parser.add_argument('--operating-hz', type=int, help='select the same V4L2 operating rate in both eyes (0 = unverified)')
+    parser.add_argument('--gpu-timing', type=int, choices=(0, 1), help='select GPU timer controls (0) or attempts (1)')
     args = parser.parse_args()
     print(json.dumps(summarize(args.capture, args.trace, args.skip, args.fenced, args.direct, args.dscp,
-                               args.operating_hz), indent=2))
+                               args.operating_hz, args.gpu_timing), indent=2))

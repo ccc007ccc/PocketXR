@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "v4l2_encoder.h"
+#include "v4l2_gpu_timer.h"
 #include "v4l2_channel.h"
 #include "surface_client.h"
 #include "layer_program.h"
@@ -140,6 +141,7 @@ class V4L2Encoder final : public V4L2VideoEncoder {
     Backlog backlog[2];
     const std::string fence_mode=option("debug.pocketxr.fence");
     bool capture=false;
+    V4L2GpuTimer gpu;
     const std::string queue_mode=option("debug.pocketxr.queue");
     const std::string operating_mode=option("debug.pocketxr.oprate");
     Statistics stats{};
@@ -279,7 +281,10 @@ public:
         }
         transfer(channel.value,&config,sizeof(config));
         auto layout=next(channel.value);
-        with_context([&]{allocate(layout);});
+        with_context([&]{
+            allocate(layout);
+            if(capture) gpu.open(directory,option("debug.pocketxr.gputime"));
+        });
         require(next(channel.value).kind==Ready,"V4L2 helper did not start both eyes");
         ControlReport controls[2];
         receive(channel.value,controls,sizeof(controls));
@@ -361,6 +366,7 @@ public:
         // Diagnostic ABBA blocks share the connection, scene and thermal state.
         const int block=(frame/32)%4;
         const bool alternate=capture && (block==1 || block==2);
+        const bool timed=gpu.enabled(alternate);
         const bool pipeline=capture && fence_mode=="compare" ? alternate : fence_mode!="0";
         allow_direct=!compile_failed && (fusion_mode=="1" || (fusion_mode=="compare" && alternate));
         Message messages[2];
@@ -382,6 +388,7 @@ public:
                 m.operating_hz=operating_request(operating_mode,config.hz,capture,alternate);
                 t.fenced=pipeline;
                 t.draw=timestamp();
+                if(timed) gpu.mark(3*m.eye);
                 glBindFramebuffer(GL_FRAMEBUFFER,fbo);
                 glViewport(0,0,config.width,config.height);
                 direct=false;
@@ -389,6 +396,7 @@ public:
                 t.direct=direct;
                 m.pts=timestamp()/1000;
                 glBindFramebuffer(GL_FRAMEBUFFER,0);
+                if(timed) gpu.mark(3*m.eye+1);
                 if(!direct) {
                     glUseProgram(program); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D,rgba);
                 }
@@ -396,6 +404,7 @@ public:
                 if(direct) glDispatchCompute((config.width+15)/16,(config.height+7)/8,1);
                 else glDispatchCompute((config.width+63)/64,(config.height+15)/16,1);
                 glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT|GL_BUFFER_UPDATE_BARRIER_BIT);
+                if(timed) gpu.mark(3*m.eye+2);
                 t.dispatch=timestamp();
                 if(pipeline) {
                     completion[m.eye].sync=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
@@ -427,6 +436,7 @@ public:
                 try { post(channel.value,m); }
                 catch(const std::exception &e) { throw EncoderDisconnected(e.what()); }
             }
+            if(capture) gpu.record(frame,alternate);
         });
     }
     bool request_keyframe(unsigned eye) override {

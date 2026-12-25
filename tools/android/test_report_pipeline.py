@@ -84,6 +84,45 @@ class PipelineReport(unittest.TestCase):
         del eyes[0][0]['submitted_ns']
         self.assertIsNone(encoder_path(eyes, selected))
 
+    def test_gpu_marks_include_only_available_timestamps_on_matching_frames(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            eyes = self.stereo_packets(7)
+            for eye, packets in enumerate(eyes):
+                (root / f'eye-{eye}-packets.jsonl').write_text(''.join(
+                    json.dumps(p)+'\n' for p in packets.values()))
+            path = root / 'v4l2-gpu.jsonl'
+            with self.assertRaisesRegex(ValueError, 'requires'):
+                summarize(root, gpu_timing=1)
+            entries = [dict(frame=i, state=state) for i, state in enumerate(
+                ['off', 'ok', 'disjoint', 'unavailable', 'error', 'unsupported'])]
+            entries[1]['offsets_ns'] = [v*1_000_000 for v in (2, 3, 6, 7, 9, 13)]
+
+            def write():
+                path.write_text(''.join(json.dumps(x)+'\n' for x in reversed(entries)))
+
+            write()
+            plain = summarize(root)['v4l2']['last_output']
+            self.assertEqual(plain['gpu']['states']['missing'], 1)
+            self.assertEqual(summarize(root, gpu_timing=0)['encoded_pairs'], 1)
+            timed = summarize(root, gpu_timing=1)
+            self.assertEqual(timed['encoded_pairs'], 5)
+            g = timed['v4l2']['last_output']['gpu']
+            self.assertEqual(g['ms']['draw']['count'], 1)
+            self.assertEqual({k: v['mean'] for k,v in g['ms'].items()}, dict(
+                issue_to_start=2, draw_0=1, compute_0=3, between_eyes=1, draw_1=2,
+                compute_1=4, draw=3, compute=7, start_to_end=11, issue_to_end=13))
+            self.assertEqual(summarize(root, skip=2)['v4l2']['last_output']['gpu']['ms'], {})
+            entries.append(entries[0])
+            write()
+            with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+                summarize(root)
+            entries.pop()
+            entries[1]['offsets_ns'][2] = 0
+            write()
+            with self.assertRaisesRegex(ValueError, 'timestamp order'):
+                summarize(root)
+
     def test_without_network_uses_local_spans_of_each_first_pair(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
