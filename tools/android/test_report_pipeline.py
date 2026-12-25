@@ -40,7 +40,7 @@ class PipelineReport(unittest.TestCase):
             write('compositor-frames.jsonl', (dict(frame=i, source_display_time_ns=i+1) for i in range(6)))
             (root / 'visible-ranges.json').write_text('{"half_open_frame_ranges":[[0,5]]}')
             trace = root / 'sample.txt'
-            trace.write_text(''.join(f'xr {t} 10000000 {i} 1 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n'
+            trace.write_text(''.join(f'xr {t} 10000000 {i} {int(t>10000000)} 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n'
                                      for i, t in [(0, 10000000), (0, 20000000), (3, 300000000)]))
             write('feedback-run.jsonl', (
                 dict(eye=eye, frame=i, predicted_display_time=t, received_last_packet=4,
@@ -53,6 +53,9 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['decoded_pairs'], 2)
             self.assertEqual(result['first_pairs'], 2)
             self.assertEqual(result['receiver']['slots'], 3)
+            self.assertEqual(result['by_policy'][0]['source_fps'], 100)
+            self.assertEqual(result['by_policy'][1]['source_fps'], 50)
+            self.assertEqual(result['by_policy'][1]['total_ms']['count'], 1)
             self.assertEqual(result['gaps_over_100ms'], 0)
             self.assertEqual(result['encoded_source_fps'], 100)
             self.assertEqual(result['source_fps'], 66.667)

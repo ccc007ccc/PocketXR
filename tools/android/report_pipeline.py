@@ -127,6 +127,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
                 raise ValueError('Ambiguous eye feedback for one prediction')
     slots = trace_rows(trace)
     matched, first, unique = {}, set(), {}
+    by_policy = defaultdict(lambda: dict(slots=0, period_ns=0, sources=0, post_decode=[], total=[]))
     stages = defaultdict(list)
     incomplete = 0
     for t, eyes in sorted(displays.items()):
@@ -140,11 +141,15 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
             if slots[t]['frame'] != frame:
                 raise ValueError('Receiver trace frame mismatch')
             matched[t] = slots[t]
+            group = by_policy[slots[t]['policy']]
+            group['slots'] += 1
+            group['period_ns'] += slots[t]['period']
         if frame in first:
             continue
         first.add(frame)
-        if sources.get(frame):
-            unique.setdefault(sources[frame], (frame, t))
+        new_source = sources.get(frame) and sources[frame] not in unique
+        if new_source:
+            unique[sources[frame]] = (frame, t)
         last = max(eyes.values(), key=lambda x: x['received_from_decoder'])
         start = min(x['encode_begin'] for x in eyes.values())
         if not start or not all(x['received_from_decoder'] for x in eyes.values()):
@@ -156,6 +161,10 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
             stages[key].append(b-a)
         stages['post_decode'].append(t-last['received_from_decoder'])
         stages['total'].append(t-start)
+        if t in slots:
+            group['sources'] += int(bool(new_source))
+            for key in ('post_decode', 'total'):
+                group[key].append(stages[key][-1])
     # Use only contiguous stretches. Never bridge a black/loading interval
     # or a different synchronization mode in an interleaved capture.
     points = sorted(keep)
@@ -174,12 +183,21 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
     def fps(count):
         return round(count*1e6/duration, 3) if duration > 0 else None
     encoded_sources = {sources[i] for i in keep if sources.get(i)}
+    # Use only matched refresh slots for policy comparisons. A repeat that
+    # crosses a policy boundary contributes time but never another first pair.
+    for group in by_policy.values():
+        period = group.pop('period_ns')
+        group['matched_seconds'] = round(period/1e9, 4)
+        group['source_fps'] = round(group['sources']*1e9/period, 3) if period > 0 else None
+        for key in ('post_decode', 'total'):
+            group[key+'_ms'] = describe(group.pop(key))
     result.update(received_pairs=len(received[0] & received[1]), decoded_pairs=len(decoded[0] & decoded[1]),
                   first_pairs=len(first), sources=len(unique), incomplete=incomplete,
                   seconds=round(duration/1e6, 4), source_fps=fps(len(unique)),
                   encoded_sources=len(encoded_sources), encoded_source_fps=fps(len(encoded_sources)),
                   gaps_ms=describe(gaps), gaps_over_100ms=sum(x > 100_000_000 for x in gaps),
                   unmatched_trace=len(displays)-incomplete-len(matched), receiver=receiver_timing(matched),
+                  by_policy=dict(by_policy),
                   first_pair_ms={k: describe(v) for k, v in stages.items()})
     return result
 

@@ -76,6 +76,34 @@ int main() {
     pair(0, 240*ms);
     select(241*ms, 0);
     assert(!previous[2]);
+    // The same burst can be measured under both policies. Low latency never
+    // sacrifices stereo or falls back to the skipped pair on the next tick.
+    for (auto mode : {pocketxr::StereoPolicy::smooth, pocketxr::StereoPolicy::latest, pocketxr::StereoPolicy::late}) {
+        auto saved = previous;
+        pair(1, 252*ms);
+        pair(2, 260*ms);
+        bool burst = false;
+        previous = pocketxr::take_stereo(rings, saved, 261*ms, 10*ms, mode, &burst);
+        assert(burst);
+        auto id = mode == pocketxr::StereoPolicy::smooth ? 1u : 2u;
+        assert(previous[0]->feedback.frame_index == id && previous[1]->feedback.frame_index == id);
+        select(271*ms, 2);
+        rings[0].put(3, 272*ms);
+        assert(pocketxr::take_stereo(rings, previous, 273*ms, 10*ms, mode, &burst) == previous && !burst);
+        previous = saved;
+        rings = {};
+    }
+    assert(!pocketxr::selection_budget(10*ms,10*ms,0));
+    assert(!pocketxr::selection_budget(30*ms,0,0));
+    assert(!pocketxr::selection_budget(30*ms,21*ms,0));
+    assert(pocketxr::selection_budget(17*ms,10*ms,ms) == ms);
+    assert(pocketxr::selection_budget(14*ms,10*ms,4*ms) == 0);
+    assert(pocketxr::selection_budget(100*ms,10*ms,0) == ms);
+    assert(pocketxr::comparison_policy(1999*ms) == pocketxr::StereoPolicy::smooth);
+    assert(pocketxr::comparison_policy(2000*ms) == pocketxr::StereoPolicy::late);
+    assert(pocketxr::comparison_policy(5999*ms) == pocketxr::StereoPolicy::late);
+    assert(pocketxr::comparison_policy(6000*ms) == pocketxr::StereoPolicy::smooth);
+    assert(pocketxr::comparison_policy(8000*ms) == pocketxr::StereoPolicy::smooth);
     for (unsigned flags=0; flags<64; ++flags)
         assert(pocketxr::reuse_projection(flags&1, flags&2, flags&4, flags&8, flags&16, flags&32)
                == (flags == 11));

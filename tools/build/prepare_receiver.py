@@ -183,7 +183,32 @@ write(po,text)
 
 # The render loop is forked only in the private receiver tree. Keep the original
 # checkout and the phone's stock WiVRn backend unchanged.
-write('client/scenes/stereo_frames.h', (root/'receiver/stereo_frames.h').read_text())
+for header in ('stereo_frames.h', 'frame_timing.h'):
+    write('client/scenes/'+header, (root/'receiver'/header).read_text())
+patch('client/xr/session.cpp',
+      ('#include "session.h"', '#include "session.h"\n#include "../scenes/frame_timing.h"'),
+      ('CHECK_XR(xrWaitFrame(id, &wait_info, &state));', '''auto &trace = pocketxr::timing;
+    if (trace.enabled) trace.wait_start = inst->now();
+    CHECK_XR(xrWaitFrame(id, &wait_info, &state));
+    if (trace.enabled) trace.wait_end = inst->now();'''),
+      ('CHECK_XR(xrBeginFrame(id, &begin_info));', '''auto &trace = pocketxr::timing;
+    if (trace.enabled) trace.begin_start = inst->now();
+    CHECK_XR(xrBeginFrame(id, &begin_info));
+    if (trace.enabled) trace.begin_end = inst->now();'''),
+      ('CHECK_XR(xrEndFrame(id, &end_info));', '''auto &trace = pocketxr::timing;
+        if (trace.enabled) trace.end_start = inst->now();
+        CHECK_XR(xrEndFrame(id, &end_info));
+        if (trace.enabled) trace.end_done = inst->now();'''),
+      ('spdlog::info("set refresh rate to {}Hz", refresh_rate);', '''// Keep the video cadence negotiated with the phone. Only override
+        // the local display when this runtime advertises the requested rate.
+        const auto mode = pocketxr::diagnostic_property("debug.pocketxr.hz");
+        if (mode == "72" || mode == "80" || mode == "90" || mode == "120")
+        {
+            const float target = float(std::stoi(mode));
+            for (float rate: get_refresh_rates())
+                if (rate == target) refresh_rate = rate;
+        }
+        spdlog::info("set refresh rate to {}Hz", refresh_rate);'''))
 patch('client/scenes/stream.h',
       ('settings_page current_settings_page = settings_page::video;', 'settings_page current_settings_page = settings_page::post_processing;'),
       ('stored_gui_status = stream_tab::applications;', 'stored_gui_status = stream_tab::stats;'),
@@ -194,7 +219,13 @@ patch('client/scenes/stream.h',
       # Destroy the Vulkan image views before their OpenXR swapchain.
       ('\tstd::optional<stream_defoveator> defoveator;\n',''),
       ('\txr::swapchain swapchain;', '\txr::swapchain swapchain;\n\tstd::unique_ptr<stream_defoveator> defoveator;'),
-      ('common_frame(XrTime display_time);', 'common_frame();\n\tbool reset_stereo = true;\n\tbool shrink_stream_swapchain = false;'))
+      ('#include "render/imgui_impl.h"', '#include "render/imgui_impl.h"\n#include <condition_variable>'),
+      ('common_frame(XrTime display_time);', '''common_frame(XrTime prediction);
+    std::condition_variable frames_ready;
+    XrTime gpu_prediction = 0;
+    XrDuration last_render_cost = 0;
+    bool reset_stereo = true;
+    bool shrink_stream_swapchain = false;'''))
 write('common/notification.h',(root/'native/notification.h').read_text())
 write('client/java/NotificationCard.java',(root/'receiver/NotificationCard.java').read_text())
 write('client/scenes/notification_overlay.h',(root/'receiver/notification_overlay.h').read_text())
@@ -235,7 +266,15 @@ start = stream.index('std::array<std::shared_ptr<shard_accumulator::blit_handle>
 end = stream.index('std::shared_ptr<shard_accumulator::blit_handle> scenes::stream::accumulator_images::frame(',start)
 stream = stream[:start] + (root/'receiver/stream_frame.cpp.inc').read_text() + stream[end:]
 
-stream = replace_once(stream, '#include "stream.h"', '#include "stream.h"\n#include "stereo_frames.h"\n#include "notification.h"')
+stream = replace_once(stream, '#include "stream.h"', '#include "stream.h"\n#include "frame_timing.h"\n#include "notification.h"')
+stream = replace_once(stream, 'if (handle and not handle->feedback.blitted)',
+    'if (pocketxr::may_wait_for_pair()) frames_ready.notify_one();\n\tif (handle and not handle->feedback.blitted)')
+stream = replace_once(stream, 'if (device.waitForFences(*fence, VK_TRUE, UINT64_MAX)',
+    '''auto &trace = pocketxr::timing;
+    const auto fence_start = trace.enabled ? instance.now() : 0;
+    if (device.waitForFences(*fence, VK_TRUE, UINT64_MAX)''')
+stream = replace_once(stream, 'gpu_timestamps timestamps;', '''const auto fence_end = trace.enabled ? instance.now() : 0;
+    gpu_timestamps timestamps;''')
 stream = replace_once(stream, 'info.hand_tracking = config.check_feature(feature::hand_tracking);',
                       'info.variant = pocketxr::notification_variant;\n\t\tinfo.hand_tracking = config.check_feature(feature::hand_tracking);')
 stream = replace_once(stream, '\timgui_ctx.reset();', '\tnotification.reset();\n\timgui_ctx.reset();')
@@ -254,8 +293,14 @@ stream = replace_once(stream, '\tsession.begin_frame();\n\n#if WIVRN_FEATURE_REN
 start = stream.index('\t// Search for frame with desired display time')
 end = stream.index('\tstd::array<XrPosef, view_count> pose;',start)
 stream = stream[:start] + '''\t// Sample only after xrBeginFrame and the previous GPU work have completed.
+    if (query_pool_filled) trace.gpu(gpu_prediction, fence_start, fence_end, timestamps.gpu_time);
+    query_pool_filled = false;
     session.begin_frame();
-    current_blit_handles = common_frame();
+    trace.choose_policy(frame_state.predictedDisplayTime);
+    if (trace.enabled) trace.select_start = instance.now();
+    current_blit_handles = common_frame(frame_state.predictedDisplayTime);
+    const bool late = trace.policy == pocketxr::StereoPolicy::late;
+    if (trace.enabled || late) trace.select_end = instance.now();
     if (!current_blit_handles[0])
     {
         session.end_frame(frame_state.predictedDisplayTime, {});
@@ -326,7 +371,22 @@ stream = replace_once(stream, '\t\tswapchain.release();',
     }
     {
         // Keep submitting and polling inputs at the headset cadence, even for a 10 FPS game.''')
-stream = replace_once(stream, '\tquery_pool_filled = true;', '\tquery_pool_filled = !reuse;')
+stream = replace_once(stream, 'int image_index = swapchain.acquire();\n\t\tswapchain.wait();',
+    '''if (trace.enabled) trace.acquire = instance.now();
+        int image_index = swapchain.acquire();
+        if (trace.enabled) trace.wait_image = instance.now();
+        swapchain.wait();
+        if (trace.enabled) trace.image_ready = instance.now();''')
+stream = replace_once(stream, 'queue.lock()->submit(submit_info, *fence);',
+    '''if (trace.enabled) trace.submit = instance.now();
+        queue.lock()->submit(submit_info, *fence);
+        if (trace.enabled) trace.submitted = instance.now();''')
+stream = replace_once(stream, 'render_end();', '''render_end();
+            if (late) last_render_cost = instance.now() - trace.select_end;
+            trace.report(frame_state.predictedDisplayTime, frame_state.predictedDisplayPeriod,
+                         left->feedback.frame_index, left->feedback.times_displayed > 1, reuse);''')
+stream = replace_once(stream, '\tquery_pool_filled = true;', '''    query_pool_filled = !reuse;
+    gpu_prediction = frame_state.predictedDisplayTime;''')
 stream=between(stream,'network_session->send_control(from_headset::get_application_list{','next_gui_status = stream_tab::hidden;')
 stream=between(stream,'if (config.codec)', 'return info;', 'info.supported_codecs = decoder::supported_codecs();\n\t\t')
 stream=stream.replace('next_gui_status = stream_tab::applications;', 'next_gui_status = stream_tab::stats;')
