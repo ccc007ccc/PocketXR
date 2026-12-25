@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from report_pipeline import receiver_timing, summarize, trace_rows, v4l2_timing
+
+
+class PipelineReport(unittest.TestCase):
+    def test_repeats_and_fence_association(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample.txt'
+            real = 'xr 10000000 10000000 8 1 1 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13'
+            repeat = 'xr 10000000 10000000 8 1 0 1 1 1 2 3 4 5 6 0 0 0 0 0 12 13'
+            path.write_text('--------- beginning of main\n' + real + '\ngpu 10000000 14 15 500000\n' +
+                            repeat + '\n' + repeat.replace('xr 10000000', 'xr 20000000') + '\n')
+            report = receiver_timing(trace_rows(path))
+            self.assertEqual(report['slots'], 2)
+            self.assertEqual(report['bursts'], 1)
+            self.assertEqual(report['reuses'], 1)
+            self.assertEqual(report['ms']['gpu']['mean'], .5)
+            self.assertEqual(report['ms']['acquire']['count'], 1)
+            self.assertEqual(report['hz'], {100: 2})
+            path.write_text(real + '\n' + repeat.replace(' 8 1 ', ' 9 1 ') + '\n')
+            with self.assertRaises(ValueError):
+                trace_rows(path)
+
+    def test_comparison_counts_only_complete_observations(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def write(name, data):
+                (root / name).write_text(''.join(json.dumps(row) + '\n' for row in data))
+
+            for eye in (0, 1):
+                write(f'eye-{eye}-packets.jsonl', (
+                    dict(frame=i, pts_us=i*10000, direct=int(i != 2), fenced=eye if i == 4 else 1)
+                    for i in range(6)))
+            write('compositor-frames.jsonl', (dict(frame=i, source_display_time_ns=i+1) for i in range(6)))
+            (root / 'visible-ranges.json').write_text('{"half_open_frame_ranges":[[0,5]]}')
+            trace = root / 'sample.txt'
+            trace.write_text(''.join(f'xr {t} 10000000 {i} 1 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n'
+                                     for i, t in [(0, 10000000), (0, 20000000), (3, 300000000)]))
+            write('feedback-run.jsonl', (
+                dict(eye=eye, frame=i, predicted_display_time=t, received_last_packet=4,
+                     received_from_decoder=0 if i == 1 and eye else 5, blitted=6 if t else 0,
+                     encode_begin=1, encode_end=2, send_begin=3)
+                for i, t in [(0, 10000000), (0, 20000000), (1, 0), (3, 300000000)] for eye in (0, 1)))
+            result = summarize(root, trace, fenced=1, direct=1)
+            self.assertEqual(result['encoded_pairs'], 3)
+            self.assertEqual(result['received_pairs'], 3)
+            self.assertEqual(result['decoded_pairs'], 2)
+            self.assertEqual(result['first_pairs'], 2)
+            self.assertEqual(result['receiver']['slots'], 3)
+            self.assertEqual(result['gaps_over_100ms'], 0)
+            self.assertEqual(result['encoded_source_fps'], 100)
+            self.assertEqual(result['source_fps'], 66.667)
+
+    def test_slowest_eye_can_change(self):
+        def packet(start, end):
+            return dict(draw_ns=start, dispatch_ns=3, wait_ns=4, ready_ns=5, qbuf_ns=6, dqbuf_ns=7,
+                        received_ns=end, depth=1, limit=3, direct=0, fenced=1)
+        eyes = [{0: packet(1, 8000001), 1: packet(1, 9000001)},
+                {0: packet(2, 10000001), 1: packet(2, 7000001)}]
+        self.assertEqual(v4l2_timing(eyes, {0, 1})['pair_ms']['mean'], 9.5)
+        self.assertEqual(v4l2_timing(eyes, {1})['pair_ms']['mean'], 9)
+        eyes[0][0]['dqbuf_ns'] = 1
+        with self.assertRaises(ValueError):
+            v4l2_timing(eyes, {0})
+
+
+if __name__ == '__main__':
+    unittest.main()
