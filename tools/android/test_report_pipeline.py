@@ -404,6 +404,35 @@ class PipelineReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trace_rows(path)
 
+    def test_post_submit_work_and_missing_intervals(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'sample.txt'
+
+            def xr(i):
+                return 'xr {} 10000000 {} 0 0 0 0 {}\n'.format(
+                    (i+1)*10_000_000, i, ' '.join(str(i*10_000_000+j) for j in range(1, 14)))
+
+            post = 'post 10000000 30 3000030 3000040 4000040\n'
+            path.write_text(xr(0)+post+'gpu 10000000 31 32 33\n'+xr(1)+
+                            'post 20000000 0 0 12000000 14000000\n'+xr(2))
+            slots = trace_rows(path)
+            result = receiver_timing(slots)
+            self.assertEqual(result['post_slots'], 2)
+            self.assertEqual(result['ms']['read_actions']['mean'], 1.5)
+            self.assertEqual(result['ms']['feedback_send']['count'], 1)
+            self.assertEqual(result['ms']['end_to_next_wait']['count'], 2)
+            self.assertEqual(result['longest_end_to_next_wait'],
+                             dict(ms=10, feedback_send_ms=3, read_actions_ms=1))
+            # Do not bridge a policy or visibility filter.
+            del slots[20_000_000]
+            self.assertIsNone(receiver_timing(slots)['longest_end_to_next_wait'])
+            path.write_text(xr(0)+xr(0)+post+xr(1))
+            self.assertEqual(receiver_timing(trace_rows(path))['post_slots'], 0)
+            for invalid in ('30 20 40 50', '0 30 40 50', '20 50 40 60', '0 0 40 30', '1 2'):
+                path.write_text(xr(0)+'post 10000000 '+invalid+'\n')
+                with self.assertRaises(ValueError):
+                    trace_rows(path)
+
     def test_comparison_counts_only_complete_observations(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

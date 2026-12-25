@@ -390,6 +390,15 @@ stream = replace_once(stream, 'render_end();', '''render_end();
             trace.report(frame_state.predictedDisplayTime, frame_state.predictedDisplayPeriod,
                          left->feedback.frame_index, left->feedback.times_displayed > 1, reuse,
                          was_blurred || notification.blurred());''')
+stream = replace_once(stream, '// Network operations may be blocking,', '''int64_t send_begin{}, send_end{};
+    // Network operations may be blocking,''')
+stream = replace_once(stream, 'network_session->send_control(std::span(packets));',
+    '''if (trace.enabled) send_begin = instance.now();
+                network_session->send_control(std::span(packets));
+                if (trace.enabled) send_end = instance.now();''')
+stream = replace_once(stream, 'read_actions();', '''const auto actions_begin = trace.enabled ? instance.now() : 0;
+    read_actions();
+    if (trace.enabled) trace.post(frame_state.predictedDisplayTime, send_begin, send_end, actions_begin, instance.now());''')
 stream = replace_once(stream, '\tquery_pool_filled = true;', '''    query_pool_filled = !reuse;
     gpu_prediction = frame_state.predictedDisplayTime;''')
 stream=between(stream,'network_session->send_control(from_headset::get_application_list{','next_gui_status = stream_tab::hidden;')

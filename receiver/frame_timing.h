@@ -50,6 +50,14 @@ struct FrameTiming {
             reuse ? 0 : acquire, reuse ? 0 : wait_image, reuse ? 0 : image_ready,
             reuse ? 0 : submit, reuse ? 0 : submitted, end_start, end_done, waited, blur);
     }
+    void post(int64_t prediction, int64_t send_begin, int64_t send_end,
+              int64_t actions_begin, int64_t actions_end) const
+    {
+        // A skipped or failed send has no complete interval.
+        __android_log_print(ANDROID_LOG_INFO, "PocketXRFrame",
+            "post %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64,
+            prediction, send_end ? send_begin : 0, send_end, actions_begin, actions_end);
+    }
     void gpu(int64_t prediction, int64_t start, int64_t end, float seconds) const
     {
         if (enabled && prediction)

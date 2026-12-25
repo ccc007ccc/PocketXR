@@ -131,6 +131,8 @@ python3 -B tools/android/report_pipeline.py RUN --latch-only
 
 全段 `unmatched_trace` 统计缺少头显日志的完整双眼反馈周期，`unmatched_feedback` 统计所选编码帧中未匹配完整反馈的头显日志周期。两项都不能直接推算网络丢帧。发送与收齐跨越两台设备的时钟，`negative_network_samples` 标记负时间差的首显对数，统计保留原始估计值。
 
+头显的 `post` 行记录提交后反馈发送和读取输入的耗时。`receiver.ms.feedback_send` 只统计成功返回的反馈发送调用，`read_actions` 覆盖读取输入的整个调用。`end_to_next_wait` 从 `xrEndFrame` 返回算到相邻日志中的下一次 `xrWaitFrame` 调用。`receiver.longest_end_to_next_wait` 列出最长间隔及其对应的两段耗时。该间隔还可能包含未记录的循环、应用暂停和日志缺口。旧日志缺少 `post` 时仍能查看总间隔，两段耗时留空。
+
 #### 手机编码提交前的耗时
 
 V4L2 的两组分段均从双眼较早的编码 PTS 算起，使用手机单调时钟。`v4l2.last_output` 对每一对编码帧选择手机最后收到编码输出的眼，无需头显日志。带 `--trace` 时另有 `v4l2.first_display`，沿用首次双眼显示反馈中较晚解码完成的眼。无线到达顺序可能改变这只眼的选择。`eyes` 给出各眼被选中的次数。若缺少提交时间戳或没有对应样本，该组为 `null`。

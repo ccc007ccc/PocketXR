@@ -11,6 +11,7 @@ from report_benchmark import rows, percentiles
 XR = ('prediction period frame policy burst repeat reuse wait_start wait_end begin_start begin_end '
       'select_start select_end acquire wait_image image_ready submit submitted end_start end_done').split()
 GPU = 'prediction fence_start fence_end gpu'.split()
+POST = 'prediction send_begin send_end actions_begin actions_end'.split()
 
 
 def describe(samples):
@@ -81,9 +82,24 @@ def latch_frames(root, trial):
 
 def trace_rows(path):
     slots, intervals = {}, {}
+    previous = None
     for line in path.read_text().splitlines():
         words = line.split()
-        if not words or words[0] not in ('xr', 'gpu'):
+        if not words:
+            continue
+        if words[0] == 'post':
+            post = dict(zip(POST, map(int, words[1:]), strict=True))
+            # Only the first use of a prediction owns its timing. A new xr
+            # row or a duplicate prediction must not fill a missing post.
+            if previous is None or previous['prediction'] != post['prediction'] or 'actions_end' in previous:
+                continue
+            start, end = post['send_begin'], post['send_end']
+            if (not previous['end_done'] <= post['actions_begin'] <= post['actions_end'] or
+                    ((start or end) and not previous['end_done'] <= start <= end <= post['actions_begin'])):
+                raise ValueError('Out-of-order post-submit timing')
+            previous.update(post)
+            continue
+        if words[0] not in ('xr', 'gpu'):
             continue
         fields, target = (XR, slots) if words[0] == 'xr' else (GPU, intervals)
         # Earlier traces did not record pending-eye waits or blur redraws.
@@ -94,6 +110,10 @@ def trace_rows(path):
         # Keep the first blit and its GPU interval, just as for feedback.
         if key in target and fields is XR and target[key]['frame'] != item['frame']:
             raise ValueError('Multiple video frames for one prediction')
+        if fields is XR:
+            if previous is not None and key > previous['prediction']:
+                previous['next_prediction'] = key
+            previous = item if key not in target else None
         target.setdefault(key, item)
     for key, item in slots.items():
         if key in intervals and not item['reuse']:
@@ -121,6 +141,8 @@ def receiver_timing(slots):
         raise ValueError('No PocketXRFrame rows matched this run')
     drawn = [x for x in active if not x['reuse']]
     gpu = [x for x in drawn if 'gpu' in x]
+    post = [x for x in active if 'actions_end' in x]
+    sent = [x for x in post if x['send_begin']]
     stages = {}
     for group, name, start, end in (
             (active, 'xrWaitFrame', 'wait_start', 'wait_end'),
@@ -131,8 +153,26 @@ def receiver_timing(slots):
             (drawn, 'acquire', 'acquire', 'wait_image'),
             (drawn, 'swapchain_wait', 'wait_image', 'image_ready'),
             (drawn, 'submit', 'submit', 'submitted'),
-            (gpu, 'next_fence_wait', 'fence_start', 'fence_end')):
+            (gpu, 'next_fence_wait', 'fence_start', 'fence_end'),
+            (sent, 'feedback_send', 'send_begin', 'send_end'),
+            (post, 'read_actions', 'actions_begin', 'actions_end')):
         stages[name] = describe(x[end] - x[start] for x in group)
+    # Require two adjacent log entries in the selected sample. This interval
+    # includes unlogged iterations and pauses, not just send and input work.
+    between = []
+    for item in active:
+        following = slots.get(item.get('next_prediction'))
+        if following and following['wait_start'] >= item['end_done']:
+            between.append((following['wait_start'] - item['end_done'], item))
+    stages['end_to_next_wait'] = describe(span for span, _ in between)
+    longest = None
+    if between:
+        span, item = max(between, key=lambda entry: entry[0])
+        longest = dict(ms=round(span/1e6, 3),
+                       feedback_send_ms=round((item['send_end']-item['send_begin'])/1e6, 3)
+                       if item.get('send_begin') else None,
+                       read_actions_ms=round((item['actions_end']-item['actions_begin'])/1e6, 3)
+                       if 'actions_end' in item else None)
     stages['gpu'] = describe(x['gpu'] for x in gpu)
     # Reuse still submits an OpenXR layer, but skips the projection pass.
     # A drawn frame with an unavailable timestamp has unknown GPU cost.
@@ -140,6 +180,7 @@ def receiver_timing(slots):
                                                 if x['reuse'] or 'gpu' in x)
     return dict(slots=len(active), bursts=sum(x['burst'] for x in active), repeats=sum(x['repeat'] for x in active),
                 reuses=len(active)-len(drawn), missing_gpu=len(drawn)-len(gpu),
+                post_slots=len(post), longest_end_to_next_wait=longest,
                 policies=dict(Counter(x['policy'] for x in active)),
                 hz=dict(Counter(round(1e9 / x['period']) for x in active if x['period'] > 0)),
                 end_after_prediction=sum(x['end_done'] > x['prediction'] for x in active), ms=stages)
