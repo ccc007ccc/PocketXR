@@ -114,6 +114,23 @@ def stereo_feedback(slots, compositions, feedback=None):
     }
 
 
+def transport_summary(root, journals, packets, displayed):
+    final = root / 'transport-summary.json'
+    if final.is_file():
+        return json.loads(final.read_text()), 'final'
+    snapshot = root / 'transport-disconnect-summary.json'
+    if not snapshot.is_file():
+        return {}, 'missing'
+    # Android may stop a game without destroying its OpenXR instance. Only
+    # use a disconnect record tied to the complete, single feedback journal.
+    data = json.loads(snapshot.read_text())
+    if (not isinstance(data, dict) or len(journals) != 1 or data.get('journal') != journals[0].name or
+            not packets or type(data.get('feedback_packets')) is not int or data['feedback_packets'] != packets or
+            type(data.get('displayed_feedback')) is not int or data['displayed_feedback'] != displayed):
+        return {}, 'unverified_disconnect'
+    return data, 'disconnect'
+
+
 def summarize(directory, required_seconds):
     root = directory / 'runtime' if (directory / 'runtime').is_dir() else directory
     run = json.loads((directory / 'run-summary.json').read_text())
@@ -124,12 +141,16 @@ def summarize(directory, required_seconds):
     feedback = {}
     sessions = []
     compositions = list(rows(root / 'compositor-frames.jsonl'))
-    for file in sorted(root.glob('feedback-*.jsonl')):
+    journals = sorted(root.glob('feedback-*.jsonl'))
+    packet_count = displayed_count = 0
+    for file in journals:
         slots = {}
         eye_frames = {}
         for value in rows(file):
             key = (file.name, value['eye'], value['frame'])
+            packet_count += 1
             if timestamp := value.get('predicted_display_time', 0):
+                displayed_count += 1
                 slots.setdefault(timestamp, {})[value['eye']] = value['frame']
             merged = feedback.setdefault(key, {})
             eye_frames[key[1:]] = merged
@@ -150,8 +171,8 @@ def summarize(directory, required_seconds):
     application_times = sorted({value['source_display_time_ns'] for value in compositions
                                 if value.get('source_display_time_ns', 0) > 0})
     intervals = [(b-a)/1e6 for a, b in zip(application_times, application_times[1:]) if b > a]
-    transport_path = root / 'transport-summary.json'
-    transport = json.loads(transport_path.read_text()) if transport_path.is_file() else {}
+    transport, transport_source = transport_summary(root, journals, packet_count, displayed_count)
+    generations = transport.get('connection_generations')
     metrics_path = directory / 'phone-metrics.jsonl'
     telemetry = list(rows(metrics_path)) if metrics_path.is_file() else []
     timing_path = root / 'vrapi-frame-timing.jsonl'
@@ -174,7 +195,7 @@ def summarize(directory, required_seconds):
         'observed_seconds': duration,
         'single_session_source_span_met': source_span_met,
         'remote_duration_gate_passed': bool(not offline and duration >= required_seconds and source_span_met
-                                          and transport.get('connection_generations') == 1),
+                                          and type(generations) is int and generations == 1),
         'benchmark_complete': False,
         'compositor_frames': len(compositions),
         'compositor_time_span_seconds': round(span, 3),
@@ -191,6 +212,7 @@ def summarize(directory, required_seconds):
         'predicted_display_samples': len(displayed),
         'predicted_display_is_optical_latency': False,
         'transport': transport,
+        'transport_source': transport_source,
         'phone_telemetry_samples': len(telemetry),
         'gpu_clock_hz': percentiles([value['gpu_clock_hz'] for value in telemetry
                                     if value.get('gpu_clock_hz') is not None]),

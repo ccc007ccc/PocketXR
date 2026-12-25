@@ -158,6 +158,39 @@ class StereoReport(unittest.TestCase):
             (d / 'feedback-2.jsonl').write_bytes((d / 'feedback-1.jsonl').read_bytes())
             self.assertFalse(summarize(d, 10)['single_session_source_span_met'])
 
+    def test_disconnect_summary_requires_matching_raw_feedback_and_one_connection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            (d / 'run-summary.json').write_text('{"observation_seconds":15,"offline_test":false}')
+            (d / 'compositor-frames.jsonl').write_text(
+                '{"frame":0,"display_time_ns":1,"source_display_time_ns":1}\n'
+                '{"frame":1,"display_time_ns":2,"source_display_time_ns":2}\n')
+            journal = d / 'feedback-1.jsonl'
+            # Decoder-only packets and repeats count toward the journal size.
+            journal.write_text(''.join(json.dumps(dict(eye=e, frame=i, predicted_display_time=t))+'\n'
+                for e in (0, 1) for i, t in ((0, 0), (0, 1), (0, 2), (1, 10_000_000_001))))
+            path = d / 'transport-disconnect-summary.json'
+            valid = dict(journal=journal.name, feedback_packets=8, displayed_feedback=6, connection_generations=1)
+
+            def check(**changes):
+                path.write_text(json.dumps(dict(valid, **changes)))
+                return summarize(d, 10)
+
+            self.assertEqual(summarize(d, 10)['transport_source'], 'missing')
+            self.assertEqual(check()['transport_source'], 'disconnect')
+            self.assertTrue(check()['remote_duration_gate_passed'])
+            for changes in (dict(journal='feedback-2.jsonl'), dict(feedback_packets=4), dict(displayed_feedback=4)):
+                result = check(**changes)
+                self.assertEqual(result['transport_source'], 'unverified_disconnect')
+                self.assertFalse(result['remote_duration_gate_passed'])
+            for count in (0, 2, True, 1.0):
+                self.assertFalse(check(connection_generations=count)['remote_duration_gate_passed'])
+            (d / 'feedback-other.jsonl').write_text('')
+            self.assertFalse(check()['remote_duration_gate_passed'])
+            (d / 'transport-summary.json').write_text('{"connection_generations":2}')
+            self.assertEqual(check()['transport_source'], 'final')
+            self.assertFalse(check()['remote_duration_gate_passed'])
+
 
 if __name__ == '__main__':
     unittest.main()

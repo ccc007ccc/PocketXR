@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <poll.h>
 #include <thread>
@@ -626,6 +627,9 @@ int main(int argc, char **argv) {
         }
         server.stop();
         require(connects == 2 && disconnects >= 2, "Connection callbacks did not complete");
+        const auto snapshot=state.path/"transport-disconnect-summary.json";
+        require(!std::filesystem::exists(snapshot),"Unexpected disconnect summary without a capture");
+        callbacks.journal_directory=state.path.string();
         callbacks.receivers=PocketXRRemoteCallbacks::Receivers::PocketXR;
         std::atomic<bool> hand_seen=false,touch_seen=false;
         callbacks.hand=[&](const auto &wire,int64_t offset) {
@@ -647,17 +651,35 @@ int main(int argc, char **argv) {
         for (int round=0; round<2; ++round) {
             Client client{key,exclusive.pin(),round==1,round==1,false,pocketxr::receiver_version,false,false,round==1};
             client.synchronize(exclusive,round ? wivrn::h264 : wivrn::h265);
+            require(!std::filesystem::exists(snapshot),"Stale disconnect summary during an active session");
             require(exclusive.pocketxr_receiver(),"Incorrect receiver identity");
             client.check_controls(exclusive,round==1);
             if(round==1) until([&]{return hand_seen && touch_seen;},"Missing hand joints or contact");
             client.check_video(exclusive);
+            const auto reports=exclusive.metrics().feedback_packets;
             client.close();
             until([&]{return !exclusive.connected();},"PocketXR failed to disconnect");
+            std::ifstream summary(snapshot);
+            std::string record;
+            require(std::getline(summary,record) && record.ends_with("\"}") &&
+                    record.find("\"connection_generations\":"+std::to_string(round+1)+",")!=std::string::npos &&
+                    record.find("\"feedback_packets\":"+std::to_string(reports)+",")!=std::string::npos,
+                    "Missing or incorrect disconnect counters");
+            constexpr std::string_view key_name="\"journal\":\"";
+            const auto index=record.find(key_name);
+            require(index!=std::string::npos,"Missing feedback journal name");
+            const auto name=record.substr(index+key_name.size(),record.size()-index-key_name.size()-2);
+            require(name.starts_with("feedback-") && name.ends_with(".jsonl") && name.find('/')==std::string::npos,
+                    "Expected a feedback journal basename");
+            std::ifstream feedback(state.path/name);
+            uint64_t rows=0;
+            while(std::getline(feedback,record)) ++rows;
+            require(feedback.eof() && rows==reports,"Disconnect summary precedes feedback flush");
         }
         exclusive.stop();
         std::cout << "{\"success\":true,\"pocketxr_exclusive\":true,\"diagnostic_only\":true,\"mode\":\"phone_tcp_udp_loopback\","
             "\"notifications_legacy_and_card\":true,\"optical_hand_and_touch\":true,"
-            "\"udp_batch_and_video_verified\":true,"
+            "\"udp_batch_and_video_verified\":true,\"disconnect_summary_verified\":true,"
             "\"real_headset_verified\":false,\"encrypted_pairing\":true,\"paired_reconnect\":true,"
             "\"tcp_coalesced_audio_verified\":true,"
             "\"recenter_flag_and_retry_verified\":true,\"recenter_requests\":"<<recenter_requests<<","

@@ -129,6 +129,7 @@ class PeerSession {
     pocketxr::Codec active_codec=pocketxr::Codec::Auto;
     int decoder_mask=0;
     bool sending=false;
+    std::string feedback_name;
     std::ofstream feedback_journal;
     std::ofstream traffic_journal;
     std::pair<Incoming,int> receive(std::chrono::seconds timeout, bool udp=false) {
@@ -348,7 +349,8 @@ public:
         : control(std::move(tcp)),cancellation(cancel),callbacks(std::move(observer)),state(std::move(directory)) {
         if (!callbacks.journal_directory.empty()) {
             std::filesystem::create_directories(callbacks.journal_directory);
-            feedback_journal.open(callbacks.journal_directory+"/feedback-"+std::to_string(now_ns())+".jsonl");
+            feedback_name="feedback-"+std::to_string(now_ns())+".jsonl";
+            feedback_journal.open(callbacks.journal_directory+"/"+feedback_name);
             if (!feedback_journal) throw std::runtime_error("Cannot record decoder feedback");
         }
         sockaddr_in6 local{}; socklen_t length=sizeof(local);
@@ -635,7 +637,8 @@ public:
         ++depth;
         changed.notify_all();
     }
-    void stop() {
+    // The name is valid for the lifetime of this session. A failed flush invalidates it.
+    std::string_view stop() {
         std::lock_guard stop_lock(stop_mutex);
         live=false; changed.notify_all();
         if (control.get_fd()>=0) ::shutdown(control.get_fd(),SHUT_RDWR);
@@ -644,6 +647,7 @@ public:
         if (sender.joinable()) sender.join();
         if (feedback_journal) feedback_journal.flush();
         if (traffic_journal.is_open()) traffic_journal.flush();
+        return feedback_journal ? std::string_view(feedback_name) : std::string_view{};
     }
     void statistics() const {
         std::cout<<statistics_json()<<'\n';
@@ -708,6 +712,7 @@ struct PocketXRStream::Impl {
     std::mutex join_mutex;
     std::shared_ptr<PeerSession> peer;
     std::string last_statistics="{}";
+    std::filesystem::path disconnect_summary;
     std::optional<wivrn::TCPListener> listener;
     std::mutex enable_mutex;
     std::condition_variable enabled_changed;
@@ -725,6 +730,11 @@ struct PocketXRStream::Impl {
         if (pairing_pin.size()!=6 || pairing_pin.find_first_not_of("0123456789")!=std::string::npos)
             throw std::runtime_error("PIN must contain six digits");
         std::filesystem::create_directories(directory);
+        // Auto counts its own successful connections across protocols.
+        if (!callbacks.journal_directory.empty() && callbacks.receivers!=PocketXRRemoteCallbacks::Receivers::Both) {
+            disconnect_summary=callbacks.journal_directory+"/transport-disconnect-summary.json";
+            invalidate_summary();
+        }
         // A temporarily busy WiVRn port must not prevent the ALVR family from starting.
         try { listener.emplace(9757); }
         catch(const std::system_error &error) {
@@ -734,6 +744,32 @@ struct PocketXRStream::Impl {
         worker=std::thread([this] { run(); });
     }
     std::shared_ptr<PeerSession> current() const { std::lock_guard lock(mutex); return peer; }
+    void invalidate_summary() const noexcept {
+        if (disconnect_summary.empty()) return;
+        std::error_code error;
+        std::filesystem::remove(disconnect_summary,error);
+        if (error) __android_log_print(ANDROID_LOG_WARN,"PocketXRStream","Cannot clear disconnect summary");
+    }
+    // A game may wait for reconnection and never destroy its XR instance.
+    // Keep the drained peer's statistics separate from the final runtime summary.
+    void save_disconnect(std::string_view stats,std::string_view journal) const noexcept {
+        if (disconnect_summary.empty() || journal.empty() || !stats.ends_with('}')) return;
+        try {
+            auto temporary=disconnect_summary;
+            temporary+=".tmp";
+            std::ofstream output(temporary);
+            output<<stats.substr(0,stats.size()-1)<<",\"connection_generations\":"<<connection_generation.load()
+                  <<",\"journal\":\""<<journal<<"\"}\n";
+            output.close();
+            std::error_code error;
+            if (output) {
+                std::filesystem::rename(temporary,disconnect_summary,error);
+                if (!error) return;
+            }
+            std::filesystem::remove(temporary,error);
+        } catch (...) { /* Optional capture failures must not interrupt reconnection. */ }
+        __android_log_print(ANDROID_LOG_WARN,"PocketXRStream","Cannot publish disconnect summary");
+    }
     void run() {
         while (!stopping) {
             if (!enabled) {
@@ -751,6 +787,7 @@ struct PocketXRStream::Impl {
                 peer_cancelled=false;
                 if (stopping || !enabled) { peer_cancelled=true; continue; }
                 auto [socket,address]=listener->accept(); (void)address;
+                invalidate_summary();
                 auto session=std::make_shared<PeerSession>(std::move(socket),pairing_pin,directory,peer_cancelled,callbacks);
                 { std::lock_guard lock(mutex); peer=session; }
                 session->start();
@@ -764,8 +801,10 @@ struct PocketXRStream::Impl {
                 if (!listener) std::this_thread::sleep_for(250ms);
             }
             if (auto session=current()) {
-                session->stop();
-                std::lock_guard lock(mutex); last_statistics=session->statistics_json(); peer.reset();
+                const auto journal=session->stop();
+                auto stats=session->statistics_json();
+                if (is_connected) save_disconnect(stats,journal);
+                std::lock_guard lock(mutex); last_statistics=std::move(stats); peer.reset();
             }
             is_connected=false;
             if (callbacks.connection) callbacks.connection(false);
