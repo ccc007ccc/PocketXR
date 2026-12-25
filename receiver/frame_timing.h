@@ -32,14 +32,8 @@ struct FrameTiming {
     StereoPolicy policy = StereoPolicy::smooth;
     void choose_policy(int64_t prediction)
     {
-        const auto &mode = selection_mode();
         waited = false;
-        if (enabled && mode == "compare") policy = comparison_policy(prediction);
-        else if (enabled && mode == "compare_wait") policy = comparison_policy(prediction, StereoPolicy::smooth_wait);
-        else if (mode == "smooth_wait") policy = StereoPolicy::smooth_wait;
-        else if (mode == "late") policy = StereoPolicy::late;
-        else if (mode == "latest") policy = StereoPolicy::latest;
-        else policy = StereoPolicy::smooth;
+        policy = selection_policy(selection_mode(), enabled, prediction);
     }
     int64_t wait_start{}, wait_end{}, begin_start{}, begin_end{}, select_start{}, select_end{};
     int64_t acquire{}, wait_image{}, image_ready{}, submit{}, submitted{}, end_start{}, end_done{};

@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <string_view>
 
 namespace pocketxr {
 enum class StereoPolicy { smooth, latest, late, smooth_wait };
@@ -17,6 +18,20 @@ inline StereoPolicy comparison_policy(int64_t prediction, StereoPolicy trial = S
 {
     const auto block = (prediction / 2'000'000'000) % 4;
     return block == 1 || block == 2 ? trial : StereoPolicy::smooth;
+}
+
+inline StereoPolicy selection_policy(std::string_view mode, bool trace_enabled, int64_t prediction)
+{
+    if (trace_enabled) {
+        if (mode == "compare") return comparison_policy(prediction);
+        if (mode == "compare_wait") return comparison_policy(prediction, StereoPolicy::smooth_wait);
+        // Isolate burst handling with no pending-eye wait in either arm.
+        if (mode == "compare_latest") return comparison_policy(prediction, StereoPolicy::latest);
+    }
+    if (mode == "smooth_wait") return StereoPolicy::smooth_wait;
+    if (mode == "late") return StereoPolicy::late;
+    if (mode == "latest") return StereoPolicy::latest;
+    return StereoPolicy::smooth;
 }
 
 // Only wait on a repeat. Leave a full refresh plus CPU/GPU headroom for

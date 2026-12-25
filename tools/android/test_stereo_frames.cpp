@@ -104,15 +104,25 @@ int main() {
         assert(pocketxr::selection_budget(100*ms,10*ms,0,mode) == cap);
         assert(pocketxr::selection_budget(13*ms,10*ms,0,mode) == std::min(cap,ms));
     }
-    assert(pocketxr::comparison_policy(1999*ms,smooth_wait) == smooth);
-    assert(pocketxr::comparison_policy(2000*ms,smooth_wait) == smooth_wait);
-    assert(pocketxr::comparison_policy(5999*ms,smooth_wait) == smooth_wait);
-    assert(pocketxr::comparison_policy(6000*ms,smooth_wait) == smooth);
-    assert(pocketxr::comparison_policy(1999*ms) == pocketxr::StereoPolicy::smooth);
-    assert(pocketxr::comparison_policy(2000*ms) == pocketxr::StereoPolicy::late);
-    assert(pocketxr::comparison_policy(5999*ms) == pocketxr::StereoPolicy::late);
-    assert(pocketxr::comparison_policy(6000*ms) == pocketxr::StereoPolicy::smooth);
-    assert(pocketxr::comparison_policy(8000*ms) == pocketxr::StereoPolicy::smooth);
+    using pocketxr::selection_policy;
+    const auto check_comparisons = [](int64_t prediction, bool trial) {
+        assert(selection_policy("compare", true, prediction) == (trial ? late : smooth));
+        assert(selection_policy("compare_wait", true, prediction) == (trial ? smooth_wait : smooth));
+        const auto policy = selection_policy("compare_latest", true, prediction);
+        assert(policy == (trial ? latest : smooth));
+        assert(!pocketxr::waits_for_pair(policy));
+    };
+    check_comparisons(2000*ms-1, false);
+    check_comparisons(2000*ms, true);
+    check_comparisons(4000*ms, true);
+    check_comparisons(6000*ms-1, true);
+    check_comparisons(6000*ms, false);
+    check_comparisons(8000*ms, false);
+    for (auto mode : {"", "smooth", "compare", "compare_wait", "compare_latest"})
+        assert(selection_policy(mode, false, 2000*ms) == smooth);
+    assert(selection_policy("latest", false, 2000*ms) == latest);
+    assert(selection_policy("late", false, 2000*ms) == late);
+    assert(selection_policy("smooth_wait", false, 2000*ms) == smooth_wait);
     for (unsigned flags=0; flags<64; ++flags)
         assert(pocketxr::reuse_projection(flags&1, flags&2, flags&4, flags&8, flags&16, flags&32)
                == (flags == 11));

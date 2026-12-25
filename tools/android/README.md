@@ -96,7 +96,7 @@ python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-onl
 | 手机 | `debug.pocketxr.gputime` | 默认关闭，仅 V4L2 采集有效。`1` 逐帧计时，`compare` 每 32 帧按关闭、开启、开启、关闭循环。查询和额外的 `glFlush` 会改变等待位置 |
 | 手机 | `debug.pocketxr.dscp` | 默认关闭。`1` 给 PocketXR 接收端的 UDP 视频设置 AF41。`compare` 仅在采集时每 64 个视频帧按原值、AF41、AF41、原值循环 |
 | Quest | `debug.pocketxr.trace` | `1` 逐帧计时，仅记录帧号、时序和调度标记 |
-| Quest | `debug.pocketxr.pick` | 默认 `smooth` 平滑，`latest` 选最新完整对。`late` 在最新策略上最多等 1/10 周期，`smooth_wait` 在平滑策略上最多等 2 ms。开启 trace 后，`compare` 对照平滑与延后，`compare_wait` 对照平滑与平滑等待 |
+| Quest | `debug.pocketxr.pick` | 默认 `smooth` 平滑，`latest` 选最新完整对。`late` 在最新策略上最多等 1/10 周期，`smooth_wait` 在平滑策略上最多等 2 ms。开启 trace 后，`compare` 对照平滑与延后，`compare_wait` 对照平滑与平滑等待，`compare_latest` 对照平滑与最新（两组都不等待） |
 | Quest | `debug.pocketxr.hz` | 支持时单独申请 72、80、90 或 120 Hz。用实际预测周期确认是否生效 |
 
 启动接收端前在手机另一个 Termux 窗口执行 `adb -s QUEST_SERIAL logcat -v raw -T 1 'PocketXRFrame:I' '*:S' > .cache/quest.frames`，结束后停止此命令。每次运行单独存放。Ubuntu 内将 `RUN` 替换为包含单段包日志和反馈的目录。支持可选 `visible-ranges.json` 的 `half_open_frame_ranges` 字段，内容为可见帧号区间列表，包含起点、排除终点。默认统计整段。首显以相同预测时刻和视频帧号的双眼反馈为准，重复提交同一预测取首次。Vulkan 时间来自下一次等待 Fence 后取回的上一帧查询。`xrWaitFrame` 可与前帧重叠，各段分位数不可相加。预测时间不能直接代表光学延迟。
@@ -108,7 +108,7 @@ python3 -B tools/android/report_pipeline.py RUN --trace .cache/quest.frames
 
 视频优先级实验只修改当前连接的 UDP 套接字，保留 ECN 位，跳过已有非零 DSCP 的连接。标记写入或回读失败时尝试恢复原值并停止切换。音频和控制消息继续走 TCP。采集时 `traffic-*.jsonl` 记录每眼发送时的套接字标记。`--dscp` 仅统计两眼记录齐全、标记一致且符合筛选值的帧。回读只能确认手机端的设置，无法确定接入点如何处理。比较时同时看首显率、不同源画面频率、延迟分布和不足 50 ms 的比例，注意链路丢包也会影响关键帧请求次数。
 
-检查 `receiver.hz` 的实测分布。若与请求不同，可读取头显的 `debug.oculus.refreshRate` 检查是否有系统覆盖。接收端不会改动系统属性。`by_policy` 的 0、1、2、3 分别对应平滑、最新、延后、平滑等待。两种对照都按预测显示时钟每 2 秒切换，按基线、实验、实验、基线循环。仅在本次原本要复用旧画面且最近一个周期有新眼图像到达时才允许等待。预算还要为提交保留一个刷新周期和至少 2 ms 余量。线程唤醒可能超出请求的等待时长。
+检查 `receiver.hz` 的实测分布。若与请求不同，可读取头显的 `debug.oculus.refreshRate` 检查是否有系统覆盖。接收端不会改动系统属性。`by_policy` 的 0、1、2、3 分别对应平滑、最新、延后、平滑等待。三种对照都按预测显示时钟每 2 秒切换，按基线、实验、实验、基线循环。仅在本次原本要复用旧画面且最近一个周期有新眼图像到达时才允许等待。预算还要为提交保留一个刷新周期和至少 2 ms 余量。线程唤醒可能超出请求的等待时长。
 
 `by_policy` 按匹配到双眼反馈的显示周期累计时长计算源画面频率。`selection` 记录等待次数、等到新双眼对的次数、等待时的选帧耗时、重复画面、复用次数以及涉及通知模糊的重复画面。旧日志不提供等待和模糊标记。`end_after_prediction` 只检查提交返回时刻是否晚于预测显示，无法证明实际显示没有丢帧。全段 `encoded_source_fps` 与 `source_fps` 则按编码 PTS 计算，分别统计送入编码器和首次双眼提交的不同源时间戳。反馈缺失可能来自采集结束或反馈包丢失。V4L2 的 `pair_ms` 统计每对从开始绘制至两眼编码均返回的时间，`first_pair_ms.total` 从最早的编码 PTS 算到首次预测显示，仅统计有首次双眼反馈的画面。
 
