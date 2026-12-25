@@ -1,11 +1,59 @@
 #!/usr/bin/env python3
-"""Verify WiVRn accounting with partial, repeated and reordered feedback."""
+"""Verify local Quest samples and WiVRn accounting with partial or repeated feedback."""
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
+from collect_quest_metrics import parse, report
 from report_benchmark import stage_timings, stereo_feedback, summarize
+
+
+class QuestReport(unittest.TestCase):
+    def test_warmup_and_halves_use_elapsed_time(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / 'metrics.log'
+            samples = [(0, 1, 72), (2, 73, 72), (3, 60, 72), (4, 50, 72), (7, 0, 90), (12, 90, 90)]
+            lines = [f'{100+t}.000 123 456 I VrApi : FPS={fps}/{hz},Lat=1\n' for t, fps, hz in samples]
+            log.write_text('--------- beginning of main\n' + ''.join(lines) + '113.000 FPS=7/')
+            stats = report(log, 2)
+            self.assertTrue(stats['single_pid_verified'])
+            self.assertEqual(stats['skipped_samples'], 1)
+            self.assertEqual(stats['invalid_records'], 1)
+            self.assertEqual((stats['samples'], stats['span_seconds'], stats['max_gap_seconds']), (5, 10, 5))
+            self.assertEqual(stats['refresh_hz'], {'72': 3, '90': 2})
+            self.assertEqual(stats['over_refresh_samples'], 1)
+            self.assertEqual(stats['reported_fps'], dict(mean=54.6, p1=0, p5=0, p50=60))
+            self.assertEqual(stats['first_half']['samples'], 3)
+            self.assertEqual(stats['second_half']['reported_fps']['mean'], 45)
+            self.assertFalse(stats['performance_gain_established'])
+            self.assertFalse(stats['same_world_verified'])
+            self.assertNotIn('sdk_fields_raw', json.dumps(stats))
+            journal = Path(temp) / 'quest-metrics.jsonl'
+            journal.write_text(''.join(json.dumps(dict(parse(line), pid=123))+'\n' for line in lines) + '{"fps"')
+            self.assertEqual(report(journal, 2), stats)
+
+    def test_invalid_records_and_process_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / 'metrics.log'
+            line = '100.000 123 456 I VrApi : FPS=58.5/72\n'
+            later = line.replace('100.', '101.')
+            for text in ('100.000 FPS=4..5/72\n101.000 FPS=5/0\n', line, line+line, later+line,
+                         line+later.replace('123', '789')):
+                log.write_text(text)
+                with self.assertRaises(ValueError):
+                    report(log)
+            log.write_text(line+later)
+            self.assertIsNone(report(log)['first_half']['max_gap_seconds'])
+            for skip in (-1, float('nan'), 1):
+                with self.assertRaises(ValueError):
+                    report(log, skip)
+            journal = Path(temp) / 'quest-metrics.jsonl'
+            rows = [parse(line), {}, dict(parse(line), fps=float('nan')), dict(parse(line), fps=True), parse(later)]
+            journal.write_text('\n'.join(map(json.dumps, rows)))
+            stats = report(journal)
+            self.assertEqual(stats['invalid_records'], 3)
+            self.assertFalse(stats['single_pid_verified'])
 
 
 class StereoReport(unittest.TestCase):

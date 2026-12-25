@@ -384,6 +384,14 @@ python3 tools/android/report_benchmark.py private/quest/vrchat/native-时间 --m
 
 汇总区分实际解码、预测显示时间、持续时长、重连、渲染线程样本、功耗校准和 Quest 本地对照。客户端预测显示时间不能作为光学延迟；未提供真实远端时长与可比负载时不会标为基准完成。
 
+Quest 本地运行时，对单个游戏进程采集 `adb logcat --pid=PID -v epoch -T 1 VrApi:I '*:S'`，将输出保存到私有目录。下例在 Ubuntu 中跳过开头 60 秒，支持原始日志或已有的 `quest-metrics.jsonl`。需要 20 分钟有效样本时，还要为启动和预热另留时间。
+
+```sh
+python3 -B tools/android/collect_quest_metrics.py --report RUN/quest-vrapi.txt --skip-seconds 60
+```
+
+先查看有效样本跨度、最大采样间隔、刷新率分布和进程核对结果。前半段与后半段按时间中点划分。均值、P1、P5 和中位数对每条 VrApi 应用 FPS 报告等权统计，保留零值和超过刷新率的报告。低分位反映报告周期内的低帧率，无法推算单帧时长。对照手机时，需另行确认世界、人物负载、视角、眼图尺寸和刷新率。接收端的刷新次数和去重后的串流画面率都不能直接作为 Quest 本地游戏帧率。
+
 ## APK 静态审计
 
 在 Ubuntu 的项目目录运行：
