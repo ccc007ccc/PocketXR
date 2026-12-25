@@ -181,6 +181,22 @@ public:
         readback(low_latency,report.low_latency);
         return report;
     }
+    bool operating_rate(unsigned hz) {
+        v4l2_streamparm p{}; p.type=input;
+        p.parm.output.timeperframe={1,hz};
+        return TEMP_FAILURE_RETRY(ioctl(fd(),VIDIOC_S_PARM,&p))==0;
+    }
+    bool rates_match(unsigned operating,unsigned video) {
+        // Qualcomm uses OUTPUT (raw input) for throughput and CAPTURE for
+        // the encoded frame rate. Never accept a change to the latter.
+        for(auto type:{input,capture}) {
+            v4l2_streamparm p{}; p.type=type;
+            if(TEMP_FAILURE_RETRY(ioctl(fd(),VIDIOC_G_PARM,&p))<0) return false;
+            auto t=type==input ? p.parm.output.timeperframe : p.parm.capture.timeperframe;
+            if(!t.numerator || t.denominator!=uint64_t(t.numerator)*(type==input ? operating : video)) return false;
+        }
+        return true;
+    }
     bool bitrate(unsigned mbps) {
         v4l2_control c{V4L2_CID_MPEG_VIDEO_BITRATE,int(mbps*500000)};
         return TEMP_FAILURE_RETRY(ioctl(fd(),VIDIOC_S_CTRL,&c))==0;
@@ -218,7 +234,7 @@ public:
             const uint32_t bytes=p.bytesused-p.data_offset;
             buf.sync(DMA_BUF_SYNC_START);
             post(channel,{Encoded,eye,frame->slot,frame->frame,(b.flags&V4L2_BUF_FLAG_KEYFRAME)?1u:0u,bytes,pts,
-                          frame->qbuf_ns,ready});
+                          frame->qbuf_ns,ready,frame->operating_hz});
             transfer(channel,static_cast<uint8_t *>(buf.address)+p.data_offset,bytes);
             buf.sync(DMA_BUF_SYNC_END);
             *frame={};
@@ -243,6 +259,7 @@ void run() {
     transfer(channel,reports,sizeof(reports));
     timeouts(channel,500);
     bool stopping=false;
+    OperatingRate operating;
     for(;;) {
         bool busy=enc[0].outstanding() || enc[1].outstanding();
         if(stopping && !busy) { post(channel,{Done}); return; }
@@ -270,6 +287,9 @@ void run() {
             continue;
         }
         require(m.kind==Frame && m.eye<2,"Unknown V4L2 request");
+        m.operating_hz=operating.apply(m.operating_hz,cfg.hz,
+            [&](unsigned i,unsigned hz){return enc[i].operating_rate(hz);},
+            [&](unsigned i,unsigned hz){return enc[i].rates_match(hz,cfg.hz);});
         enc[m.eye].submit(m);
     }
 }

@@ -92,6 +92,7 @@ python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-onl
 | 手机 | `debug.pocketxr.fence` | `0` 双眼整体同步，`1` 逐眼 Fence（默认），`compare` 在有采集目录时每 32 帧按整体、逐眼、逐眼、整体循环 |
 | 手机 | `debug.pocketxr.fuse` | 默认关闭。`1` 允许单投影层且未预览时直接转 NV12，支持透明混合、颜色缩放和偏置。`compare` 每 32 帧按关闭、开启、开启、关闭循环。用包日志的 `direct` 确认实际路径 |
 | 手机 | `debug.pocketxr.queue` | 默认 `adaptive`。单眼连续 4 次等待输出超过两个周期后从 3 帧收紧为 2 帧，连续 16 次深度为 1 且用时小于 1.5 个周期后恢复。可用 `2`、`3` 固定上限 |
+| 手机 | `debug.pocketxr.oprate` | 默认不更改。高通 V4L2 的 `90`、`120` 只提高原始输入队列的工作速率。录制时可用 `compare` 每 32 帧按原速、120、120、原速对照。验证两眼工作速率和编码帧率，失败回退。包日志 `operating_hz=0` 表示未启用或无法验证。工作速率升高可能增加功耗和发热 |
 | 手机 | `debug.pocketxr.dscp` | 默认关闭。`1` 给 PocketXR 接收端的 UDP 视频设置 AF41。`compare` 仅在采集时每 64 个视频帧按原值、AF41、AF41、原值循环 |
 | Quest | `debug.pocketxr.trace` | `1` 逐帧计时，仅记录帧号、时序和调度标记 |
 | Quest | `debug.pocketxr.pick` | 默认 `smooth` 平滑，`latest` 选最新完整对。`late` 在最新策略上最多等 1/10 周期，`smooth_wait` 在平滑策略上最多等 2 ms。开启 trace 后，`compare` 对照平滑与延后，`compare_wait` 对照平滑与平滑等待 |
@@ -101,7 +102,7 @@ python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-onl
 
 ```sh
 python3 -B tools/android/report_pipeline.py RUN --trace .cache/quest.frames
-# 单次只改变一项。手机对照可分别追加 --fenced 0/1、--direct 0/1 或 --dscp 0/34
+# 单次只改变一项。手机对照可分别追加 --fenced 0/1、--direct 0/1、--operating-hz 72/120 或 --dscp 0/34
 ```
 
 视频优先级实验只修改当前连接的 UDP 套接字，保留 ECN 位，跳过已有非零 DSCP 的连接。标记写入或回读失败时尝试恢复原值并停止切换。音频和控制消息继续走 TCP。采集时 `traffic-*.jsonl` 记录每眼发送时的套接字标记。`--dscp` 仅统计两眼记录齐全、标记一致且符合筛选值的帧。回读只能确认手机端的设置，无法确定接入点如何处理。比较时同时看首显率、不同源画面频率、延迟分布和不足 50 ms 的比例，注意链路丢包也会影响关键帧请求次数。

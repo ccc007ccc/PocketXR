@@ -153,7 +153,7 @@ def traffic_frames(root, dscp):
     return {i for i, mark in eyes[0].items() if mark == dscp and eyes[1].get(i) == dscp}
 
 
-def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None):
+def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, operating_hz=None):
     if list(root.glob('segment-*')):
         raise ValueError('A single capture segment is required')
     packets = [{x['frame']: x for x in rows(root / f'eye-{eye}-packets.jsonl') if x['frame'] >= 0}
@@ -163,9 +163,9 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None):
     if ranges.exists():
         regions = json.loads(ranges.read_text())['half_open_frame_ranges']
         keep = {i for i in keep if any(a <= i < b for a, b in regions)}
-    for flag, value in (('fenced', fenced), ('direct', direct)):
+    for flag, value in (('fenced', fenced), ('direct', direct), ('operating_hz', operating_hz)):
         if value is not None:
-            keep = {i for i in keep if all(p[i][flag] == value for p in packets)}
+            keep = {i for i in keep if all(p[i].get(flag) == value for p in packets)}
     if dscp is not None:
         keep &= traffic_frames(root, dscp)
     if not keep:
@@ -286,5 +286,7 @@ if __name__ == '__main__':
     parser.add_argument('--fenced', type=int, choices=(0, 1), help='filter a V4L2 comparison capture by mode')
     parser.add_argument('--direct', type=int, choices=(0, 1), help='select pairs using the same NV12 path in both eyes')
     parser.add_argument('--dscp', type=int, choices=(0, 34), help='require the same verified UDP marking for both eyes')
+    parser.add_argument('--operating-hz', type=int, help='select the same V4L2 operating rate in both eyes (0 = unverified)')
     args = parser.parse_args()
-    print(json.dumps(summarize(args.capture, args.trace, args.skip, args.fenced, args.direct, args.dscp), indent=2))
+    print(json.dumps(summarize(args.capture, args.trace, args.skip, args.fenced, args.direct, args.dscp,
+                               args.operating_hz), indent=2))

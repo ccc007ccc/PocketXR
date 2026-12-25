@@ -70,6 +70,7 @@ class PipelineReport(unittest.TestCase):
             for eye in (0, 1):
                 write(f'eye-{eye}-packets.jsonl', (
                     dict(frame=i, pts_us=i*10000, direct=int(i != 2), fenced=eye if i == 4 else 1,
+                         operating_hz=120 if i == 3 or eye else 72,
                          flags=int(i == 0 or (i == 1 and eye)))
                     for i in range(6)))
             write('compositor-frames.jsonl', (dict(frame=i, source_display_time_ns=i+1) for i in range(6)))
@@ -84,6 +85,9 @@ class PipelineReport(unittest.TestCase):
                      encode_begin=1, encode_end=2, send_begin=3)
                 for i, t in [(0, 10000000), (0, 20000000), (1, 0), (3, 300000000)] for eye in (0, 1)))
             result = summarize(root, trace, fenced=1, direct=1)
+            self.assertEqual(summarize(root, trace, operating_hz=120)['encoded_pairs'], 1)
+            with self.assertRaisesRegex(ValueError, 'No complete encoded pairs'):
+                summarize(root, trace, operating_hz=72)
             self.assertEqual(result['encoded_pairs'], 3)
             self.assertEqual(result['received_pairs'], 3)
             self.assertEqual(result['decoded_pairs'], 2)

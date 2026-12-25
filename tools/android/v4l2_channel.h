@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -13,9 +14,9 @@ namespace pocketxr::v4l2 {
 // registration transfers descriptors. No raw video travels over the channel.
 constexpr uint32_t slots=4, max_bytes=64*1024*1024, chunk=65536;
 struct Config {
-    uint32_t version=0x50585202, width, height, hz, mbps, seconds, hevc;
+    uint32_t version=0x50585203, width, height, hz, mbps, seconds, hevc;
     bool valid() const {
-        return version==0x50585202 && width>=128 && width<=4096 && !(width&1) &&
+        return version==0x50585203 && width>=128 && width<=4096 && !(width&1) &&
             height>=128 && height<=4096 && !(height&1) && hz>=1 && hz<=120 &&
             mbps>=10 && mbps<=200 && seconds>=1 && seconds<=5 && hevc<=1;
     }
@@ -25,6 +26,39 @@ struct Message {
     Kind kind;
     uint32_t eye=0, slot=0, frame=0, flags=0, bytes=0;
     int64_t pts=0, qbuf_ns=0, dqbuf_ns=0;
+    uint32_t operating_hz=0; // Frame request / Encoded verified rate at submission
+};
+
+inline unsigned operating_request(std::string_view mode,unsigned hz,bool capture,bool alternate) {
+    if(mode=="compare" && capture && hz<120) return alternate ? 120u : hz;
+    if(mode=="90" && hz<90) return 90;
+    if(mode=="120" && hz<120) return 120;
+    return 0;
+}
+
+// Optional msm_vidc operating rate. Change both sessions before the first
+// eye is queued and retain the verified value on each outstanding frame.
+class OperatingRate {
+    unsigned current=0;
+    bool disabled=false;
+public:
+    template<class Set, class Check>
+    unsigned apply(unsigned requested,unsigned hz,Set set,Check check) {
+        if(disabled || !requested || requested==current) return current;
+        if(requested<hz || requested>120) throw std::runtime_error("Invalid operating rate");
+        // Leave unsupported drivers untouched, even in comparison mode.
+        if(!current) {
+            if(!check(0,hz) || !check(1,hz)) { disabled=true; return 0; }
+            current=hz;
+        }
+        if(requested==current) return current;
+        if(set(0,requested) && set(1,requested) && check(0,requested) && check(1,requested))
+            return current=requested;
+        for(unsigned i:{0u,1u}) if(!check(i,hz)) set(i,hz);
+        if(!check(0,hz) || !check(1,hz)) throw std::runtime_error("Operating rate rollback failed");
+        disabled=true;
+        return current=0;
+    }
 };
 // Optional controls are never a prerequisite for starting the codec. Read
 // them back *after* STREAMON, including when the write was rejected.

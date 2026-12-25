@@ -141,6 +141,7 @@ class V4L2Encoder final : public V4L2VideoEncoder {
     const std::string fence_mode=option("debug.pocketxr.fence");
     bool capture=false;
     const std::string queue_mode=option("debug.pocketxr.queue");
+    const std::string operating_mode=option("debug.pocketxr.oprate");
     Statistics stats{};
     std::ofstream video[2],journal[2];
     uint64_t offset[2]{};
@@ -240,6 +241,7 @@ class V4L2Encoder final : public V4L2VideoEncoder {
                         <<",\"wait_ns\":"<<timing.wait<<",\"ready_ns\":"<<timing.ready<<",\"submitted_ns\":"<<timing.submitted
                         <<",\"qbuf_ns\":"<<m.qbuf_ns<<",\"dqbuf_ns\":"<<m.dqbuf_ns<<",\"depth\":"<<timing.depth
                         <<",\"limit\":"<<timing.limit<<",\"fenced\":"<<timing.fenced<<",\"direct\":"<<timing.direct
+                        <<",\"operating_hz\":"<<m.operating_hz
                         <<",\"offset\":"<<offset[m.eye]<<",\"bytes\":"<<m.bytes<<",\"flags\":"<<m.flags<<"}\n";
                     offset[m.eye]+=m.bytes;
                     require(video[m.eye] && journal[m.eye],"V4L2 capture write failed");
@@ -377,6 +379,7 @@ public:
             Timing timing[2];
             for(auto &m:messages) {
                 auto &t=timing[m.eye];
+                m.operating_hz=operating_request(operating_mode,config.hz,capture,alternate);
                 t.fenced=pipeline;
                 t.draw=timestamp();
                 glBindFramebuffer(GL_FRAMEBUFFER,fbo);
