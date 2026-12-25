@@ -81,6 +81,46 @@ python3 tools/android/report_benchmark.py RUN
 python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-only
 ```
 
+### 编码与 Quest 显示分段计时
+
+手机和接收端都要使用带计时支持的构建。诊断录制会增加负载，只用同一场景、配置和采集方式比较。手机在 V4L2 采集中记录两眼的 `v4l2-controls.jsonl` 与 `eye-*-packets.jsonl`，时间戳为手机单调时钟，单位纳秒，`pts_us` 除外。控制项在启动编码后回读，写入与读取都成功且值符合预期才记为已验证。QBUF 前到 DQBUF 后的区间含驱动排队和调度，GPU 同步等待也可能包含之前的游戏 GPU 任务。
+
+在对应设备的 shell 中用 `setprop` 设置下表临时属性，每轮从退出状态启动，保留和恢复原值。手机侧使用 root，头显用 ADB。首次记录前确认目标设备和测试包，保存测试前属性值，结束时清理本次启动的进程和临时属性。默认值为空时用 `setprop 名称 ''` 恢复。
+
+| 设备 | 属性 | 测试值 |
+| --- | --- | --- |
+| 手机 | `debug.pocketxr.fence` | `0` 双眼整体同步，`1` 逐眼 Fence（默认），`compare` 在有采集目录时每 32 帧按整体、逐眼、逐眼、整体循环 |
+| 手机 | `debug.pocketxr.fuse` | 默认关闭。`1` 允许单投影层且未预览时直接转 NV12，支持透明混合、颜色缩放和偏置。`compare` 每 32 帧按关闭、开启、开启、关闭循环。用包日志的 `direct` 确认实际路径 |
+| 手机 | `debug.pocketxr.queue` | 默认 `adaptive`。单眼连续 4 次等待输出超过两个周期后从 3 帧收紧为 2 帧，连续 16 次深度为 1 且用时小于 1.5 个周期后恢复。可用 `2`、`3` 固定上限 |
+| Quest | `debug.pocketxr.trace` | `1` 逐帧计时，仅记录帧号、时序和调度标记 |
+| Quest | `debug.pocketxr.pick` | 默认 `smooth` 平滑，`latest` 选最新完整对，`late` 在 `latest` 基础上仅在一眼先到且原本要复用时最多等待 1/10 周期。`compare` 需开启 trace，每 2 秒按平滑、延后、延后、平滑循环 |
+| Quest | `debug.pocketxr.hz` | 支持时单独申请 72、80、90 或 120 Hz。用实际预测周期确认是否生效 |
+
+启动接收端前在手机另一个 Termux 窗口执行 `adb -s QUEST_SERIAL logcat -v raw -T 1 'PocketXRFrame:I' '*:S' > .cache/quest.frames`，结束后停止此命令。每次运行单独存放。Ubuntu 内将 `RUN` 替换为包含单段包日志和反馈的目录。支持可选 `visible-ranges.json` 的 `half_open_frame_ranges` 字段，内容为可见帧号区间列表，包含起点、排除终点。默认统计整段。首显以相同预测时刻和视频帧号的双眼反馈为准，重复提交同一预测取首次。Vulkan 时间来自下一次等待 Fence 后取回的上一帧查询。`xrWaitFrame` 可与前帧重叠，各段分位数不可相加。预测时间不能直接代表光学延迟。
+
+```sh
+python3 -B tools/android/report_pipeline.py RUN --trace .cache/quest.frames
+# 单次只改变一项。手机对照可分别追加 --fenced 0/1 或 --direct 0/1
+```
+
+检查 `receiver.hz` 的实测分布。若与请求不同，可读取头显的 `debug.oculus.refreshRate` 检查是否有系统覆盖。接收端不会改动系统属性。`by_policy` 的 0、1、2 分别对应平滑、最新、延后，分母是有完整匹配反馈的显示周期总时长。全段 `encoded_source_fps` 与 `source_fps` 则按编码 PTS 计算，分别统计送入编码器和首次双眼提交的不同源时间戳。反馈缺失可能来自采集结束或反馈包丢失。V4L2 的 `pair_ms` 统计每对从开始绘制至两眼编码均返回的时间，`first_pair_ms.total` 从最早的编码 PTS 算到首次预测显示，仅统计有首次双眼反馈的画面。
+
+也可独立测试支持高通 V4L2 的手机，无需运行游戏。先在 Ubuntu 构建。
+
+```sh
+sh tools/build/build_native_android.sh
+"$NDK_LLVM_HOME/bin/aarch64-linux-android29-clang++" -std=c++23 -O2 -Wall -Wextra -Werror \
+    -static-libstdc++ -Itools/android tools/android/test_v4l2_encoder.cpp native/runtime/v4l2_encoder.cpp \
+    -lEGL -lGLESv3 -landroid -llog -o .cache/build/test-v4l2
+```
+
+Termux 里在空闲设备上运行，末尾加 `array` 可测双层纹理、两种透明混合和颜色转换。`burst` 连续提交，`recovery` 后半段每次额外等待 30 ms。探针遇忙会等待，并记录 `busy` 次数，实际串流遇忙会在编码前跳过。返回 Ubuntu 后用上面的分析命令去掉 `--trace` 参数分析探针目录。建议另行用 FFmpeg 完整解码核对双眼图案。
+
+```sh
+out=$(mktemp -d artifacts/probe-XXXXXX)
+su -c "timeout 30 .cache/build/test-v4l2 .cache/build/native-android/libpocketxr_v4l2_helper.so '$out' 216"
+```
+
 ### 自动码率
 
 `AUTO_RATE=true` 从手动码率切换到自动模式，依次请求 130、80、35 Mbps，最后恢复手动值。`AUTO_RATE=start` 直接以自动 150 Mbps 启动，再执行相同的在线切换。要求初始手动值大于 60 Mbps，至少运行 17 秒，不与其他参数切换测试合用。脚本检查编码器实际后端、接受目标、上限、头显反馈及单个编码段。低帧率源使用 OpenXR，不加 `--images`。
