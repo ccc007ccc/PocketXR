@@ -78,14 +78,15 @@ int main() {
     assert(!previous[2]);
     // The same burst can be measured under both policies. Low latency never
     // sacrifices stereo or falls back to the skipped pair on the next tick.
-    for (auto mode : {pocketxr::StereoPolicy::smooth, pocketxr::StereoPolicy::latest, pocketxr::StereoPolicy::late}) {
+    using enum pocketxr::StereoPolicy;
+    for (auto mode : {smooth, latest, late, smooth_wait}) {
         auto saved = previous;
         pair(1, 252*ms);
         pair(2, 260*ms);
         bool burst = false;
         previous = pocketxr::take_stereo(rings, saved, 261*ms, 10*ms, mode, &burst);
         assert(burst);
-        auto id = mode == pocketxr::StereoPolicy::smooth ? 1u : 2u;
+        auto id = (mode == smooth || mode == smooth_wait) ? 1u : 2u;
         assert(previous[0]->feedback.frame_index == id && previous[1]->feedback.frame_index == id);
         select(271*ms, 2);
         rings[0].put(3, 272*ms);
@@ -93,12 +94,20 @@ int main() {
         previous = saved;
         rings = {};
     }
-    assert(!pocketxr::selection_budget(10*ms,10*ms,0));
-    assert(!pocketxr::selection_budget(30*ms,0,0));
-    assert(!pocketxr::selection_budget(30*ms,21*ms,0));
-    assert(pocketxr::selection_budget(17*ms,10*ms,ms) == ms);
-    assert(pocketxr::selection_budget(14*ms,10*ms,4*ms) == 0);
-    assert(pocketxr::selection_budget(100*ms,10*ms,0) == ms);
+    for (auto mode : {smooth, latest, late, smooth_wait}) {
+        assert(!pocketxr::selection_budget(10*ms,10*ms,0,mode));
+        assert(!pocketxr::selection_budget(30*ms,0,0,mode));
+        assert(!pocketxr::selection_budget(30*ms,21*ms,0,mode));
+        assert(!pocketxr::selection_budget(14*ms,10*ms,4*ms,mode));
+        const auto cap = mode == smooth_wait ? 2*ms : mode == late ? ms : 0;
+        assert(pocketxr::selection_budget(17*ms,10*ms,ms,mode) == cap);
+        assert(pocketxr::selection_budget(100*ms,10*ms,0,mode) == cap);
+        assert(pocketxr::selection_budget(13*ms,10*ms,0,mode) == std::min(cap,ms));
+    }
+    assert(pocketxr::comparison_policy(1999*ms,smooth_wait) == smooth);
+    assert(pocketxr::comparison_policy(2000*ms,smooth_wait) == smooth_wait);
+    assert(pocketxr::comparison_policy(5999*ms,smooth_wait) == smooth_wait);
+    assert(pocketxr::comparison_policy(6000*ms,smooth_wait) == smooth);
     assert(pocketxr::comparison_policy(1999*ms) == pocketxr::StereoPolicy::smooth);
     assert(pocketxr::comparison_policy(2000*ms) == pocketxr::StereoPolicy::late);
     assert(pocketxr::comparison_policy(5999*ms) == pocketxr::StereoPolicy::late);

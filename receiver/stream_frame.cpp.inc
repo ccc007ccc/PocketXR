@@ -17,7 +17,7 @@ std::array<std::shared_ptr<shard_accumulator::blit_handle>, 3> scenes::stream::c
                                      policy, &pocketxr::timing.burst);
     };
     auto pair = take();
-    if (policy == pocketxr::StereoPolicy::late && pair[0] && pair[0] == current_blit_handles[0])
+    if (pocketxr::waits_for_pair(policy) && pair[0] && pair[0] == current_blit_handles[0])
     {
         // A lone decoded eye is a reason to expect its mate soon. Never
         // delay input polling on an idle stream or a slow game.
@@ -26,13 +26,16 @@ std::array<std::shared_ptr<shard_accumulator::blit_handle>, 3> scenes::stream::c
             return image && image->feedback.frame_index > pair[0]->feedback.frame_index &&
                    image->feedback.received_from_decoder >= now - period;
         };
-        const auto budget = pocketxr::selection_budget(prediction - now, period, last_render_cost);
+        const auto budget = pocketxr::selection_budget(prediction - now, period, last_render_cost, policy);
         if (budget > 0 && (std::ranges::any_of(decoders[0].latest_frames, pending) ||
                            std::ranges::any_of(decoders[1].latest_frames, pending)))
+        {
+            pocketxr::timing.waited = true;
             frames_ready.wait_for(lock, std::chrono::nanoseconds(budget), [&] {
                 pair = take();
                 return pair[0] != current_blit_handles[0];
             });
+        }
     }
     return pair;
 }

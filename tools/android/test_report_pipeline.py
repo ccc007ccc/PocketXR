@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from report_pipeline import delivery_by_frame_type, receiver_timing, summarize, trace_rows, traffic_frames, v4l2_timing
+from report_pipeline import (delivery_by_frame_type, receiver_timing, selection_timing, summarize,
+                             trace_rows, traffic_frames, v4l2_timing)
 
 
 class PipelineReport(unittest.TestCase):
@@ -35,6 +36,19 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(report['ms']['gpu']['mean'], .5)
             self.assertEqual(report['ms']['acquire']['count'], 1)
             self.assertEqual(report['hz'], {100: 2})
+            self.assertNotIn('waits', selection_timing(trace_rows(path).values()))
+            path.write_text(real + ' 1 0\n' + repeat.replace('xr 10000000', 'xr 20000000') + ' 1 0\n' +
+                            real.replace('xr 10000000 10000000 8 1 1 0', 'xr 30000000 10000000 8 1 0 1') + ' 0 1\n')
+            selection = selection_timing(trace_rows(path).values())
+            self.assertEqual(selection['waits'], 2)
+            self.assertEqual(selection['waits_with_pair'], 1)
+            self.assertEqual(selection['waited_selection_ms']['count'], 2)
+            self.assertEqual(selection['blur_repeats'], 1)
+            self.assertEqual(selection['repeats'], 2)
+            self.assertEqual(selection['reuses'], 1)
+            path.write_text(real + ' 1\n')
+            with self.assertRaises(ValueError):
+                trace_rows(path)
             path.write_text(real + '\n' + repeat.replace(' 8 1 ', ' 9 1 ') + '\n')
             with self.assertRaises(ValueError):
                 trace_rows(path)
@@ -80,6 +94,8 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['by_policy'][0]['source_fps'], 100)
             self.assertEqual(result['by_policy'][1]['source_fps'], 50)
             self.assertEqual(result['by_policy'][1]['total_ms']['count'], 1)
+            self.assertEqual(result['by_policy'][0]['first_pairs_under_50ms'], 1)
+            self.assertEqual(result['by_policy'][1]['first_pairs_under_50ms'], 0)
             self.assertEqual(result['gaps_over_100ms'], 0)
             self.assertEqual(result['encoded_source_fps'], 100)
             self.assertEqual(result['source_fps'], 66.667)

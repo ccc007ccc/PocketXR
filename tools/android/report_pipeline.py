@@ -25,7 +25,9 @@ def trace_rows(path):
         if not words or words[0] not in ('xr', 'gpu'):
             continue
         fields, target = (XR, slots) if words[0] == 'xr' else (GPU, intervals)
-        item = dict(zip(fields, map(int, words[1:]), strict=True))
+        # Earlier traces did not record pending-eye waits or blur redraws.
+        keys = XR + ['waited', 'blur'] if fields is XR and len(words) == len(XR)+3 else fields
+        item = dict(zip(keys, map(int, words[1:]), strict=True))
         key = item['prediction']
         # A runtime can return the same prediction on a subsequent reuse.
         # Keep the first blit and its GPU interval, just as for feedback.
@@ -36,6 +38,19 @@ def trace_rows(path):
         if key in intervals and not item['reuse']:
             item.update(intervals[key])
     return slots
+
+
+def selection_timing(active):
+    result = dict(repeats=sum(x['repeat'] for x in active), reuses=sum(x['reuse'] for x in active),
+                  bursts=sum(x['burst'] for x in active),
+                  end_after_prediction=sum(x['end_done'] > x['prediction'] for x in active),
+                  after_end_to_prediction_ms=describe(x['prediction'] - x['end_done'] for x in active))
+    if all('waited' in x for x in active):
+        waited = [x for x in active if x['waited']]
+        result.update(waits=len(waited), waits_with_pair=sum(not x['repeat'] for x in waited),
+                      waited_selection_ms=describe(x['select_end'] - x['select_start'] for x in waited),
+                      blur_repeats=sum(x['blur'] and x['repeat'] for x in active))
+    return result
 
 
 def receiver_timing(slots):
@@ -236,10 +251,12 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None):
     encoded_sources = {sources[i] for i in keep if sources.get(i)}
     # Use only matched refresh slots for policy comparisons. A repeat that
     # crosses a policy boundary contributes time but never another first pair.
-    for group in by_policy.values():
+    for policy, group in by_policy.items():
         period = group.pop('period_ns')
         group['matched_seconds'] = round(period/1e9, 4)
         group['source_fps'] = round(group['sources']*1e9/period, 3) if period > 0 else None
+        group['first_pairs_under_50ms'] = sum(t < 50_000_000 for t in group['total'])
+        group['selection'] = selection_timing([x for x in matched.values() if x['policy'] == policy])
         for key in ('post_decode', 'total'):
             group[key+'_ms'] = describe(group.pop(key))
     result.update(received_pairs=len(received[0] & received[1]), decoded_pairs=len(decoded[0] & decoded[1]),

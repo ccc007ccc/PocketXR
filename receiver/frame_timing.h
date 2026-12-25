@@ -22,7 +22,7 @@ inline const std::string &selection_mode()
 inline bool may_wait_for_pair()
 {
     const auto &mode = selection_mode();
-    return mode == "late" || mode == "compare";
+    return mode == "late" || mode == "smooth_wait" || mode == "compare" || mode == "compare_wait";
 }
 
 // CPU timestamps use the OpenXR clock. The Vulkan interval becomes available
@@ -33,25 +33,28 @@ struct FrameTiming {
     void choose_policy(int64_t prediction)
     {
         const auto &mode = selection_mode();
+        waited = false;
         if (enabled && mode == "compare") policy = comparison_policy(prediction);
+        else if (enabled && mode == "compare_wait") policy = comparison_policy(prediction, StereoPolicy::smooth_wait);
+        else if (mode == "smooth_wait") policy = StereoPolicy::smooth_wait;
         else if (mode == "late") policy = StereoPolicy::late;
         else if (mode == "latest") policy = StereoPolicy::latest;
         else policy = StereoPolicy::smooth;
     }
     int64_t wait_start{}, wait_end{}, begin_start{}, begin_end{}, select_start{}, select_end{};
     int64_t acquire{}, wait_image{}, image_ready{}, submit{}, submitted{}, end_start{}, end_done{};
-    bool burst{};
-    void report(int64_t prediction, int64_t period, uint64_t frame, bool repeat, bool reuse) const
+    bool burst{}, waited{};
+    void report(int64_t prediction, int64_t period, uint64_t frame, bool repeat, bool reuse, bool blur) const
     {
         if (!enabled) return;
         __android_log_print(ANDROID_LOG_INFO, "PocketXRFrame",
             "xr %" PRId64 " %" PRId64 " %" PRIu64 " %d %d %d %d"
             " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64
-            " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64,
+            " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 " %d %d",
             prediction, period, frame, int(policy), burst, repeat, reuse,
             wait_start, wait_end, begin_start, begin_end, select_start, select_end,
             reuse ? 0 : acquire, reuse ? 0 : wait_image, reuse ? 0 : image_ready,
-            reuse ? 0 : submit, reuse ? 0 : submitted, end_start, end_done);
+            reuse ? 0 : submit, reuse ? 0 : submitted, end_start, end_done, waited, blur);
     }
     void gpu(int64_t prediction, int64_t start, int64_t end, float seconds) const
     {

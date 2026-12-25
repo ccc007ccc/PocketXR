@@ -4,24 +4,30 @@
 #include <cstdint>
 
 namespace pocketxr {
-enum class StereoPolicy { smooth, latest, late };
+enum class StereoPolicy { smooth, latest, late, smooth_wait };
+
+inline bool waits_for_pair(StereoPolicy policy)
+{
+    return policy == StereoPolicy::late || policy == StereoPolicy::smooth_wait;
+}
 
 // Use the OpenXR prediction clock, not arrivals or the number of new pairs.
 // Otherwise the policy that drops more frames gets a longer test interval.
-inline StereoPolicy comparison_policy(int64_t prediction)
+inline StereoPolicy comparison_policy(int64_t prediction, StereoPolicy trial = StereoPolicy::late)
 {
     const auto block = (prediction / 2'000'000'000) % 4;
-    return block == 1 || block == 2 ? StereoPolicy::late : StereoPolicy::smooth;
+    return block == 1 || block == 2 ? trial : StereoPolicy::smooth;
 }
 
 // Only wait on a repeat. Leave a full refresh plus CPU/GPU headroom for
 // submission and cap the wait even if the prediction jumps after a pause.
-inline int64_t selection_budget(int64_t lead, int64_t period, int64_t last_cost)
+inline int64_t selection_budget(int64_t lead, int64_t period, int64_t last_cost, StereoPolicy policy)
 {
-    if (period < 8'000'000 || period > 20'000'000 || lead <= period) return 0;
+    if (!waits_for_pair(policy) || period < 8'000'000 || period > 20'000'000 || lead <= period) return 0;
     const auto margin = std::clamp<int64_t>(last_cost, 2'000'000, period);
     // Longer waits caused the runtime to predict an additional refresh.
-    return std::clamp<int64_t>(lead - period - margin, 0, period / 10);
+    const auto cap = policy == StereoPolicy::smooth_wait ? 2'000'000 : period / 10;
+    return std::clamp<int64_t>(lead - period - margin, 0, cap);
 }
 
 // Keep a second pair for the next refresh only when two consecutive pairs
@@ -57,7 +63,8 @@ Frames take_stereo(Decoders &decoders, const Frames &previous, int64_t now, int6
         prior[0]->feedback.frame_index - previous[0]->feedback.frame_index == 1 &&
         recent(latest, period / 3) && recent(prior, period + period / 5);
     if (could_smooth) *could_smooth = smooth;
-    const auto &selected = smooth && policy == StereoPolicy::smooth ? prior : latest;
+    const bool preserve_burst = policy == StereoPolicy::smooth || policy == StereoPolicy::smooth_wait;
+    const auto &selected = smooth && preserve_burst ? prior : latest;
 
     // Transfer ownership to the render thread under frames_mutex. The decoder
     // cannot evict these images while the renderer updates their feedback.

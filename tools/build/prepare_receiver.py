@@ -299,7 +299,7 @@ stream = stream[:start] + '''\t// Sample only after xrBeginFrame and the previou
     trace.choose_policy(frame_state.predictedDisplayTime);
     if (trace.enabled) trace.select_start = instance.now();
     current_blit_handles = common_frame(frame_state.predictedDisplayTime);
-    const bool late = trace.policy == pocketxr::StereoPolicy::late;
+    const bool late = pocketxr::waits_for_pair(trace.policy);
     if (trace.enabled || late) trace.select_end = instance.now();
     if (!current_blit_handles[0])
     {
@@ -384,7 +384,8 @@ stream = replace_once(stream, 'queue.lock()->submit(submit_info, *fence);',
 stream = replace_once(stream, 'render_end();', '''render_end();
             if (late) last_render_cost = instance.now() - trace.select_end;
             trace.report(frame_state.predictedDisplayTime, frame_state.predictedDisplayPeriod,
-                         left->feedback.frame_index, left->feedback.times_displayed > 1, reuse);''')
+                         left->feedback.frame_index, left->feedback.times_displayed > 1, reuse,
+                         was_blurred || notification.blurred());''')
 stream = replace_once(stream, '\tquery_pool_filled = true;', '''    query_pool_filled = !reuse;
     gpu_prediction = frame_state.predictedDisplayTime;''')
 stream=between(stream,'network_session->send_control(from_headset::get_application_list{','next_gui_status = stream_tab::hidden;')
