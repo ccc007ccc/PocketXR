@@ -384,6 +384,8 @@ python3 tools/android/report_benchmark.py private/quest/vrchat/native-时间 --m
 
 汇总区分实际解码、预测显示时间、持续时长、重连、渲染线程样本、功耗校准和 Quest 本地对照。客户端预测显示时间不能作为光学延迟；未提供真实远端时长与可比负载时不会标为基准完成。
 
+`single_session_source_span_met` 要求单次反馈会话中不同源画面的首次双眼显示跨度达到指定时长。`remote_duration_gate_passed` 还要求在线运行时长足够，并由传输汇总确认只有一次连接。缺失传输汇总时仍可查看画面跨度。跨度只校验首尾，须结合 `longest_source_gap_ms`、逐分钟覆盖率和队列趋势判断稳定性。
+
 Quest 本地运行时，对单个游戏进程采集 `adb logcat --pid=PID -v epoch -T 1 VrApi:I '*:S'`，将输出保存到私有目录。下例在 Ubuntu 中跳过开头 60 秒，支持原始日志或已有的 `quest-metrics.jsonl`。需要 20 分钟有效样本时，还要为启动和预热另留时间。
 
 ```sh

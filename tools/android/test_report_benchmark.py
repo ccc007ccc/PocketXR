@@ -129,6 +129,35 @@ class StereoReport(unittest.TestCase):
             self.assertEqual(len(result['wivrn_display_sessions']), 2)
             self.assertFalse(result['remote_duration_gate_passed'])
 
+    def test_duration_requires_distinct_sources_in_one_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            (d / 'run-summary.json').write_text('{"observation_seconds":15,"offline_test":false}')
+            (d / 'transport-summary.json').write_text('{"connection_generations":1}')
+            (d / 'compositor-frames.jsonl').write_text(
+                '{"frame":0,"display_time_ns":1,"source_display_time_ns":1}\n'
+                '{"frame":1,"display_time_ns":2,"source_display_time_ns":2}\n')
+
+            def capture(last_frame, gap):
+                entries = [dict(eye=eye, frame=i, predicted_display_time=t)
+                           for i, t in ((0, 1), (last_frame, 1+gap)) for eye in (0, 1)]
+                (d / 'feedback-1.jsonl').write_text('\n'.join(map(json.dumps, entries)))
+                return summarize(d, 10)
+
+            self.assertFalse(summarize(d, 10)['remote_duration_gate_passed'])
+            self.assertFalse(capture(0, 12_000_000_000)['remote_duration_gate_passed'])
+            self.assertFalse(capture(1, 9_999_999_999)['remote_duration_gate_passed'])
+            result = capture(1, 10_000_000_000)
+            self.assertTrue(result['remote_duration_gate_passed'])
+            self.assertEqual(result['wivrn_display_sessions'][0]['longest_source_gap_ms'], 10000)
+            self.assertFalse(result['benchmark_complete'])
+            (d / 'transport-summary.json').unlink()
+            result = summarize(d, 10)
+            self.assertTrue(result['single_session_source_span_met'])
+            self.assertFalse(result['remote_duration_gate_passed'])
+            (d / 'feedback-2.jsonl').write_bytes((d / 'feedback-1.jsonl').read_bytes())
+            self.assertFalse(summarize(d, 10)['single_session_source_span_met'])
+
 
 if __name__ == '__main__':
     unittest.main()

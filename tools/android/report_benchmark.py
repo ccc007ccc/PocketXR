@@ -66,7 +66,9 @@ def stereo_feedback(slots, compositions, feedback=None):
         if sources.get(frame):
             active.setdefault(sources[frame], timestamp)
     times = sorted(active.values())
-    span = (times[-1]-times[0])/1e9 if len(times)>1 else 0
+    span_ns = times[-1]-times[0] if len(times)>1 else 0
+    span = span_ns/1e9
+    intervals = [(b-a)/1e6 for a, b in zip(times, times[1:])]
     # Subtract source submission spacing from the spacing seen at the
     # headset. A pause in the game alone should not count as a stream stall.
     # Use only consecutive, first-use stereo pairs with both timestamps.
@@ -101,9 +103,11 @@ def stereo_feedback(slots, compositions, feedback=None):
         'last_packet_gaps_during_over_50ms_excess_ms': percentiles(receive_gaps),
         'unique_stereo_frames': len(first),
         'unique_displayed_sources': len(times),
+        'source_display_span_ns': span_ns,
         'source_display_span_seconds': round(span, 3),
+        'longest_source_gap_ms': round(max(intervals), 3) if intervals else None,
         'displayed_source_fps': round((len(times)-1)/span, 2) if span else None,
-        'displayed_source_intervals_ms': percentiles((b-a)/1e6 for a, b in zip(times, times[1:])),
+        'displayed_source_intervals_ms': percentiles(intervals),
         'stereo_interval_excess_ms': percentiles(excess),
         'stereo_intervals_compared': len(excess),
         'stereo_intervals_over_50ms_excess': sum(value > 50 for value in excess),
@@ -161,10 +165,15 @@ def summarize(directory, required_seconds):
            and value.get('gpu_interval_ns') is not None and not value.get('disjoint')
            and (value['thread'], value['frame']) in stable_frames]
     span = (times[-1]-times[0])/1e9 if len(times)>1 else 0
+    # A long-running launcher or repeated display of a frozen frame is not
+    # evidence that distinct stereo sources spanned the requested duration.
+    source_span_met = (len(sessions) == 1 and
+                       sessions[0]['source_display_span_ns'] >= required_seconds * 1_000_000_000)
     result = {
         'requested_minimum_seconds': required_seconds,
         'observed_seconds': duration,
-        'remote_duration_gate_passed': bool(not offline and duration >= required_seconds
+        'single_session_source_span_met': source_span_met,
+        'remote_duration_gate_passed': bool(not offline and duration >= required_seconds and source_span_met
                                           and transport.get('connection_generations') == 1),
         'benchmark_complete': False,
         'compositor_frames': len(compositions),
