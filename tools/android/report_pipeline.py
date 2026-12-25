@@ -18,6 +18,67 @@ def describe(samples):
     return dict(count=len(values), mean=round(mean(values), 4), **percentiles(values)) if values else None
 
 
+def latch_rows(root):
+    path = root / 'latch-trial.jsonl'
+    if not path.is_file():
+        raise ValueError('Latch comparison requires latch-trial.jsonl')
+    result = {}
+    fields = ('system', 'display_ns', 'period_ns', 'trial', 'candidate', 'selected', 'wait_ns')
+    for row in rows(path):
+        if (not isinstance(row, dict) or any(type(row.get(k)) is not int for k in fields) or
+                row['system'] < 0 or row['display_ns'] <= 0 or row['period_ns'] <= 0 or
+                row['trial'] not in (0, 1) or min(row['candidate'], row['selected']) < -1 or
+                row['wait_ns'] < 0 or (row['wait_ns'] and (not row['trial'] or row['candidate'] < 0))):
+            raise ValueError('Invalid latch trial record')
+        if row['system'] in result:
+            raise ValueError('Duplicate latch trial system frame')
+        result[row['system']] = row
+    if not result:
+        raise ValueError('No complete latch trial records')
+    return result
+
+
+def latch_timing(root):
+    # This journal precedes coalescing. Restricting it to encoded frames
+    # would hide candidate misses when the previous projection is reused.
+    journal = latch_rows(root)
+
+    def selection(candidates):
+        known = [r for r in candidates if r['selected'] >= 0]
+        hits = sum(r['selected'] == r['candidate'] for r in known)
+        return dict(known=len(known), unknown=len(candidates)-len(known), selected=hits,
+                    selected_pct=round(100*hits/len(known), 3) if known else None)
+
+    def group(trial):
+        slots = [r for r in journal.values() if r['trial'] == trial]
+        candidates = [r for r in slots if r['candidate'] >= 0]
+        waited = [r for r in candidates if r['wait_ns'] > 0]
+        return dict(slots=len(slots), candidates=len(candidates), selection=selection(candidates),
+                    waits=len(waited), waited_selection=selection(waited),
+                    wait_ms=describe(r['wait_ns'] for r in waited))
+
+    # The renderer can replace pending work before the journal sees it.
+    # No observation is available for an ID gap or a truncated tail.
+    return dict(unobserved_system_ids=max(journal)-min(journal)+1-len(journal),
+                control=group(0), trial=group(1))
+
+
+def latch_frames(root, trial):
+    journal = latch_rows(root)
+    assigned = {}
+    for row in rows(root / 'compositor-frames.jsonl'):
+        tick = journal.get(row.get('compositor_frame_id'))
+        if tick is None:
+            continue
+        if tick['display_ns'] != row.get('display_time_ns'):
+            raise ValueError('Latch trial compositor timestamp mismatch')
+        if row['frame'] in assigned:
+            raise ValueError('Duplicate video frame in latch comparison')
+        assigned[row['frame']] = tick['trial']
+    # Keep the entire assigned arm, including ticks with no wait.
+    return {frame for frame, arm in assigned.items() if arm == trial}
+
+
 def trace_rows(path):
     slots, intervals = {}, {}
     for line in path.read_text().splitlines():
@@ -259,7 +320,8 @@ def source_path(source, draw, software):
                 draw_without_network=software, delivered_without_network=draw-delivered+software)
 
 
-def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, operating_hz=None, gpu_timing=None):
+def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, operating_hz=None, gpu_timing=None,
+              latch=None):
     if list(root.glob('segment-*')):
         raise ValueError('A single capture segment is required')
     packets = [{x['frame']: x for x in rows(root / f'eye-{eye}-packets.jsonl') if x['frame'] >= 0}
@@ -274,6 +336,8 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
             keep = {i for i in keep if all(p[i].get(flag) == value for p in packets)}
     if dscp is not None:
         keep &= traffic_frames(root, dscp)
+    if latch is not None:
+        keep &= latch_frames(root, latch)
     gpu = gpu_rows(root / 'v4l2-gpu.jsonl')
     if gpu_timing is not None:
         if gpu is None:
@@ -439,6 +503,15 @@ if __name__ == '__main__':
     parser.add_argument('--dscp', type=int, choices=(0, 34), help='require the same verified UDP marking for both eyes')
     parser.add_argument('--operating-hz', type=int, help='select the same V4L2 operating rate in both eyes (0 = unverified)')
     parser.add_argument('--gpu-timing', type=int, choices=(0, 1), help='select GPU timer controls (0) or attempts (1)')
+    parser.add_argument('--latch', type=int, choices=(0, 1), help='select phone latch control (0) or trial (1) pairs')
+    parser.add_argument('--latch-only', action='store_true', help='summarize all phone latch ticks before coalescing')
     args = parser.parse_args()
-    print(json.dumps(summarize(args.capture, args.trace, args.skip, args.fenced, args.direct, args.dscp,
-                               args.operating_hz, args.gpu_timing), indent=2))
+    if args.latch_only:
+        if args.skip or any(v is not None for v in (args.trace, args.fenced, args.direct, args.dscp,
+                                                   args.operating_hz, args.gpu_timing, args.latch)):
+            parser.error('--latch-only reads the full journal and cannot use trace or frame filters')
+        result = latch_timing(args.capture)
+    else:
+        result = summarize(args.capture, args.trace, args.skip, args.fenced, args.direct, args.dscp,
+                           args.operating_hz, args.gpu_timing, args.latch)
+    print(json.dumps(result, indent=2))

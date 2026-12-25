@@ -4,11 +4,66 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from report_pipeline import (delivery_by_frame_type, encoder_path, receiver_timing, selection_timing, summarize,
-                             trace_rows, traffic_frames, v4l2_timing)
+from report_pipeline import (delivery_by_frame_type, encoder_path, latch_timing, receiver_timing, selection_timing,
+                             summarize, trace_rows, traffic_frames, v4l2_timing)
 
 
 class PipelineReport(unittest.TestCase):
+    def test_latch_selection_precedes_coalescing_and_waits_can_expire(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            ticks = [dict(system=i+10, display_ns=(i+10)*10_000_000, period_ns=10_000_000,
+                          trial=trial, candidate=candidate, selected=selected, wait_ns=wait)
+                     for i, (trial, candidate, selected, wait) in enumerate([
+                         (0, -1, -1, 0), (0, 5, 4, 0), (0, 6, 6, 0),
+                         (1, 7, 7, 1_000_000), (1, 8, 7, 1_600_000),
+                         (1, 9, -1, 400_000), (1, 10, 10, 0), (1, -1, 11, 0)])]
+            path = root / 'latch-trial.jsonl'
+            path.write_text(''.join(json.dumps(x)+'\n' for x in ticks) + '{"system":18')
+            stats = latch_timing(root)
+            self.assertEqual(stats['unobserved_system_ids'], 0)
+            control, trial = stats['control'], stats['trial']
+            self.assertEqual((control['slots'], control['candidates'], control['waits']), (3, 2, 0))
+            self.assertEqual(control['selection']['selected_pct'], 50)
+            self.assertIsNone(control['wait_ms'])
+            self.assertIsNone(control['waited_selection']['selected_pct'])
+            self.assertEqual((trial['slots'], trial['candidates'], trial['waits']), (5, 4, 3))
+            self.assertEqual(trial['selection'], dict(known=3, unknown=1, selected=2, selected_pct=66.667))
+            self.assertEqual(trial['waited_selection'], dict(known=2, unknown=1, selected=1, selected_pct=50))
+            self.assertEqual(trial['wait_ms']['mean'], 1)
+            # Only three ticks were encoded. A fourth pair lacks a latch row.
+            for eye in (0, 1):
+                (root / f'eye-{eye}-packets.jsonl').write_text(''.join(
+                    json.dumps(dict(frame=i, pts_us=i*10000))+'\n' for i in range(4)))
+            frames = [dict(frame=i, compositor_frame_id=j, display_time_ns=j*10_000_000)
+                      for i, j in enumerate((12, 13, 17, 18))]
+            compositor = root / 'compositor-frames.jsonl'
+            compositor.write_text(''.join(json.dumps(x)+'\n' for x in frames))
+            self.assertEqual(summarize(root)['encoded_pairs'], 4)
+            self.assertEqual(summarize(root, latch=0)['encoded_pairs'], 1)
+            self.assertEqual(summarize(root, latch=1)['encoded_pairs'], 2)
+            self.assertEqual(summarize(root, latch=1, skip=2)['encoded_pairs'], 1)
+            compositor.write_text(json.dumps(dict(frames[0], display_time_ns=1)))
+            with self.assertRaisesRegex(ValueError, 'timestamp mismatch'):
+                summarize(root, latch=0)
+            path.write_text(''.join(json.dumps(x)+'\n' for x in ticks[::2]))
+            self.assertEqual(latch_timing(root)['unobserved_system_ids'], 3)
+
+    def test_incomplete_and_contradictory_latch_records(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'latch-trial.jsonl'
+            row = dict(system=1, display_ns=10, period_ns=10, trial=1, candidate=5, selected=-1, wait_ns=2)
+            with self.assertRaisesRegex(ValueError, 'requires'):
+                latch_timing(root)
+            path.write_text(json.dumps(row))
+            self.assertIsNone(latch_timing(root)['trial']['selection']['selected_pct'])
+            for records in ([], [row, row], [{}], [dict(row, trial=0)], [dict(row, wait_ns=-1)],
+                            [dict(row, candidate=-1)], [dict(row, selected=None)]):
+                path.write_text(''.join(json.dumps(x)+'\n' for x in records))
+                with self.assertRaises(ValueError):
+                    latch_timing(root)
+
     @staticmethod
     def stereo_packets(n):
         eyes = [{}, {}]
