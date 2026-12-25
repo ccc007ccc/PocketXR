@@ -240,6 +240,25 @@ def traffic_frames(root, dscp):
     return {i for i, mark in eyes[0].items() if mark == dscp and eyes[1].get(i) == dscp}
 
 
+def draw_summary(samples):
+    if not samples:
+        return {}
+    return dict(draw_without_network_ms=describe(samples),
+                draw_without_network_under_50ms=sum(t < 50_000_000 for t in samples))
+
+
+def source_path(source, draw, software):
+    delivered = source.get('app_delivered_ns')
+    ready = source.get('app_ready_ns')
+    latch = source.get('app_latched_ns')
+    if not (delivered and ready and latch):
+        return {}
+    if not 0 < delivered <= ready <= latch <= draw:
+        raise ValueError('Out-of-order application timestamps')
+    return dict(delivered_to_ready=ready-delivered, ready_to_latch=latch-ready, latch_to_draw=draw-latch,
+                draw_without_network=software, delivered_without_network=draw-delivered+software)
+
+
 def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, operating_hz=None, gpu_timing=None):
     if list(root.glob('segment-*')):
         raise ValueError('A single capture segment is required')
@@ -269,7 +288,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         result['v4l2']['last_output'] = encoder_path(packets, last_output, gpu)
     if not trace:
         return result
-    sources = {x['frame']: x['source_display_time_ns'] for x in rows(root / 'compositor-frames.jsonl')}
+    compositor = {x['frame']: x for x in rows(root / 'compositor-frames.jsonl') if x['frame'] in keep}
     feedback, = root.glob('feedback-*.jsonl')
     displays = defaultdict(dict)
     reported, received, decoded = (set(), set()), (set(), set()), (set(), set())
@@ -290,9 +309,10 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
     slots = trace_rows(trace)
     matched, first, unique = {}, {}, {}
     policy_metrics = ('without_network', 'network', 'post_decode', 'total')
-    by_policy = defaultdict(lambda: dict(slots=0, period_ns=0, sources=0,
+    by_policy = defaultdict(lambda: dict(slots=0, period_ns=0, sources=0, draw=[],
                                          **{key: [] for key in policy_metrics}))
     stages = defaultdict(list)
+    draw_samples, source_stages = [], defaultdict(list)
     incomplete = 0
     for t, eyes in sorted(displays.items()):
         if len(eyes) != 2:
@@ -312,9 +332,11 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
             continue
         last = max(eyes.values(), key=lambda x: x['received_from_decoder'])
         first[frame] = last['eye']
-        new_source = sources.get(frame) and sources[frame] not in unique
+        source = compositor.get(frame, {})
+        stamp = source.get('source_display_time_ns')
+        new_source = stamp and stamp not in unique
         if new_source:
-            unique[sources[frame]] = (frame, t)
+            unique[stamp] = (frame, t)
         start = min(x['encode_begin'] for x in eyes.values())
         if not start or not all(x['received_from_decoder'] for x in eyes.values()):
             raise ValueError('Missing encoding or decoder time')
@@ -332,6 +354,21 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         if 'encode' in sample and 'decode' in sample:
             sample.update(phone_to_send=send-start, headset_to_prediction=t-received_at,
                           without_network=(send-start)+(t-received_at), network=received_at-send)
+            # V4L2 writes PTS after drawing starts. The clock offset applied
+            # at send time can differ between eyes, so bridge the same eye's
+            # phone output to its send queue instead of extending the first PTS.
+            draw = min(p[frame].get('draw_ns', 0) for p in packets)
+            output = packets[last['eye']][frame]
+            if draw and output.get('received_ns'):
+                if output['received_ns']-output['pts_us']*1000 != last['encode_end']-last['encode_begin']:
+                    raise ValueError('Encoder interval does not match receiver feedback')
+                software = output['received_ns']-draw + sample['send_queue'] + sample['headset_to_prediction']
+                draw_samples.append(software)
+                if t in slots:
+                    group['draw'].append(software)
+                if new_source:
+                    for key, duration in source_path(source, draw, software).items():
+                        source_stages[key].append(duration)
         for key, duration in sample.items():
             stages[key].append(duration)
         # The receiver also timestamps incomplete pictures when abandoning
@@ -362,7 +399,10 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
     # the end of a capture. Count observations instead of assuming a loss.
     def fps(count):
         return round(count*1e6/duration, 3) if duration > 0 else None
-    encoded_sources = {sources[i] for i in keep if sources.get(i)}
+    encoded_sources = {x['source_display_time_ns'] for x in compositor.values() if x.get('source_display_time_ns')}
+    result.update(draw_summary(draw_samples))
+    if source_stages:
+        result['first_source_ms'] = {k: describe(v) for k, v in source_stages.items()}
     # Use only matched refresh slots for policy comparisons. A repeat that
     # crosses a policy boundary contributes time but never another first pair.
     for policy, group in by_policy.items():
@@ -370,6 +410,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         group['matched_seconds'] = round(period/1e9, 4)
         group['source_fps'] = round(group['sources']*1e9/period, 3) if period > 0 else None
         group['first_pairs_under_50ms'] = sum(t < 50_000_000 for t in group['total'])
+        group.update(draw_summary(group.pop('draw')))
         group['selection'] = selection_timing([x for x in matched.values() if x['policy'] == policy])
         for key in policy_metrics:
             group[key+'_ms'] = describe(group.pop(key))

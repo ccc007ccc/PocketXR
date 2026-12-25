@@ -155,6 +155,9 @@ class PipelineReport(unittest.TestCase):
 
             result = report()
             stages = result['first_pair_ms']
+            self.assertNotIn('draw_without_network_ms', result)
+            self.assertNotIn('draw_without_network_ms', result['by_policy'][0])
+            self.assertNotIn('first_source_ms', result)
             self.assertEqual(stages['phone_to_send']['mean'], 10)
             self.assertEqual(stages['headset_to_prediction']['mean'], 16)
             self.assertEqual(stages['without_network']['mean'], 26)
@@ -170,6 +173,64 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['first_pairs'], 3)
             self.assertEqual(result['first_pair_ms']['without_network']['count'], 1)
             self.assertEqual(result['by_policy'][0]['without_network_ms']['count'], 1)
+
+    def test_draw_and_source_timings_follow_the_last_decoder_across_clock_updates(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            ms = 1_000_000
+            eyes = self.stereo_packets(2)
+
+            def write(name, data):
+                (root / name).write_text(''.join(json.dumps(x)+'\n' for x in data))
+
+            for eye in (0, 1):
+                write(f'eye-{eye}-packets.jsonl', eyes[eye].values())
+            # Both video frames encode the same source. Frame 0 is also
+            # repeated across a policy change before frame 1 is first shown.
+            source = dict(source_display_time_ns=110*ms, app_frame_id=7, app_delivered_ns=89*ms,
+                          app_ready_ns=95*ms, app_latched_ns=97*ms)
+            write('compositor-frames.jsonl', [dict(source, frame=0), dict(source, frame=1, app_latched_ns=197*ms)])
+            feedback, trace = [], []
+            for frame, t, policy in ((0, 370, 0), (0, 380, 1), (1, 469, 1)):
+                trace.append(f'xr {t*ms} {10*ms} {frame} {policy} 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n')
+                for eye in (0, 1):
+                    packet = eyes[eye][frame]
+                    offset = (210+2*eye)*ms
+                    end = packet['received_ns']+offset
+                    feedback.append(dict(frame=frame, eye=eye, encode_begin=packet['pts_us']*1000+offset,
+                                         encode_end=end, send_begin=end+2*ms, received_last_packet=end+12*ms,
+                                         received_from_decoder=(t-5+(eye != frame))*ms, blitted=(t-2)*ms,
+                                         predicted_display_time=t*ms))
+            path = root / 'trace.txt'
+            path.write_text(''.join(trace))
+            write('feedback-run.jsonl', feedback)
+            result = summarize(root, path)
+            # Eye 1 finishes decoding last on frame 0, despite eye 0's
+            # later phone output. Draw to prediction costs 19+2+28 ms.
+            self.assertEqual(result['by_policy'][0]['without_network_ms']['mean'], 50)
+            self.assertEqual(result['by_policy'][0]['draw_without_network_ms']['mean'], 49)
+            self.assertEqual(result['by_policy'][0]['draw_without_network_under_50ms'], 1)
+            self.assertEqual(result['by_policy'][1]['draw_without_network_ms']['mean'], 50)
+            self.assertEqual(result['by_policy'][1]['draw_without_network_under_50ms'], 0)
+            self.assertEqual(result['draw_without_network_ms']['count'], 2)
+            self.assertEqual(result['draw_without_network_ms']['mean'], 49.5)
+            self.assertEqual(result['draw_without_network_under_50ms'], 1)
+            stages = result['first_source_ms']
+            self.assertEqual(stages['delivered_without_network']['count'], 1)
+            self.assertEqual({k: v['mean'] for k, v in stages.items()}, dict(
+                delivered_to_ready=6, ready_to_latch=2, latch_to_draw=2,
+                draw_without_network=49, delivered_without_network=59))
+            # Never substitute a later encoding if the first lacks timing.
+            write('compositor-frames.jsonl', [dict(source, frame=0, app_ready_ns=0), dict(source, frame=1)])
+            self.assertNotIn('first_source_ms', summarize(root, path))
+            write('compositor-frames.jsonl', [dict(source, frame=0, app_ready_ns=98*ms)])
+            with self.assertRaisesRegex(ValueError, 'application timestamps'):
+                summarize(root, path)
+            write('compositor-frames.jsonl', [])
+            feedback[1]['encode_end'] += 1
+            write('feedback-run.jsonl', feedback)
+            with self.assertRaisesRegex(ValueError, 'Encoder interval'):
+                summarize(root, path)
 
     def test_traffic_requires_two_confirmed_eyes(self):
         with TemporaryDirectory() as folder:

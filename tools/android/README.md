@@ -93,6 +93,7 @@ python3 tools/android/verify_runtime_capture.py RUN --require-remote --video-onl
 | 手机 | `debug.pocketxr.fuse` | 默认关闭。`1` 允许单投影层且未预览时直接转 NV12，支持透明混合、颜色缩放和偏置。`compare` 每 32 帧按关闭、开启、开启、关闭循环。用包日志的 `direct` 确认实际路径 |
 | 手机 | `debug.pocketxr.queue` | 默认 `adaptive`。单眼连续 4 次等待输出超过两个周期后从 3 帧收紧为 2 帧，连续 16 次深度为 1 且用时小于 1.5 个周期后恢复。可用 `2`、`3` 固定上限 |
 | 手机 | `debug.pocketxr.oprate` | 默认不更改。高通 V4L2 的 `90`、`120` 只提高原始输入队列的工作速率。录制时可用 `compare` 每 32 帧按原速、120、120、原速对照。验证两眼工作速率和编码帧率，失败回退。包日志 `operating_hz=0` 表示未启用或无法验证。工作速率升高可能增加功耗和发热 |
+| 手机 | `debug.pocketxr.gputime` | 默认关闭，仅 V4L2 采集有效。`1` 逐帧计时，`compare` 每 32 帧按关闭、开启、开启、关闭循环。查询和额外的 `glFlush` 会改变等待位置 |
 | 手机 | `debug.pocketxr.dscp` | 默认关闭。`1` 给 PocketXR 接收端的 UDP 视频设置 AF41。`compare` 仅在采集时每 64 个视频帧按原值、AF41、AF41、原值循环 |
 | Quest | `debug.pocketxr.trace` | `1` 逐帧计时，仅记录帧号、时序和调度标记 |
 | Quest | `debug.pocketxr.pick` | 默认 `smooth` 平滑，`latest` 选最新完整对。`late` 在最新策略上最多等 1/10 周期，`smooth_wait` 在平滑策略上最多等 2 ms。开启 trace 后，`compare` 对照平滑与延后，`compare_wait` 对照平滑与平滑等待 |
@@ -128,6 +129,14 @@ V4L2 的两组分段均从双眼较早的编码 PTS 算起，使用手机单调�
 | `sync_wait`、`pre_qbuf`、`encode` | 分别汇总两次同步等待、PTS 至 QBUF、PTS 至输出返回。三者有重叠 |
 
 `pre_qbuf_tail` 只统计 `pre_qbuf` 达到或超过本组 P95 的同一批帧，按纳秒筛选，包含并列值。比较其中各段均值可定位慢帧。助手提交眼 0 时可能已在等待眼 1，不要再把眼 0 的 QBUF 耗时计入眼 1。同步等待还可能包含游戏 GPU 任务、驱动排队和线程唤醒，不能据此确定着色器执行时间。
+
+#### 从绘制开始和应用提交复算
+
+V4L2 的 `pts_us` 在绘制回调结束后写入。带 `--trace` 时，顶层和 `by_policy` 中的 `draw_without_network_ms` 以双眼较早的 `draw_ns` 为起点，`draw_without_network_under_50ms` 给出其中严格低于 50 ms 的对数。选择最后解码完成的眼，先核对同一眼的编码时长，再把手机的绘制至输出、该眼发送排队和头显收齐至预测显示三段相加。两眼的跨设备时钟偏移可能不同。保留原来的 `first_pair_ms.without_network` 作历史对照，`first_pairs_under_50ms` 仍包含网络。
+
+`first_source_ms` 按首次显示的不同 `source_display_time_ns` 去重，要求该次提交有完整的合成器关联。它记录应用提交至就绪、就绪至选中、选中至开始绘制，以及分别从绘制和应用提交到预测首显的扣网络区间。对齐依赖合成器实际选中的应用帧，不能把 VrApi、应用、合成器和视频帧号直接等同。缺少计时时不以后续同源重编码代替。应用提交时刻取 Monado 图层提交开始，就绪时刻取同步完成回调的观测时间，二者之差包含 CPU 调度。
+
+用 `--gpu-timing 0` 选对照组，`--gpu-timing 1` 选计时尝试组。后者保留失败样本，具体状态见 `v4l2.last_output.gpu.states`。只有成功查询才计入 GPU 分段，`draw` 和 `compute` 分别统计两眼的绘制和计算区间。使用融合模式时投影也在计算阶段。GPU 相对时间与同步等待有重叠，不可相加。比较计时开关时同时查看 `v4l2.pair_ms` 和 `draw_without_network_ms`，避免误把移到 PTS 之前的等待当成收益。
 
 #### 固定输入探针
 
