@@ -413,10 +413,39 @@ write('client/scenes/stream.cpp',stream)
 
 # Each eye samples its own decoder image in the existing reprojection pass.
 patch('client/scenes/stream_defoveator.h',
+      ('vk::raii::Pipeline pipeline = nullptr;', 'vk::raii::Pipeline pipeline = nullptr, card_pipeline = nullptr;'),
       ('buffer_allocation buffer;', 'buffer_allocation buffer;\n\tbuffer_allocation glass[view_count];'),
       ('#include "vk/allocation.h"', '#include "vk/allocation.h"\n#include "notification_blur.h"'),
       ('vk::ImageLayout layout_a;', 'vk::ImageLayout layout_a;\n\t\tpocketxr::NotificationBlur notification{};'))
-patch('client/scenes/stream_defoveator.cpp',
+# The pinned client sets both dynamic states in the vertex preparation loop.
+# Move them into the draw loop so each eye restores its own full viewport and
+# scissor, even after the other eye has drawn a small notification region.
+defoveator = 'client/scenes/stream_defoveator.cpp'
+mesh = (upstream/defoveator).read_text()
+viewport = mesh[mesh.index('\t\tcommand_buffer.setScissor('):mesh.index('\t\tglm::uvec2 in(0);')]
+patch(defoveator,
+      (viewport, ''),
+      ('\t\tvk::RenderPassBeginInfo begin_info{',
+       '\t\tconst auto out_size = defoveated_size(foveation[view]);\n' + viewport + '\t\tvk::RenderPassBeginInfo begin_info{'),
+      ('VkBool32(application::get_hmd_traits().needs_srgb_conversion));',
+       'VkBool32(application::get_hmd_traits().needs_srgb_conversion), VkBool32(false));'),
+      ('target.pipeline = device.createGraphicsPipeline(application::get_pipeline_cache(), pipeline_info);',
+       '''target.pipeline = device.createGraphicsPipeline(application::get_pipeline_cache(), pipeline_info);
+    specialization.data<2>() = VK_TRUE;
+    target.card_pipeline = device.createGraphicsPipeline(application::get_pipeline_cache(), pipeline_info);'''),
+      ('command_buffer.draw(required_vertices(foveation[view]), 1, 0, 0);', '''// Keep the regular full-eye pipeline free of glass registers and branches.
+        // The second draw samples the same immutable video, never the attachment.
+        const auto vertices = required_vertices(foveation[view]);
+        command_buffer.draw(vertices, 1, 0, 0);
+        const auto rect = input.notification.scissor;
+        if (rect.extent.width && rect.extent.height) {
+            command_buffer.setScissor(0, vk::Rect2D{
+                .offset = {rect.offset.x, rect.offset.y},
+                .extent = {uint32_t(rect.extent.width), uint32_t(rect.extent.height)},
+            });
+            command_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline.card_pipeline);
+            command_buffer.draw(vertices, 1, 0, 0);
+        }'''),
       ('std::array<float, 4> bias;\n};', 'std::array<float, 4> bias;\n\tpocketxr::CardProjection notification;\n};\nstatic_assert(sizeof(vert_pc) == 128);'),
       ('.pImmutableSamplers = samplers.data(),', '''.pImmutableSamplers = samplers.data(),
             },
@@ -459,9 +488,11 @@ patch('client/scenes/stream_defoveator.cpp',
 glass = replace_once((root/'receiver/notification_blur.glsl.inc').read_text(), '// GLASS_SURFACE',
                      (root/'android/app/src/main/res/raw/notification_glass.glsl').read_text())
 patch('client/shaders/reprojection.glsl',
+      ('layout(constant_id = 1) const bool do_srgb = false;',
+       'layout(constant_id = 1) const bool do_srgb = false;\nlayout(constant_id = 2) const bool draw_card = false;'),
       ('vec4 bias;', 'vec4 bias;\n\tvec4 card_x, card_y, card_w, card_shape;'),
       ('float sRGB_to_linear(float x)', glass + '\nfloat sRGB_to_linear(float x)'),
-      ('if (do_srgb)', '''if (card_shape.z > 0.0)
+      ('if (do_srgb)', '''if (draw_card)
         outColor.rgb = notification_backdrop(outColor.rgb);
 
     if (do_srgb)'''))

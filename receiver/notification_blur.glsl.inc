@@ -17,18 +17,28 @@ vec3 glassSample(vec2 p, vec2 shift, float filtered) {
     vec2 uv = inUV.xy + shift;
     int pairs = int(kernel[0].z);
     if (pairs == 0 || filtered <= 0.0) return glassTap(uv);
-    vec3 sum = vec3(0.0);
+    // Reuse the center for the sharp rim. Combine all four reflections
+    // of a tap before weighting them, so the inner loop runs once for the
+    // default material and at most 25 times for the largest radius.
+    vec3 center = glassTap(uv);
+    float w0 = kernel[0].y;
+    vec3 sum = center * (w0 * w0);
     vec2 pixel = 1.0 / vec2(rgb_rect.zw);
-    for (int j = -pairs; j <= pairs; ++j) {
-        vec2 y = kernel[abs(j)].xy;
-        vec2 row = uv + vec2(0.0, float(sign(j)) * y.x * pixel.y);
-        for (int i = -pairs; i <= pairs; ++i) {
-            vec2 x = kernel[abs(i)].xy;
-            sum += glassTap(row + vec2(float(sign(i)) * x.x * pixel.x, 0.0)) * (x.y * y.y);
+    for (int j = 1; j <= pairs; ++j) {
+        vec2 y = kernel[j].xy;
+        vec2 stepX = vec2(y.x * pixel.x, 0.0);
+        vec2 stepY = vec2(0.0, y.x * pixel.y);
+        vec2 above = uv - stepY, below = uv + stepY;
+        sum += (glassTap(uv - stepX) + glassTap(uv + stepX) +
+                glassTap(above) + glassTap(below)) * (w0 * y.y);
+        for (int i = 1; i <= pairs; ++i) {
+            vec2 x = kernel[i].xy;
+            vec2 dx = vec2(x.x * pixel.x, 0.0);
+            sum += (glassTap(above - dx) + glassTap(above + dx) +
+                    glassTap(below - dx) + glassTap(below + dx)) * (x.y * y.y);
         }
     }
-    if (filtered < 1.0) return mix(glassTap(uv), sum, filtered);
-    return sum;
+    return mix(center, sum, filtered);
 }
 
 // GLASS_SURFACE
@@ -40,8 +50,9 @@ vec3 notification_backdrop(vec3 center) {
     vec3 pixel = vec3(gl_FragCoord.xy, 1.0);
     float w = dot(card_w.xyz, pixel);
     vec2 h = vec2(dot(card_x.xyz, pixel), -dot(card_y.xyz, pixel));
-    vec2 margin = form.w > 0.5 ? abs(dropShape.zw) + dropShape.y + 4.0 * dropShape.x : vec2(1.6);
-    if (w <= 0.0 || any(greaterThan(abs(h), (card_shape.xy + margin) * w))) return center;
+    // The CPU expands the bounds once per eye. Fragments outside the
+    // card need only push constants, without fetching the material block.
+    if (w <= 0.0 || any(greaterThan(abs(h), (card_shape.xy + card_y.w) * w))) return center;
     vec2 p = h / w;
     mat2 pixelToCard = transpose(mat2(card_x.xy - p.x * card_w.xy, -card_y.xy - p.y * card_w.xy)) / w;
     if (abs(determinant(pixelToCard)) < 1e-8) return center;

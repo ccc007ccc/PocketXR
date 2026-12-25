@@ -65,6 +65,20 @@ int main() {
             sum+=2*k[i].y;
         }
         assert(std::abs(sum-1)<1e-5f);
+        // Verify quadrant folding against the full kernel on an asymmetric
+        // signal, including the separate horizontal and vertical axis taps.
+        const int pairs=int(k[0].z);
+        auto sample=[](int x,int y) { return std::sin(1.2+x*x*.4-y*.3+x*y); };
+        double full=0, folded=sample(0,0)*k[0].y*k[0].y;
+        for(int j=-pairs;j<=pairs;++j)
+            for(int i=-pairs;i<=pairs;++i)
+                full+=sample(i,j)*k[std::abs(i)].y*k[std::abs(j)].y;
+        for(int j=1;j<=pairs;++j) {
+            folded+=(sample(-j,0)+sample(j,0)+sample(0,-j)+sample(0,j))*k[0].y*k[j].y;
+            for(int i=1;i<=pairs;++i)
+                folded+=(sample(-i,-j)+sample(i,-j)+sample(-i,j)+sample(i,j))*k[i].y*k[j].y;
+        }
+        assert(std::abs(full-folded)<1e-6);
     }
     XrCompositionLayerQuad card{};
     card.subImage.imageRect.extent={640,100};
@@ -84,6 +98,19 @@ int main() {
         assert(project(1,1).shape.z<project(2,1).shape.z && project(2,1).shape.z<project(3,1).shape.z);
         auto mask=project(2,0.7f);
         assert(mask.shape==glm::vec4(319,49,2,0.7f));
+        assert(mask.y.w==1.6f);
+        const auto region=mask.scissor;
+        assert(region.extent.width>0 && region.extent.width<extent.width/2);
+        assert(region.extent.height>0 && region.extent.height<extent.height/2);
+        assert(project(0,1).scissor.extent.width==0);
+        style.glass.values[7]=1;
+        style.glass.values[26]=-24;
+        style.glass.values[27]=12;
+        assert(project(2,1).y.w==28);
+        const auto shadow=project(2,1).scissor;
+        assert(shadow.offset.x<region.offset.x && shadow.offset.y<region.offset.y);
+        assert(shadow.extent.width>region.extent.width && shadow.extent.height>region.extent.height);
+        style.glass={};
         style.opacity=100;
         assert(project(2,1).shape.z==0);
         style.opacity=30;
@@ -112,6 +139,15 @@ int main() {
         auto singular=mask;
         singular.y=singular.x;
         assert(!mask.matches(singular) && !singular.matches(mask));
+        auto bounds=[&](glm::vec3 center,float slope=0) {
+            return NotificationBlur::bounds({{1,0,slope},{0,1,0},center},{320,50},extent);
+        };
+        assert(bounds({0,0,1},.01f).extent.width==extent.width);
+        assert(bounds({0,0,-1}).extent.width==0);
+        assert(bounds({10000,0,1}).extent.width==0);
+        assert(bounds({-10000,0,1}).extent.width==0);
+        const auto top=bounds({0,0,1});
+        assert(top.offset.x==0 && top.offset.y==0 && top.extent.width>0 && top.extent.height>0);
         card.pose.position.y+=.001f;
         assert(!mask.matches(project(2,0.7f)));
         card.pose.position.y-=.001f;
@@ -124,6 +160,8 @@ int main() {
                 const float l=std::tan(fov.angleLeft), r=std::tan(fov.angleRight);
                 const float t=std::tan(fov.angleUp), b=std::tan(fov.angleDown);
                 const glm::vec3 pixel{(tx-l)/(r-l)*extent.width,(t-ty)/(t-b)*extent.height,1};
+                assert(pixel.x>=region.offset.x && pixel.x<region.offset.x+region.extent.width);
+                assert(pixel.y>=region.offset.y && pixel.y<region.offset.y+region.extent.height);
                 auto dot=[&](glm::vec4 row) { return glm::dot(glm::vec3(row),pixel); };
                 assert(dot(mask.w)>0);
                 assert(std::abs(dot(mask.x)/dot(mask.w)-x)<0.01f);

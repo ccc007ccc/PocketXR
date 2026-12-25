@@ -3,6 +3,7 @@
 #include "notification.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <openxr/openxr.h>
@@ -13,6 +14,11 @@ namespace pocketxr {
 struct GlassUniforms {
     std::array<float,32> material{};
     std::array<glm::vec4,6> kernel{}; // offset, weight, pair count, reserved
+
+    float margin() const {
+        return material[7] ? material[24]*4+material[25]+
+            std::max(std::abs(material[26]),std::abs(material[27])) : 1.6f;
+    }
 
     static GlassUniforms make(const GlassMaterial &glass) {
         GlassUniforms u;
@@ -37,12 +43,35 @@ static_assert(sizeof(GlassUniforms)==14*16);
 // Only the projection goes into the remaining 64 bytes of push constants.
 struct CardProjection {
     glm::vec4 x{0}, y{0}, w{0};
-    glm::vec4 shape{0}; // half-extents in card pixels, preset, fade
+    glm::vec4 shape{0}; // half-extents in card pixels, legacy blur flag, fade
 };
 static_assert(sizeof(CardProjection)==64);
 
 struct NotificationBlur : CardProjection {
     GlassUniforms glass{};
+    XrRect2Di scissor{};
+
+    // Project the expanded quad into the same viewport as the mesh. If the
+    // plane crosses the eye, let the fragment shader clip the whole view.
+    static XrRect2Di bounds(const glm::mat3 &plane,glm::vec2 size,XrExtent2Di extent) {
+        const float depth=std::abs(plane[0].z)*size.x+std::abs(plane[1].z)*size.y;
+        if(plane[2].z+depth<=0) return {};
+        if(plane[2].z-depth<=0) return {{0,0},extent};
+        const glm::vec2 viewport{extent.width,extent.height};
+        glm::vec2 lo{std::numeric_limits<float>::max()}, hi=-lo;
+        for(float u:{-size.x,size.x}) for(float v:{-size.y,size.y}) {
+            const auto vertex=plane*glm::vec3(u,v,1);
+            if(!(vertex.z>0)) return {{0,0},extent};
+            const auto p=glm::vec2(vertex)/vertex.z;
+            if(!std::isfinite(p.x) || !std::isfinite(p.y)) return {{0,0},extent};
+            lo=glm::min(lo,p);
+            hi=glm::max(hi,p);
+        }
+        const auto a=glm::ivec2(glm::clamp(glm::floor(lo)-1.f,glm::vec2(0),viewport));
+        const auto b=glm::ivec2(glm::clamp(glm::ceil(hi)+1.f,glm::vec2(0),viewport));
+        if(a.x>=b.x || a.y>=b.y) return {};
+        return {{a.x,a.y},{b.x-a.x,b.y-a.y}};
+    }
 
     bool matches(const NotificationBlur &drawn) const {
         if(shape!=drawn.shape) return false;
@@ -58,8 +87,7 @@ struct NotificationBlur : CardProjection {
             // m maps (u,v,1) to (u',v',w'). Subtract m[2][2] times the
             // identity before bounding |u'/w' - u| and |v'/w' - v|.
             const auto delta=m-glm::dmat3(m[2][2]);
-            const double margin=glass.material[7] ? glass.material[24]*4+glass.material[25]+
-                std::max(std::abs(glass.material[26]),std::abs(glass.material[27])) : 1.6;
+            const double margin=glass.margin();
             const double width=shape.x+margin, height=shape.y+margin;
             const auto bound=glm::abs(delta[0])*width+glm::abs(delta[1])*height+glm::abs(delta[2]);
             const double min_w=m[2][2]-bound.z;
@@ -102,9 +130,10 @@ struct NotificationBlur : CardProjection {
         const float determinant=glm::determinant(plane);
         if(!std::isfinite(determinant) || std::abs(determinant)<1e-7f) return {};
         const auto rows=glm::transpose(glm::inverse(plane));
-        return {{{rows[0],style.opacity*0.01f},{rows[1],0},{rows[2],0},
-                 {pixels.width*0.5f-1,pixels.height*0.5f-1,float(style.blur),fade}},
-                GlassUniforms::make(style.glass)};
+        const auto material=GlassUniforms::make(style.glass);
+        const glm::vec2 half_size{pixels.width*0.5f-1,pixels.height*0.5f-1};
+        return {{{rows[0],style.opacity*0.01f},{rows[1],material.margin()},{rows[2],0},
+                 {half_size,float(style.blur),fade}},material,bounds(plane,half_size+material.margin(),extent)};
     }
 };
 }
