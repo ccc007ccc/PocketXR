@@ -22,6 +22,27 @@ int main() {
         assert(project(1,1).shape.z<project(2,1).shape.z && project(2,1).shape.z<project(3,1).shape.z);
         auto mask=project(2,0.7f);
         assert(mask.shape==glm::vec4(319,49,2.4f,0.7f));
+        assert(mask.matches(mask) && NotificationBlur{}.matches({}));
+        assert(!mask.matches({}) && !NotificationBlur{}.matches(mask));
+        assert(!mask.matches(project(1,0.7f)) && !mask.matches(project(2,0.69f)));
+        // The rendered image is the reference even across many repeats.
+        auto shift=[&](float pixels) {
+            auto m=mask;
+            m.x+=mask.w*pixels;
+            return m;
+        };
+        auto first=shift(.08f), second=shift(.16f);
+        assert(first.matches(mask) && second.matches(first));
+        assert(!second.matches(mask) && !mask.matches(second));
+        auto tilted=mask;
+        tilted.w+=mask.x*.00001f;
+        assert(!mask.matches(tilted) && !tilted.matches(mask));
+        auto singular=mask;
+        singular.y=singular.x;
+        assert(!mask.matches(singular) && !singular.matches(mask));
+        card.pose.position.y+=.001f;
+        assert(!mask.matches(project(2,0.7f)));
+        card.pose.position.y-=.001f;
         for(float x:{-320.f,0.f,320.f})
             for(float y:{-50.f,0.f,50.f}) {
                 const float u=x*card.size.width/640, v=y*card.size.height/100;

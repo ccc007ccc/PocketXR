@@ -21,5 +21,13 @@
     }
     const bool was_blurred = notification.blurred();
     notification.prepare(*imgui_ctx, card, frame_state.predictedDisplayTime, card_alpha);
-    // Reproject while the head-locked blur moves, then draw one clean frame
-    // even when a slow game is repeating the same decoded pair.
+    std::array<pocketxr::NotificationBlur, view_count> backdrops{};
+    if (notification.blurred())
+        for (size_t i = 0; i < view_count; ++i)
+            backdrops[i] = notification.backdrop(current_blit_handles[i]->view_info.pose[i], fov[i], extents[i]);
+    // Always compare to the last draw so small head movements cannot add up
+    // across repeats. Removing the card also requires a clean draw.
+    const auto stable_backdrop = [&] {
+        return std::equal(backdrops.begin(), backdrops.end(), drawn_backdrops.begin(),
+            [](const auto &next, const auto &drawn) { return next.matches(drawn); });
+    };

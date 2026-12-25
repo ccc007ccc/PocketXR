@@ -12,6 +12,29 @@ struct NotificationBlur {
     glm::vec4 x{0}, y{0}, w{0};
     glm::vec4 shape{0}; // half-extents in card pixels, sample spacing, fade
 
+    bool matches(const NotificationBlur &drawn) const {
+        if(shape!=drawn.shape) return false;
+        if(shape.z==0) return true;
+        // Both matrices map eye pixels into card coordinates. Bound motion
+        // across the entire mask in both directions, including pixels newly
+        // covered by the rounded edge. The feather is three card pixels wide.
+        auto matrix=[](const NotificationBlur &b) {
+            return glm::transpose(glm::dmat3(glm::dvec3(b.x),glm::dvec3(b.y),glm::dvec3(b.w)));
+        };
+        auto stable=[&](const glm::dmat3 &m) {
+            // m maps (u,v,1) to (u',v',w'). Subtract m[2][2] times the
+            // identity before bounding |u'/w' - u| and |v'/w' - v|.
+            const auto delta=m-glm::dmat3(m[2][2]);
+            const auto bound=glm::abs(delta[0])*double(shape.x)+
+                             glm::abs(delta[1])*double(shape.y)+glm::abs(delta[2]);
+            const double min_w=m[2][2]-bound.z;
+            return min_w>0 && bound.x+shape.x*bound.z<=0.125*min_w &&
+                              bound.y+shape.y*bound.z<=0.125*min_w;
+        };
+        const auto a=matrix(*this), b=matrix(drawn);
+        return stable(a*glm::inverse(b)) && stable(b*glm::inverse(a));
+    }
+
     static NotificationBlur project(const XrCompositionLayerQuad &card, const XrPosef &eye,
                                     const XrFovf &fov, XrExtent2Di extent, int strength, float fade) {
         auto orientation=[](const XrPosef &p) {

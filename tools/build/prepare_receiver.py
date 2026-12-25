@@ -214,7 +214,9 @@ patch('client/scenes/stream.h',
       ('stored_gui_status = stream_tab::applications;', 'stored_gui_status = stream_tab::stats;'),
       ('void gui_bitrate_settings(float predicted_display_period);',''),
       ('#include "render/imgui_impl.h"', '#include "render/imgui_impl.h"\n#include "notification_overlay.h"'),
-      ('ImTextureID wivrn_logo = 0;', 'pocketxr::NotificationOverlay notification;\n\tImTextureID wivrn_logo = 0;'),
+      ('ImTextureID wivrn_logo = 0;', '''pocketxr::NotificationOverlay notification;
+    std::array<pocketxr::NotificationBlur, view_count> drawn_backdrops{};
+    ImTextureID wivrn_logo = 0;'''),
       ('bool is_urgent = false;', 'bool is_urgent = false;\n\t\tpocketxr::NotificationOverlay::Payload notification;'),
       # Destroy the Vulkan image views before their OpenXR swapchain.
       ('\tstd::optional<stream_defoveator> defoveator;\n',''),
@@ -339,11 +341,17 @@ stream = stream[:start] + '''    if (!swapchain)
         session.end_frame(frame_state.predictedDisplayTime, {});
         return;
     }
+    for (auto &extent : extents)
+    {
+        extent.width = std::min(extent.width, swapchain.width());
+        extent.height = std::min(extent.height, swapchain.height());
+    }
     const auto &left = current_blit_handles[0];
+    ''' + (root/'receiver/stream_notification.cpp.inc').read_text() + '''
     const bool reuse = pocketxr::reuse_projection(
         left->feedback.times_displayed != 0, previous_swapchain == XrSwapchain(swapchain),
         left->view_info.alpha, gui_status == stream_tab::hidden && next_gui_status == stream_tab::hidden,
-        dimming != 0, foveation_center.supports_meta());
+        dimming != 0, foveation_center.supports_meta()) && stable_backdrop();
     if (!reuse)
     {
 ''' + record + '''    }
@@ -357,17 +365,12 @@ stream = replace_once(stream, '\t\tuse_alpha = blit_handle->view_info.alpha;',
         }''')
 start = stream.index('\t// Allow the headset to time warp')
 end = stream.index('\t\tfoveation_center.update(', start)
-stream = stream[:start] + '''    for (auto &extent : extents)
-    {
-        extent.width = std::min(extent.width, swapchain.width());
-        extent.height = std::min(extent.height, swapchain.height());
-    }
-
-    if (!reuse)
+stream = stream[:start] + '''    if (!reuse)
     {
 ''' + stream[end:]
 stream = replace_once(stream, '\t\tswapchain.release();',
     '''        swapchain.release();
+        drawn_backdrops = backdrops;
     }
     {
         // Keep submitting and polling inputs at the headset cadence, even for a 10 FPS game.''')
@@ -392,11 +395,8 @@ stream=between(stream,'network_session->send_control(from_headset::get_applicati
 stream=between(stream,'if (config.codec)', 'return info;', 'info.supported_codecs = decoder::supported_codecs();\n\t\t')
 stream=stream.replace('next_gui_status = stream_tab::applications;', 'next_gui_status = stream_tab::stats;')
 stream=stream.replace(' * config.resolution_scale;', ';').replace('auto scale = config.get_stream_scale();','constexpr float scale = 1.f;')
-stream = replace_once(stream, 'const bool reuse = pocketxr::reuse_projection(',
-                      (root/'receiver/stream_notification.cpp.inc').read_text() +
-                      '    const bool reuse = !was_blurred && !notification.blurred() && pocketxr::reuse_projection(')
 stream = replace_once(stream, 'defoveator->defoveate(command_buffer,', '''for (size_t i = 0; i < view_count; ++i)
-            images[i].notification = notification.backdrop(pose[i], fov[i], extents[i]);
+            images[i].notification = backdrops[i];
         defoveator->defoveate(command_buffer,''')
 stream = replace_once(stream, 'draw_gui(frame_state.predictedDisplayTime, frame_state.predictedDisplayPeriod);', '''if (notification.visible())
         {

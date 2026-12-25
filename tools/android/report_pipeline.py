@@ -49,7 +49,8 @@ def selection_timing(active):
         waited = [x for x in active if x['waited']]
         result.update(waits=len(waited), waits_with_pair=sum(not x['repeat'] for x in waited),
                       waited_selection_ms=describe(x['select_end'] - x['select_start'] for x in waited),
-                      blur_repeats=sum(x['blur'] and x['repeat'] for x in active))
+                      blur_repeats=sum(x['blur'] and x['repeat'] for x in active),
+                      blur_reuses=sum(x['blur'] and x['reuse'] for x in active))
     return result
 
 
@@ -72,8 +73,13 @@ def receiver_timing(slots):
             (gpu, 'next_fence_wait', 'fence_start', 'fence_end')):
         stages[name] = describe(x[end] - x[start] for x in group)
     stages['gpu'] = describe(x['gpu'] for x in gpu)
+    # Reuse still submits an OpenXR layer, but skips the projection pass.
+    # A drawn frame with an unavailable timestamp has unknown GPU cost.
+    stages['projection_gpu_per_slot'] = describe(0 if x['reuse'] else x['gpu'] for x in active
+                                                if x['reuse'] or 'gpu' in x)
     return dict(slots=len(active), bursts=sum(x['burst'] for x in active), repeats=sum(x['repeat'] for x in active),
-                reuses=len(active)-len(drawn), policies=dict(Counter(x['policy'] for x in active)),
+                reuses=len(active)-len(drawn), missing_gpu=len(drawn)-len(gpu),
+                policies=dict(Counter(x['policy'] for x in active)),
                 hz=dict(Counter(round(1e9 / x['period']) for x in active if x['period'] > 0)),
                 end_after_prediction=sum(x['end_done'] > x['prediction'] for x in active), ms=stages)
 

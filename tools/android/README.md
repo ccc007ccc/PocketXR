@@ -110,6 +110,8 @@ python3 -B tools/android/report_pipeline.py RUN --trace .cache/quest.frames
 
 `by_policy` 按匹配到双眼反馈的显示周期累计时长计算源画面频率。`selection` 记录等待次数、等到新双眼对的次数、等待时的选帧耗时、重复画面、复用次数以及涉及通知模糊的重复画面。旧日志不提供等待和模糊标记。`end_after_prediction` 只检查提交返回时刻是否晚于预测显示，无法证明实际显示没有丢帧。全段 `encoded_source_fps` 与 `source_fps` 则按编码 PTS 计算，分别统计送入编码器和首次双眼提交的不同源时间戳。反馈缺失可能来自采集结束或反馈包丢失。V4L2 的 `pair_ms` 统计每对从开始绘制至两眼编码均返回的时间，`first_pair_ms.total` 从最早的编码 PTS 算到首次预测显示，仅统计有首次双眼反馈的画面。
 
+通知卡片仍每次刷新跟随头部。复用同一对画面时，只有两眼的模糊投影相对上次实际绘制每轴最多偏移 1/8 个卡片像素，且模糊形状、强度和淡出系数都不变，才可跳过背景重绘。`blur_repeats` 包括模糊消失时的清理帧，`blur_reuses` 记录其中复用的次数。`receiver.ms.gpu` 只统计实际绘制，`projection_gpu_per_slot` 将复用时跳过的投影绘制计为零。两者都排除缺少 GPU 时间戳的绘制（`missing_gpu`），均不包含系统合成器开销。
+
 `delivery.pictures` 按单眼关键帧和非关键帧统计，`delivery.pairs` 按同一帧号中有零眼、一眼或两眼为关键帧分组。`no_feedback` 表示缺少至少一份所需反馈，`incomplete` 表示有反馈但未确认收齐。`displayed` 要求首次双眼提交，`first_pairs_under_50ms` 的分母是 `first_pairs`。对于最后解码完成的眼睛，`send_to_first_packet` 与 `first_to_last_packet` 将网络区间拆为首包等待与后续收齐。前者跨设备，受时钟估计误差影响，后者在头显时钟上计量，两项均仅采纳有首包时间的完整首显样本。
 
 也可独立测试支持高通 V4L2 的手机，无需运行游戏。先在 Ubuntu 构建。
