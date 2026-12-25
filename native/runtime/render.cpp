@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime_bridge.h"
+#include "source_timing.h"
 #include "keyframes.h"
 #include "transport.h"
 #include "profile.h"
@@ -59,11 +60,13 @@ struct SourceFrame {
     comp_layer_accum layers{};
     uint64_t generation=0;
     int64_t queued_ns=0;
+    pocketxr::SelectedSource timing;
     SourceFrame(const SourceFrame &)=delete;
     SourceFrame &operator=(const SourceFrame &)=delete;
     explicit SourceFrame(const comp_layer_accum &source) {
         generation=pocketxr_stream_generation();
         queued_ns=now_ns();
+        timing=pocketxr::source_latch.take(source.data.frame_id);
         layers.data=source.data;
         size_t count=0;
         auto hold=[&](xrt_swapchain *chain,uint32_t index) {
@@ -703,7 +706,18 @@ public:
                     << ",\"encoder_target\":" << bitrate_mbps
                     << ",\"game_foveation\":" << profile.game_foveation
                     << ",\"source_width\":" << source.size().width << ",\"source_height\":" << source.size().height
-                    << ",\"layer_count\":" << layers.layer_count << "}\n";
+                    << ",\"layer_count\":" << layers.layer_count;
+            const auto &selected=frame.timing;
+            if(projection && selected.app.id>=0 && selected.app.display==projection->data.timestamp) {
+                journal << ",\"app_frame_id\":" << selected.app.id
+                        << ",\"app_delivered_ns\":" << selected.app.delivered
+                        << ",\"app_ready_ns\":" << selected.app.ready
+                        << ",\"app_latched_ns\":" << selected.latched
+                        << ",\"latest_app_frame_id\":" << selected.latest.id
+                        << ",\"latest_app_delivered_ns\":" << selected.latest.delivered
+                        << ",\"latest_app_ready_ns\":" << selected.latest.ready;
+            }
+            journal << "}\n";
             require(static_cast<bool>(journal), "Cannot write compositor frame journal");
         }
         ++frames;

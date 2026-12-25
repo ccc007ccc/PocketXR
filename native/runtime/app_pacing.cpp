@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime_bridge.h"
+#include "source_timing.h"
 #include "util/u_pacing.h"
 #include "wake_margin.h"
 #include <cstdlib>
@@ -14,6 +15,8 @@ namespace {
 struct AppPacer final : u_pacing_app {
     u_pacing_app *inner;
     WakeMargin jitter;
+    const bool capturing = !pocketxr_capture_directory().empty();
+    pocketxr::AppFrameHistory history;
     bool adaptive = true;
     std::string report;
     int64_t predictions = 0, advanced = 0, total_ns = 0, peak_ns = 0;
@@ -45,6 +48,7 @@ struct AppPacer final : u_pacing_app {
             u_pa_info(self(p).inner, display, period, extra);
         };
         mark_gpu_done = [](u_pacing_app *p, int64_t id, int64_t when) {
+            if (self(p).capturing) self(p).history.ready(id, when);
             self(p).jitter.ready(id, when);
             u_pa_mark_gpu_done(self(p).inner, id, when);
         };
@@ -55,10 +59,12 @@ struct AppPacer final : u_pacing_app {
             u_pa_mark_discarded(self(p).inner, id, when);
         };
         mark_delivered = [](u_pacing_app *p, int64_t id, int64_t when, int64_t display) {
+            if (self(p).capturing) self(p).history.deliver(id, when, display);
             pocketxr_note_app_delivery();
             u_pa_mark_delivered(self(p).inner, id, when, display);
         };
         latched = [](u_pacing_app *p, int64_t id, int64_t when, int64_t system_id) {
+            if (self(p).capturing) pocketxr::source_latch.latch(system_id, self(p).history.select(id, when));
             u_pa_latched(self(p).inner, id, when, system_id);
         };
         retired = [](u_pacing_app *p, int64_t id, int64_t when) {
