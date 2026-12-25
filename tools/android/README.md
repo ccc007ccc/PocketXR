@@ -105,6 +105,8 @@ python3 -B tools/android/report_pipeline.py RUN --trace .cache/quest.frames
 
 检查 `receiver.hz` 的实测分布。若与请求不同，可读取头显的 `debug.oculus.refreshRate` 检查是否有系统覆盖。接收端不会改动系统属性。`by_policy` 的 0、1、2 分别对应平滑、最新、延后，分母是有完整匹配反馈的显示周期总时长。全段 `encoded_source_fps` 与 `source_fps` 则按编码 PTS 计算，分别统计送入编码器和首次双眼提交的不同源时间戳。反馈缺失可能来自采集结束或反馈包丢失。V4L2 的 `pair_ms` 统计每对从开始绘制至两眼编码均返回的时间，`first_pair_ms.total` 从最早的编码 PTS 算到首次预测显示，仅统计有首次双眼反馈的画面。
 
+`delivery.pictures` 按单眼关键帧和非关键帧统计，`delivery.pairs` 按同一帧号中有零眼、一眼或两眼为关键帧分组。`no_feedback` 表示缺少至少一份所需反馈，`incomplete` 表示有反馈但未确认收齐。`displayed` 要求首次双眼提交，`first_pairs_under_50ms` 的分母是 `first_pairs`。对于最后解码完成的眼睛，`send_to_first_packet` 与 `first_to_last_packet` 将网络区间拆为首包等待与后续收齐。前者跨设备，受时钟估计误差影响，后者在头显时钟上计量，两项均仅采纳有首包时间的完整首显样本。
+
 也可独立测试支持高通 V4L2 的手机，无需运行游戏。先在 Ubuntu 构建。
 
 ```sh

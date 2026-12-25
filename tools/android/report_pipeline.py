@@ -90,6 +90,37 @@ def v4l2_timing(packets, keep):
     return result
 
 
+def delivery_by_frame_type(packets, keep, reported, received, decoded, first):
+    # A recovery request can target just one eye. Never classify the other
+    # eye as a keyframe, or count a repeated display as another delivery.
+    pictures = defaultdict(set)
+    pairs = defaultdict(set)
+    for frame in keep:
+        flags = [eye[frame].get('flags') for eye in packets]
+        if None in flags:
+            return None
+        keys = [bool(flag & 1) for flag in flags]
+        pairs[('neither', 'one', 'both')[sum(keys)]].add(frame)
+        for eye, key in enumerate(keys):
+            pictures['key' if key else 'non_key'].add((eye, frame))
+
+    def counts(ids, seen, complete, ready, shown):
+        return dict(encoded=len(ids), no_feedback=len(ids - seen),
+                    incomplete=len((ids & seen) - complete), received=len(ids & complete),
+                    decoded=len(ids & ready), displayed=len(ids & shown))
+
+    def stereo(eyes):
+        return eyes[0] & eyes[1]
+
+    def mono(eyes):
+        return {(eye, frame) for eye, frames in enumerate(eyes) for frame in frames}
+
+    eye_sets = mono(reported), mono(received), mono(decoded), mono((first, first))
+    pair_sets = stereo(reported), stereo(received), stereo(decoded), first
+    return dict(pictures={kind: counts(ids, *eye_sets) for kind, ids in pictures.items()},
+                pairs={kind: counts(ids, *pair_sets) for kind, ids in pairs.items()})
+
+
 def summarize(root, trace=None, skip=0, fenced=None, direct=None):
     if list(root.glob('segment-*')):
         raise ValueError('A single capture segment is required')
@@ -111,11 +142,12 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
     sources = {x['frame']: x['source_display_time_ns'] for x in rows(root / 'compositor-frames.jsonl')}
     feedback, = root.glob('feedback-*.jsonl')
     displays = defaultdict(dict)
-    received, decoded = (set(), set()), (set(), set())
+    reported, received, decoded = (set(), set()), (set(), set()), (set(), set())
     for row in rows(feedback):
         frame, eye = row['frame'], row['eye']
         if frame not in keep or eye not in (0, 1):
             continue
+        reported[eye].add(frame)
         if row['received_last_packet']:
             received[eye].add(frame)
         if row['received_from_decoder']:
@@ -159,6 +191,12 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
         for key, a, b in zip(('encode', 'send_queue', 'network', 'decode', 'ready_to_blit', 'prediction'),
                              marks[:-1], marks[1:], strict=True):
             stages[key].append(b-a)
+        # The receiver also timestamps incomplete pictures when abandoning
+        # them. Only split the network interval for a complete first display.
+        arrival = last.get('received_first_packet', 0)
+        if 0 < arrival <= last['received_last_packet'] and last['send_begin'] > 0:
+            stages['send_to_first_packet'].append(arrival-last['send_begin'])
+            stages['first_to_last_packet'].append(last['received_last_packet']-arrival)
         stages['post_decode'].append(t-last['received_from_decoder'])
         stages['total'].append(t-start)
         if t in slots:
@@ -192,6 +230,8 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
         for key in ('post_decode', 'total'):
             group[key+'_ms'] = describe(group.pop(key))
     result.update(received_pairs=len(received[0] & received[1]), decoded_pairs=len(decoded[0] & decoded[1]),
+                  delivery=delivery_by_frame_type(packets, keep, reported, received, decoded, first),
+                  first_pairs_under_50ms=sum(t < 50_000_000 for t in stages['total']),
                   first_pairs=len(first), sources=len(unique), incomplete=incomplete,
                   seconds=round(duration/1e6, 4), source_fps=fps(len(unique)),
                   encoded_sources=len(encoded_sources), encoded_source_fps=fps(len(encoded_sources)),

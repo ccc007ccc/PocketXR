@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from report_pipeline import receiver_timing, summarize, trace_rows, v4l2_timing
+from report_pipeline import delivery_by_frame_type, receiver_timing, summarize, trace_rows, v4l2_timing
 
 
 class PipelineReport(unittest.TestCase):
@@ -35,7 +35,8 @@ class PipelineReport(unittest.TestCase):
 
             for eye in (0, 1):
                 write(f'eye-{eye}-packets.jsonl', (
-                    dict(frame=i, pts_us=i*10000, direct=int(i != 2), fenced=eye if i == 4 else 1)
+                    dict(frame=i, pts_us=i*10000, direct=int(i != 2), fenced=eye if i == 4 else 1,
+                         flags=int(i == 0 or (i == 1 and eye)))
                     for i in range(6)))
             write('compositor-frames.jsonl', (dict(frame=i, source_display_time_ns=i+1) for i in range(6)))
             (root / 'visible-ranges.json').write_text('{"half_open_frame_ranges":[[0,5]]}')
@@ -43,8 +44,9 @@ class PipelineReport(unittest.TestCase):
             trace.write_text(''.join(f'xr {t} 10000000 {i} {int(t>10000000)} 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n'
                                      for i, t in [(0, 10000000), (0, 20000000), (3, 300000000)]))
             write('feedback-run.jsonl', (
-                dict(eye=eye, frame=i, predicted_display_time=t, received_last_packet=4,
-                     received_from_decoder=0 if i == 1 and eye else 5, blitted=6 if t else 0,
+                dict(eye=eye, frame=i, predicted_display_time=t, received_last_packet=3000003,
+                     received_first_packet=1000003 if i == 0 else 0,
+                     received_from_decoder=0 if i == 1 and eye else 4000000, blitted=5000000 if t else 0,
                      encode_begin=1, encode_end=2, send_begin=3)
                 for i, t in [(0, 10000000), (0, 20000000), (1, 0), (3, 300000000)] for eye in (0, 1)))
             result = summarize(root, trace, fenced=1, direct=1)
@@ -52,6 +54,15 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['received_pairs'], 3)
             self.assertEqual(result['decoded_pairs'], 2)
             self.assertEqual(result['first_pairs'], 2)
+            self.assertEqual(result['first_pairs_under_50ms'], 1)
+            self.assertEqual(result['first_pair_ms']['send_to_first_packet']['count'], 1)
+            self.assertEqual(result['first_pair_ms']['send_to_first_packet']['mean'], 1)
+            self.assertEqual(result['first_pair_ms']['first_to_last_packet']['mean'], 2)
+            self.assertEqual(result['delivery']['pictures']['key']['encoded'], 3)
+            self.assertEqual(result['delivery']['pictures']['key']['decoded'], 2)
+            self.assertEqual(result['delivery']['pairs']['one']['displayed'], 0)
+            self.assertEqual(result['delivery']['pairs']['both']['displayed'], 1)
+            self.assertEqual(result['delivery']['pairs']['neither']['displayed'], 1)
             self.assertEqual(result['receiver']['slots'], 3)
             self.assertEqual(result['by_policy'][0]['source_fps'], 100)
             self.assertEqual(result['by_policy'][1]['source_fps'], 50)
@@ -59,6 +70,17 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['gaps_over_100ms'], 0)
             self.assertEqual(result['encoded_source_fps'], 100)
             self.assertEqual(result['source_fps'], 66.667)
+
+    def test_incomplete_picture_and_absent_feedback_are_distinct(self):
+        packets = [[dict(flags=1), dict(flags=1)], [dict(flags=0), dict(flags=0)]]
+        args = ({0, 1}, ({0, 1}, {0}), ({1}, {0}), (set(), set()), set())
+        delivery = delivery_by_frame_type(packets, *args)
+        self.assertEqual(delivery['pictures']['key']['incomplete'], 1)
+        self.assertEqual(delivery['pictures']['non_key']['no_feedback'], 1)
+        self.assertEqual(delivery['pairs']['one'], dict(encoded=2, no_feedback=1, incomplete=1,
+                                                       received=0, decoded=0, displayed=0))
+        del packets[0][1]['flags']
+        self.assertIsNone(delivery_by_frame_type(packets, *args))
 
     def test_slowest_eye_can_change(self):
         def packet(start, end):
