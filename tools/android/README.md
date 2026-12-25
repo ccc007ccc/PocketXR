@@ -115,6 +115,22 @@ python3 -B tools/android/report_pipeline.py RUN --trace .cache/quest.frames
 
 `delivery.pictures` 按单眼关键帧和非关键帧统计，`delivery.pairs` 按同一帧号中有零眼、一眼或两眼为关键帧分组。`no_feedback` 表示缺少至少一份所需反馈，`incomplete` 表示有反馈但未确认收齐。`displayed` 要求首次双眼提交，`first_pairs_under_50ms` 的分母是 `first_pairs`。对于最后解码完成的眼睛，`send_to_first_packet` 与 `first_to_last_packet` 将网络区间拆为首包等待与后续收齐。前者跨设备，受时钟估计误差影响，后者在头显时钟上计量，两项均仅采纳有首包时间的完整首显样本。
 
+#### 手机编码提交前的耗时
+
+V4L2 的两组分段均从双眼较早的编码 PTS 算起，使用手机单调时钟。`v4l2.last_output` 对每一对编码帧选择手机最后收到编码输出的眼，无需头显日志。带 `--trace` 时另有 `v4l2.first_display`，沿用首次双眼显示反馈中较晚解码完成的眼。无线到达顺序可能改变这只眼的选择。`eyes` 给出各眼被选中的次数。若缺少提交时间戳或没有对应样本，该组为 `null`。
+
+| `ms` 中的区间 | 含义 |
+| --- | --- |
+| `pts_to_wait` | 最早 PTS 到开始第一次同步等待，含发出两眼 GPU 指令的剩余时间 |
+| `wait_0`、`between_waits`、`wait_1` | 首次同步、两次等待之间的提交工作、第二次同步。选择眼 0 时后两项记零。整体同步模式在首次等待内完成双眼同步 |
+| `ready_to_submit`、`submit_to_qbuf` | 选中眼同步返回至发送请求前、发送请求前至助手即将调用 QBUF |
+| `qbuf_to_dqbuf`、`return` | 驱动排队与编码、助手取出结果至手机运行时收到输出 |
+| `sync_wait`、`pre_qbuf`、`encode` | 分别汇总两次同步等待、PTS 至 QBUF、PTS 至输出返回。三者有重叠 |
+
+`pre_qbuf_tail` 只统计 `pre_qbuf` 达到或超过本组 P95 的同一批帧，按纳秒筛选，包含并列值。比较其中各段均值可定位慢帧。助手提交眼 0 时可能已在等待眼 1，不要再把眼 0 的 QBUF 耗时计入眼 1。同步等待还可能包含游戏 GPU 任务、驱动排队和线程唤醒，不能据此确定着色器执行时间。
+
+#### 固定输入探针
+
 也可独立测试支持高通 V4L2 的手机，无需运行游戏。先在 Ubuntu 构建。
 
 ```sh

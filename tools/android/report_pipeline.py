@@ -104,10 +104,58 @@ def v4l2_timing(packets, keep):
             if min(intervals) < 0:
                 raise ValueError('Out-of-order encoder timestamps')
             stages[name] = describe(intervals)
+        # The first fence probes predate the direct NV12 mode flag.
+        direct = sum(x['direct'] for x in items) if all('direct' in x for x in items) else None
         result[str(eye)] = dict(ms=stages, depth=dict(Counter(x['depth'] for x in items)),
                                 limits=dict(Counter(x['limit'] for x in items)),
-                                direct=sum(x['direct'] for x in items), fenced=sum(x['fenced'] for x in items))
+                                direct=direct, fenced=sum(x['fenced'] for x in items))
     result['pair_ms'] = describe(max(x['received_ns'] for x in p)-min(x['draw_ns'] for x in p) for p in pairs)
+    return result
+
+
+def encoder_path(packets, critical):
+    """Split phone time from the earliest stereo PTS to the selected eye's output."""
+    samples = []
+    for frame, eye in critical.items():
+        left, right = (p[frame] for p in packets)
+        if any('submitted_ns' not in p for p in (left, right)):
+            return None
+        last = (left, right)[eye]
+        start = min(left['pts_us'], right['pts_us'])*1000
+        # Both jobs are dispatched before the first wait. The helper may
+        # queue eye 0 during eye 1's wait, so never add both QBUF spans.
+        if (max(left['dispatch_ns'], right['dispatch_ns']) > left['wait_ns'] or
+                left['submitted_ns'] > right['wait_ns'] or
+                any(not p['ready_ns'] <= p['submitted_ns'] <= p['qbuf_ns'] for p in (left, right))):
+            raise ValueError('Out-of-order stereo submission')
+        spans = {
+            'pts_to_wait': left['wait_ns']-start,
+            'wait_0': left['ready_ns']-left['wait_ns'],
+            'between_waits': right['wait_ns']-left['ready_ns'] if eye else 0,
+            'wait_1': right['ready_ns']-right['wait_ns'] if eye else 0,
+            'ready_to_submit': last['submitted_ns']-last['ready_ns'],
+            'submit_to_qbuf': last['qbuf_ns']-last['submitted_ns'],
+            'qbuf_to_dqbuf': last['dqbuf_ns']-last['qbuf_ns'],
+            'return': last['received_ns']-last['dqbuf_ns'],
+            'pre_qbuf': last['qbuf_ns']-start,
+            'encode': last['received_ns']-start,
+        }
+        if min(spans.values()) < 0:
+            raise ValueError('Out-of-order encoder path')
+        spans['sync_wait'] = spans['wait_0'] + spans['wait_1']
+        samples.append((eye, spans))
+    if not samples:
+        return None
+
+    def stats(group):
+        return dict(eyes=dict(Counter(eye for eye, _ in group)),
+                    ms={k: describe(row[k] for _, row in group) for k in group[0][1]})
+
+    # Select whole observations at or above the unrounded pre-QBUF P95.
+    # The slowest samples of different stages need not be the same frames.
+    cutoff = sorted(row['pre_qbuf'] for _, row in samples)[(len(samples)-1)*95//100]
+    result = stats(samples)
+    result['pre_qbuf_tail'] = stats([x for x in samples if x[1]['pre_qbuf'] >= cutoff])
     return result
 
 
@@ -171,6 +219,9 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
     if not keep:
         raise ValueError('No complete encoded pairs in the requested sample')
     result = dict(encoded_pairs=len(keep), v4l2=v4l2_timing(packets, keep))
+    if result['v4l2']:
+        last_output = {i: int(packets[1][i]['received_ns'] > packets[0][i]['received_ns']) for i in keep}
+        result['v4l2']['last_output'] = encoder_path(packets, last_output)
     if not trace:
         return result
     sources = {x['frame']: x['source_display_time_ns'] for x in rows(root / 'compositor-frames.jsonl')}
@@ -192,7 +243,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
             if first_eye['frame'] != frame:
                 raise ValueError('Ambiguous eye feedback for one prediction')
     slots = trace_rows(trace)
-    matched, first, unique = {}, set(), {}
+    matched, first, unique = {}, {}, {}
     policy_metrics = ('without_network', 'network', 'post_decode', 'total')
     by_policy = defaultdict(lambda: dict(slots=0, period_ns=0, sources=0,
                                          **{key: [] for key in policy_metrics}))
@@ -214,11 +265,11 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
             group['period_ns'] += slots[t]['period']
         if frame in first:
             continue
-        first.add(frame)
+        last = max(eyes.values(), key=lambda x: x['received_from_decoder'])
+        first[frame] = last['eye']
         new_source = sources.get(frame) and sources[frame] not in unique
         if new_source:
             unique[sources[frame]] = (frame, t)
-        last = max(eyes.values(), key=lambda x: x['received_from_decoder'])
         start = min(x['encode_begin'] for x in eyes.values())
         if not start or not all(x['received_from_decoder'] for x in eyes.values()):
             raise ValueError('Missing encoding or decoder time')
@@ -277,8 +328,10 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         group['selection'] = selection_timing([x for x in matched.values() if x['policy'] == policy])
         for key in policy_metrics:
             group[key+'_ms'] = describe(group.pop(key))
+    if result['v4l2']:
+        result['v4l2']['first_display'] = encoder_path(packets, first)
     result.update(received_pairs=len(received[0] & received[1]), decoded_pairs=len(decoded[0] & decoded[1]),
-                  delivery=delivery_by_frame_type(packets, keep, reported, received, decoded, first),
+                  delivery=delivery_by_frame_type(packets, keep, reported, received, decoded, first.keys()),
                   first_pairs_under_50ms=sum(t < 50_000_000 for t in stages['total']),
                   first_pairs=len(first), sources=len(unique), incomplete=incomplete,
                   seconds=round(duration/1e6, 4), source_fps=fps(len(unique)),

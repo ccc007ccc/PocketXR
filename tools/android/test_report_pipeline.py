@@ -4,11 +4,86 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from report_pipeline import (delivery_by_frame_type, receiver_timing, selection_timing, summarize,
+from report_pipeline import (delivery_by_frame_type, encoder_path, receiver_timing, selection_timing, summarize,
                              trace_rows, traffic_frames, v4l2_timing)
 
 
 class PipelineReport(unittest.TestCase):
+    @staticmethod
+    def stereo_packets(n):
+        eyes = [{}, {}]
+        for frame in range(n):
+            start = (frame+1)*100
+            # Eye 0's QBUF lies inside the second wait. It returns last on
+            # frame 0 only. Other frames finish on eye 1.
+            for eye, (wait, ready, submit, queue, end) in enumerate((
+                    (3, 8, 9, 12, 21), (10, 14, 15, 16, 25 if frame else 18))):
+                def stamp(offset):
+                    return (start+offset)*1_000_000
+                eyes[eye][frame] = dict(frame=frame, pts_us=(start+eye)*1000, draw_ns=stamp(eye-1),
+                    dispatch_ns=stamp(1+eye), wait_ns=stamp(wait), ready_ns=stamp(ready),
+                    submitted_ns=stamp(submit), qbuf_ns=stamp(queue), dqbuf_ns=stamp(end-1),
+                    received_ns=stamp(end), depth=1, limit=3, direct=0, fenced=1)
+        return eyes
+
+    def test_encoder_output_and_first_display_can_choose_different_eyes(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            eyes = self.stereo_packets(2)
+            for eye, packets in enumerate(eyes):
+                (root / f'eye-{eye}-packets.jsonl').write_text(''.join(
+                    json.dumps(p)+'\n' for p in packets.values()))
+            phone = summarize(root)['v4l2']['last_output']
+            self.assertEqual(phone['eyes'], {0: 1, 1: 1})
+            self.assertEqual(phone['ms']['pre_qbuf']['mean'], 14)
+            self.assertEqual(phone['ms']['wait_1']['mean'], 2)
+            self.assertEqual(phone['ms']['encode']['mean'], 23)
+            # Only frame 0 has feedback. Its repeat must not change the
+            # selected eye. Receiver timestamps are on a different clock.
+            (root / 'compositor-frames.jsonl').write_text('')
+            trace = root / 'trace.txt'
+            trace.write_text('xr 400000000 10000000 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n')
+            feedback = [dict(frame=0, eye=e, encode_begin=(300+e)*1_000_000,
+                             encode_end=eyes[e][0]['received_ns']+200_000_000, send_begin=330_000_000,
+                             received_last_packet=340_000_000, received_from_decoder=350_000_000+(e==last),
+                             blitted=t-10_000_000, predicted_display_time=t)
+                        for t, last in [(400_000_000, 1), (410_000_000, 0)] for e in (0, 1)]
+            (root / 'feedback-run.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in feedback))
+            report = summarize(root, trace)['v4l2']
+            self.assertEqual(report['last_output'], phone)
+            path = report['first_display']
+            self.assertEqual(path['eyes'], {1: 1})
+            self.assertEqual({k: s['mean'] for k, s in path['ms'].items()}, {
+                'pts_to_wait': 3, 'wait_0': 5, 'between_waits': 2, 'wait_1': 4, 'sync_wait': 9,
+                'ready_to_submit': 1, 'submit_to_qbuf': 1, 'pre_qbuf': 16, 'qbuf_to_dqbuf': 1,
+                'encode': 18, 'return': 1})
+
+    def test_encoder_tail_uses_same_pairs_and_unrounded_cutoff(self):
+        eyes = self.stereo_packets(21)
+        # Three equal outliers at the cutoff, all rounding to the same
+        # millisecond value as the other 18. The longest wait is elsewhere.
+        for i in (4, 5, 6):
+            eyes[1][i]['qbuf_ns'] += 10
+        eyes[0][0]['wait_ns'] -= 500_000
+        selected = dict.fromkeys(range(21), 1)
+        tail = encoder_path(eyes, selected)['pre_qbuf_tail']
+        self.assertEqual(tail['eyes'], {1: 3})
+        self.assertEqual(tail['ms']['wait_0']['mean'], 5)
+        self.assertEqual(tail['ms']['encode']['mean'], 25)
+        self.assertIsNone(encoder_path(eyes, {}))
+        del eyes[0][0]['direct']
+        self.assertIsNone(v4l2_timing(eyes, {0, 1})['0']['direct'])
+        submitted = eyes[1][0]['submitted_ns']
+        eyes[1][0]['submitted_ns'] = eyes[1][0]['qbuf_ns']+1
+        with self.assertRaises(ValueError):
+            encoder_path(eyes, selected)
+        eyes[1][0]['submitted_ns'] = submitted
+        eyes[1][0]['wait_ns'] = eyes[0][0]['submitted_ns']-1
+        with self.assertRaisesRegex(ValueError, 'stereo submission'):
+            encoder_path(eyes, selected)
+        del eyes[0][0]['submitted_ns']
+        self.assertIsNone(encoder_path(eyes, selected))
+
     def test_without_network_uses_local_spans_of_each_first_pair(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
