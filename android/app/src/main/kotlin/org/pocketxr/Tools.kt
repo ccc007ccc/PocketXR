@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.composables.icons.lucide.*
 import java.io.File
@@ -79,6 +80,11 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
             }
         }
     }
+    if (remember(context) { HotspotLimit.candidate(context) }) {
+        val controller = remember(context) { HotspotLimit.controller(context) }
+        val status by controller.state.collectAsStateWithLifecycle()
+        HotspotSetting(status, controller::setEnabled)
+    }
     Section(stringResource(R.string.management), Lucide.Settings2)
     Action(stringResource(R.string.quest_account), Lucide.CircleUserRound, Modifier.fillMaxWidth()) { action(Command.Account) }
     Action(stringResource(R.string.about), Lucide.Info, Modifier.fillMaxWidth()) { about = true }
@@ -122,7 +128,7 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
         }
     }
     HorizontalDivider()
-    Toggle(stringResource(R.string.large_ui), stringResource(R.string.large_hint), large, changeSize)
+    Toggle(stringResource(R.string.large_ui), stringResource(R.string.large_hint), large, change = changeSize)
     HorizontalDivider()
     Action(stringResource(R.string.reset_game), Lucide.RotateCcw, Modifier.fillMaxWidth().padding(vertical=8.dp), click = reset)
     Section(stringResource(R.string.codec), Lucide.Cpu, "HEVC")
@@ -160,6 +166,34 @@ internal fun Tools(action: (Command) -> Unit, large: Boolean, game: String,
             confirmButton = { TextButton(onClick = { about = false }) { Text(stringResource(R.string.close)) } }
         )
     }
+}
+
+@Composable
+internal fun HotspotSetting(status: HotspotUi, change: (Boolean) -> Unit) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val pending = status.phase == HotspotPhase.Restoring || (!status.enabled && status.phase == HotspotPhase.Checking)
+    Section(stringResource(R.string.hotspot_title), Lucide.Wifi, "Root")
+    Toggle(stringResource(R.string.hotspot_switch), stringResource(R.string.hotspot_hint), status.enabled, !pending) {
+        if (it) confirm = true else change(false)
+    }
+    if (status.enabled || status.phase != HotspotPhase.Idle) {
+        val tint = when {
+            status.phase.error -> ErrorInk
+            status.phase == HotspotPhase.Lifted -> Aqua
+            status.phase == HotspotPhase.Protected -> Gold
+            else -> Muted
+        }
+        Caption(stringResource(status.phase.label), Modifier.padding(top = 8.dp), tint)
+    }
+    if (confirm && !status.enabled) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Label(stringResource(R.string.hotspot_confirm)) },
+        text = { Text(stringResource(R.string.hotspot_warning)) },
+        confirmButton = { TextButton(onClick = { confirm = false; change(true) }) {
+            Text(stringResource(R.string.hotspot_allow))
+        } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } }
+    )
 }
 
 private const val REPOSITORY_URL = "https://github.com/ccc007ccc/PocketXR"

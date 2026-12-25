@@ -43,6 +43,20 @@ sh tools/android/test_quest_java.sh --split
 
 已启用直启的手机请用 `--direct --with-scene`，并在后续 Gradle 命令加入 `-Ppocketxr.direct=true`。单独构建主应用不会清除以前的 Scene 产物。
 
+### ColorOS 热点限速与恢复
+
+宿主检查 `sh tools/check.sh` 覆盖策略解析、端口和 UID 匹配、系统换档及还原。上面的离屏测试用独立偏好和普通子进程检查开关与串流生命周期，测试本身无需申请 root。
+
+在支持 HTB 和 PPQ 的 Android 内核上还可单独验证实际队列。先在 Ubuntu 项目根目录编译。
+
+```sh
+mkdir -p .cache/hotspot-build
+"$NDK_LLVM_HOME/bin/aarch64-linux-android29-clang++" -std=c++23 -O2 -Wall -Wextra -Werror \
+    -static-libstdc++ tools/android/test_hotspot_android.cpp -o .cache/hotspot-build/test-hotspot-android
+```
+
+回到 Termux，在项目根目录执行 `su -c 'timeout -k 2 30 .cache/hotspot-build/test-hotspot-android'`。程序先创建独立网络命名空间，失败则退出。测试使用虚拟接口、模拟的 AP 角色和温控读数，以及真实的 TCP 连接和流量控制队列。检查临时解除、管道关闭、超时、终止信号、系统自行清除限速及 TCP 断开。该测试不启动手机热点，也不能测出真实头显串流的延迟变化。
+
 ## Quest 实机串流
 
 先完成上面的测试包安装。保持头显唤醒，确认 ADB 已连接且没有正在进行的游戏或采集。脚本会重启空闲的 PocketXR 运行时，打开指定头显的接收端。通过 `RECEIVER=pocketxr|wivrn` 选择 PocketXR Receiver 或 WiVRn，默认 PocketXR Receiver，使用临时参数并保存采集。测试参数依次为头显 ADB 序列号、手机 IPv4、接口、比例、刷新率、双眼总码率和秒数。末尾可追加编码档位 auto、hevc、avc 或 av1，默认 auto。手动档必须与实际协商结果一致才能通过测试。在手机 Termux 执行以下命令。

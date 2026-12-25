@@ -24,7 +24,8 @@ fi
 dest=.cache/stage/base-jni/arm64-v8a
 mkdir -p "$dest"
 # Keep restore available even after switching to the public build.
-cp .cache/build/runtime-android/libpocketxr_openxr.so .cache/build/native-android/libpocketxr_setup.so .cache/build/native-android/libpocketxr_v4l2_helper.so "$dest/"
+cp .cache/build/runtime-android/libpocketxr_openxr.so .cache/build/native-android/libpocketxr_setup.so \
+    .cache/build/native-android/libpocketxr_hotspot.so .cache/build/native-android/libpocketxr_v4l2_helper.so "$dest/"
 for library in openxr_loader vrapi vrintegrationloader ovrplatformloader ovrplatform; do
     cp ".cache/build/compat-android/lib$library.so" "$dest/"
 done

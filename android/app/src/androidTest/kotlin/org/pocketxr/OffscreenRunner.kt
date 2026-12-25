@@ -21,12 +21,19 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicInteger
 import android.view.KeyEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import org.pocketxr.test.OffscreenSuite
+import org.pocketxr.ui.Ink
 import org.pocketxr.ui.PocketTheme
 
 class OffscreenRunner : OffscreenSuite() {
@@ -142,6 +149,31 @@ class OffscreenRunner : OffscreenSuite() {
                 file.appendText("$report\n")
                 check(report.getBoolean("complete") && verified.all { it.get()>=30 } && errors.get()==0) { report.toString() }
             } finally { main { readers.forEach { it.close() } } }
+        }
+    }
+
+    private fun hotspotChecks() {
+        val status = mutableStateOf(HotspotUi(true, HotspotPhase.Lifted))
+        @Composable fun setting(roomy: Boolean) {
+            PocketTheme(roomy) {
+                Column(Modifier.fillMaxSize().background(Ink).padding(horizontal = 18.dp)) {
+                    HotspotSetting(status.value) { status.value = HotspotUi(it) }
+                }
+            }
+        }
+        display(360, 245, { setting(false) }) {
+            // Keep the virtual display alive for the no-heartbeat timeout on ColorOS.
+            checkHotspotRules(targetContext)
+            await { has("ColorOS 热点") && has("本次串流已临时解除热点高温限速。") }
+            shot("hotspot")
+            click("串流时解除高温限速")
+            await { !status.value.enabled && !has("本次串流已临时解除热点高温限速。") }
+        }
+        status.value = HotspotUi(true, HotspotPhase.Protected)
+        display(360, 320, { setting(true) }, language = "en") {
+            await { has("Lift thermal speed limits while streaming") &&
+                has("The phone is too hot. System control restored. Let the phone cool down.") }
+            shot("hotspot-en")
         }
     }
 
@@ -279,6 +311,7 @@ class OffscreenRunner : OffscreenSuite() {
             File(output,"setup.txt").writeText(result.name)
             return
         }
+        hotspotChecks()
         notificationChecks()
         checkQuestComponents(targetContext)
         checkQuestImport(targetContext)
@@ -385,6 +418,7 @@ class OffscreenRunner : OffscreenSuite() {
                 shot("video-en")
                 click("Settings")
                 await { !has("Offline 6 s") && has("Quest account") }
+                check(main { has("ColorOS hotspot") } == HotspotLimit.candidate(targetContext))
                 shot("tools-en")
             }
             display(412, 892, { TestConsole(VRCHAT, 0) { command = it } }) {
@@ -405,6 +439,7 @@ class OffscreenRunner : OffscreenSuite() {
                 click("串流")
                 shot("network")
                 click("设置")
+                check(main { has("串流时解除高温限速") } == HotspotLimit.candidate(targetContext))
                 shot("controls")
                 click("大界面")
                 shot("tools")

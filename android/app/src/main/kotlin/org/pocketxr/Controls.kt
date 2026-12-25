@@ -92,11 +92,11 @@ internal fun Tune(title:String, value:Int, unit:String, range:IntRange, step:Int
 }
 
 @Composable
-internal fun Toggle(title:String, hint:String, checked:Boolean, change:(Boolean)->Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min=Hit).focusLine().toggleable(checked,role=Role.Switch,onValueChange=change)
+internal fun Toggle(title:String, hint:String, checked:Boolean, enabled:Boolean=true, change:(Boolean)->Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min=Hit).focusLine().toggleable(checked,enabled=enabled,role=Role.Switch,onValueChange=change)
         .padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) { Label(title); if(hint.isNotEmpty()) Caption(hint) }
-        Switch(checked,null)
+        Switch(checked,null,enabled=enabled)
     }
     HorizontalDivider()
 }

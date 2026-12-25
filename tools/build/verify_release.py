@@ -17,7 +17,8 @@ APKS = (
     ('app', 'PocketXR.apk', 'org.pocketxr', {'libpocketxr_openxr.so', 'libpocketxr_platform_core.so',
         'libvrapi.so', 'libvrintegrationloader.so', 'libovrplatform.so',
         'libOculusXRPlugin.so', 'libovrplatformloader.so', 'libpxaud0.so',
-        'libpocketxr_v4l2_helper.so', 'libpocketxr_setup.so', 'libpocketxr_probe.so', 'libopenxr_loader.so'}),
+        'libpocketxr_v4l2_helper.so', 'libpocketxr_setup.so', 'libpocketxr_hotspot.so',
+        'libpocketxr_probe.so', 'libopenxr_loader.so'}),
     ('receiver', 'PocketXR-Receiver.apk', 'org.pocketxr.receiver',
         {'libwivrn.so', 'libktx.so', 'libopenxr_loader.so'}),
 )

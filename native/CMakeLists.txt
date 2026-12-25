@@ -46,6 +46,10 @@ target_include_directories(pocketxr_setup SYSTEM PRIVATE "${POCKETXR_DEPS}/opens
 target_compile_options(pocketxr_setup PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(pocketxr_setup PRIVATE "${POCKETXR_DEPS}/openssl-android/lib/libcrypto.a" dl)
 
+add_executable(pocketxr_hotspot hotspot_helper.cpp)
+set_target_properties(pocketxr_hotspot PROPERTIES OUTPUT_NAME libpocketxr_hotspot.so)
+target_compile_options(pocketxr_hotspot PRIVATE -Wall -Wextra -Werror)
+
 # Optional root-side Qualcomm V4L2 helper. It is shipped beside the runtime
 # and launched only when the user explicitly selects V4L2.
 add_executable(pocketxr_v4l2_helper "${POCKETXR_ROOT}/tools/android/v4l2_helper.cpp")

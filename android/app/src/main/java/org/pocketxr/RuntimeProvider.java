@@ -17,9 +17,9 @@ public final class RuntimeProvider extends ContentProvider {
         Bundle value=sessions.get(game);
         return value!=null && SystemClock.elapsedRealtime()-value.getLong("at")<3500 ? new Bundle(value) : null;
     }
-    private static synchronized void record(String caller,String backend,Bundle sample) {
+    private static synchronized boolean record(String caller,String backend,Bundle sample) {
         sessions.remove(caller);
-        if(sample==null || !("pocketxr".equals(backend) || "wivrn".equals(backend) || "alvr".equals(backend) || "alxr".equals(backend))) return;
+        if(sample==null || !("pocketxr".equals(backend) || "wivrn".equals(backend) || "alvr".equals(backend) || "alxr".equals(backend))) return false;
         Bundle data=new Bundle();
         data.putLong("at",SystemClock.elapsedRealtime());
         data.putString("backend",backend);
@@ -40,6 +40,7 @@ public final class RuntimeProvider extends ContentProvider {
         }
         sessions.put(caller,data);
         if(sessions.size()>16) sessions.remove(sessions.keySet().iterator().next());
+        return true;
     }
     private static final String[] COLUMNS = {"package_name", "native_lib_dir", "so_filename", "has_functions"};
     @Override public boolean onCreate() { return true; }
@@ -49,7 +50,8 @@ public final class RuntimeProvider extends ContentProvider {
         String caller=getCallingPackage();
         if(caller==null) throw new SecurityException("Missing caller package");
         if("session_sample".equals(method)) {
-            record(caller,arg,extras);
+            boolean connected=record(caller,arg,extras);
+            HotspotLimit.sample(getContext(),caller,android.os.Binder.getCallingUid(),connected);
             Bundle reply=StreamProfiles.read(getContext(),caller);
             int saved=reply.getInt("phone_preview");
             reply.putInt("phone_preview",PreviewTrial.sample(getContext(),caller,arg,extras,saved));

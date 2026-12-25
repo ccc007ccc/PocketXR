@@ -16,6 +16,10 @@ If distant text looks soft, keep the game at 150%, choose **Phone**, turn off th
 
 **Bitrate** starts in manual mode. Enable **Stream → Automatic bitrate** to set a target and a stereo limit, initially 100 and 200 Mbps. For a higher starting point, set the target to 150 Mbps and leave the limit at 200. Save during play to apply. The encoder target can drop below your preference during congestion. Turning automatic bitrate off restores your manual value.
 
+**Using the phone hotspot** can trigger a thermal upload cap on some ColorOS phones. The primary phone user can try **Settings → ColorOS hotspot → Lift thermal speed limits while streaming**. This is off by default. Confirm the warning and grant root access. PocketXR remembers the choice across games and applies it without a restart. Streams through a separate router are unaffected.
+
+PocketXR lifts the cap only when the headset is streaming over the phone hotspot and the system reports a matching thermal limit. Check Settings for the current status. The change affects every hotspot client and may increase heat and battery use. Turning the switch off, disconnecting, losing contact with the game or reaching a critical thermal threshold returns control to the system. If recovery cannot be confirmed, turn the phone hotspot off and on again. Tests used an isolated network. Streaming on a hot phone still needs validation.
+
 **My presets** lets you reuse video settings across games. Adjust the settings, tap **New** and enter a name. Select a preset and tap **Save** at the top to apply it to a game. Use the menu next to a preset to update, rename or delete it. Deleting a preset leaves saved game settings intact.
 
 **To choose a codec**, connect with PocketXR Receiver once and open **Stream → Video codec**. Auto prefers H.265. The list shows compatible formats for this phone and the last headset. AV1 requires hardware support at both ends. PocketXR and WiVRn support live codec and backend changes.
