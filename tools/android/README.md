@@ -124,7 +124,12 @@ python3 -B tools/android/report_pipeline.py RUN --latch-only
 
 `by_hz` 按每次 OpenXR 预测周期换算并四舍五入到整数 Hz，与 `by_policy` 使用相同的统计口径。头显中途切换刷新率时，重复画面只给新组累计时间，同一画面的首显仍只归入首次使用的组。周期缺失或非正的记录不参与刷新率分组。该值描述头显调度，与视频目标和编码器工作速率分开。
 
-长测可在 `--trace` 后加 `--window-seconds 60`。用 `by_elapsed_seconds` 查看从首个匹配预测时刻起每分钟的首显延迟、源画面率与重复次数。键为窗口起始秒数，空窗口跳过，最后一组可能不足一分钟。先核对 `matched_seconds` 的覆盖程度，缺失反馈会使按已匹配周期计算的源画面率偏高。`without_network_under_50ms` 仅统计扣网络后严格小于 50 ms 的首显，分母为对应组 `without_network_ms.count`，全段分母为 `first_pair_ms.without_network.count`。
+长测可在 `--trace` 后加 `--window-seconds 60`。`by_elapsed_seconds` 从首个匹配的预测时刻起分组，键为起始秒数。每组有两种口径。
+
+- `feedback_source_fps` 按完整窗口的秒数计算，包含停顿时间。`feedback_slots` 和 `feedback_sources` 统计全部双眼反馈周期和不同源画面的首显数，包含缺少头显日志的周期。末组缺少后续预测来确认完整时长时，`partial` 为真，`elapsed_seconds` 截到最后一个双眼预测时刻，画面率留空。没有双眼反馈的窗口跳过，无法确定其画面率。
+- `source_fps`、延迟和选帧统计只使用匹配头显日志的周期。核对 `matched_seconds`，覆盖不全时画面率可能偏高。`without_network_under_50ms` 仅统计扣网络后严格小于 50 ms 的首显，分母为对应组 `without_network_ms.count`，全段分母为 `first_pair_ms.without_network.count`。
+
+全段 `unmatched_trace` 统计缺少头显日志的完整双眼反馈周期，`unmatched_feedback` 统计所选编码帧中未匹配完整反馈的头显日志周期。两项都不能直接推算网络丢帧。发送与收齐跨越两台设备的时钟，`negative_network_samples` 标记负时间差的首显对数，统计保留原始估计值。
 
 #### 手机编码提交前的耗时
 

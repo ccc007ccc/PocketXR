@@ -379,7 +379,7 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         return dict(observations=[], sources=0, draw=[], **{key: [] for key in policy_metrics})
     by_policy, by_hz = defaultdict(new_group), defaultdict(new_group)
     windows = defaultdict(new_group)
-    first_prediction = None
+    first_prediction = last_prediction = None
     stages = defaultdict(list)
     draw_samples, source_stages = [], defaultdict(list)
     incomplete = 0
@@ -391,6 +391,15 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         if frame != eyes[1]['frame'] or eyes[0]['blitted'] != eyes[1]['blitted']:
             raise ValueError('Mismatched stereo feedback')
         groups = []
+        window = None
+        if window_seconds is not None:
+            if first_prediction is None and t in slots:
+                first_prediction = t
+            if first_prediction is not None:
+                last_prediction = t
+                offset = (t - first_prediction) // (window_seconds * 1_000_000_000)
+                window = windows[offset * window_seconds]
+                window['feedback_slots'] = window.get('feedback_slots', 0) + 1
         if t in slots:
             if slots[t]['frame'] != frame:
                 raise ValueError('Receiver trace frame mismatch')
@@ -399,11 +408,8 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
             period = slots[t]['period']
             if period > 0:
                 groups.append(by_hz[round(1e9 / period)])
-            if window_seconds is not None:
-                if first_prediction is None:
-                    first_prediction = t
-                offset = (t - first_prediction) // (window_seconds * 1_000_000_000)
-                groups.append(windows[offset * window_seconds])
+            if window is not None:
+                groups.append(window)
             for group in groups:
                 group['observations'].append(slots[t])
         if frame in first:
@@ -415,6 +421,8 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         new_source = stamp and stamp not in unique
         if new_source:
             unique[stamp] = (frame, t)
+            if window is not None:
+                window['feedback_sources'] = window.get('feedback_sources', 0) + 1
         start = min(x['encode_begin'] for x in eyes.values())
         if not start or not all(x['received_from_decoder'] for x in eyes.values()):
             raise ValueError('Missing encoding or decoder time')
@@ -495,6 +503,14 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
         for key in policy_metrics:
             group[key+'_ms'] = describe(group.pop(key))
     if window_seconds is not None:
+        # A slow or missing trace must not shorten the denominator. Only a
+        # later stereo prediction proves that a full window has elapsed.
+        for offset, group in windows.items():
+            elapsed = last_prediction - first_prediction - offset * 1_000_000_000
+            complete = elapsed >= window_seconds * 1_000_000_000
+            sources = group.setdefault('feedback_sources', 0)
+            group.update(partial=not complete, elapsed_seconds=min(window_seconds, round(elapsed/1e9, 6)),
+                         feedback_source_fps=round(sources/window_seconds, 3) if complete else None)
         result.update(window_seconds=window_seconds, by_elapsed_seconds=dict(windows))
     if result['v4l2']:
         result['v4l2']['first_display'] = encoder_path(packets, first, gpu)
@@ -506,7 +522,10 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
                   seconds=round(duration/1e6, 4), source_fps=fps(len(unique)),
                   encoded_sources=len(encoded_sources), encoded_source_fps=fps(len(encoded_sources)),
                   gaps_ms=describe(gaps), gaps_over_100ms=sum(x > 100_000_000 for x in gaps),
-                  unmatched_trace=len(displays)-incomplete-len(matched), receiver=receiver_timing(matched),
+                  unmatched_trace=len(displays)-incomplete-len(matched),
+                  unmatched_feedback=sum(s['frame'] in keep and t not in matched for t, s in slots.items()),
+                  negative_network_samples=sum(t < 0 for t in stages.get('network', [])),
+                  receiver=receiver_timing(matched),
                   by_policy=dict(by_policy), by_hz=dict(by_hz),
                   first_pair_ms={k: describe(v) for k, v in stages.items()})
     return result

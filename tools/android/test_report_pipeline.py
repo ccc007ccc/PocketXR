@@ -309,13 +309,49 @@ class PipelineReport(unittest.TestCase):
             windows = summarize(root, path, window_seconds=1)['by_elapsed_seconds']
             self.assertEqual(list(windows), [0, 1, 3])
             self.assertEqual(windows[0]['sources'], 1)
+            self.assertEqual(windows[0]['feedback_source_fps'], 1)
             self.assertEqual(windows[1]['matched_seconds'], 0.01)
             self.assertIsNone(windows[1]['without_network_ms'])
+            self.assertEqual(windows[1]['feedback_source_fps'], 0)
             self.assertEqual(windows[3]['sources'], 0)
+            self.assertTrue(windows[3]['partial'])
+            self.assertIsNone(windows[3]['feedback_source_fps'])
             with self.assertRaisesRegex(ValueError, 'Time windows'):
                 summarize(root, window_seconds=1)
             with self.assertRaisesRegex(ValueError, 'Time windows'):
                 summarize(root, path, window_seconds=0)
+
+    def test_elapsed_fps_counts_feedback_without_trace_and_includes_stalls(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for eye in (0, 1):
+                (root / f'eye-{eye}-packets.jsonl').write_text(''.join(
+                    json.dumps(dict(frame=i, pts_us=i*1000))+'\n' for i in range(4)))
+            (root / 'compositor-frames.jsonl').write_text(''.join(
+                json.dumps(dict(frame=i, source_display_time_ns=i+1))+'\n' for i in range(4)))
+            path = root / 'trace.txt'
+            # One matched display, a trace without feedback, two displays
+            # missing from logcat, then a repeat in the last partial window.
+            path.write_text(''.join(f'xr {t} 10000000 {frame} 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n'
+                                    for t, frame in [(100, 0), (200, 3), (2_500_000_100, 2)]))
+            (root / 'feedback-run.jsonl').write_text(''.join(
+                json.dumps(dict(frame=frame, eye=eye, encode_begin=30, encode_end=40, send_begin=50,
+                                received_last_packet=49 if frame == 1 else 60, received_from_decoder=70,
+                                blitted=80, predicted_display_time=t))+'\n'
+                for t, frame in [(100, 0), (300, 1), (1_000_000_100, 2), (2_500_000_100, 2)] for eye in (0, 1)))
+            result = summarize(root, path, window_seconds=1)
+            self.assertEqual(result['unmatched_feedback'], 1)
+            self.assertEqual(result['unmatched_trace'], 2)
+            self.assertEqual(result['negative_network_samples'], 1)
+            windows = result['by_elapsed_seconds']
+            self.assertEqual(windows[0]['source_fps'], 100)
+            self.assertEqual(windows[0]['feedback_source_fps'], 2)
+            self.assertEqual(windows[0]['feedback_slots'], 2)
+            self.assertEqual(windows[1]['feedback_source_fps'], 1)
+            self.assertIsNone(windows[1]['source_fps'])
+            self.assertEqual(windows[2]['feedback_sources'], 0)
+            self.assertEqual(windows[2]['elapsed_seconds'], 0.5)
+            self.assertIsNone(windows[2]['feedback_source_fps'])
 
     def test_traffic_requires_two_confirmed_eyes(self):
         with TemporaryDirectory() as folder:
