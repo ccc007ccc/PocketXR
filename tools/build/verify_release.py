@@ -31,6 +31,7 @@ def check(condition, error):
 
 def verify(directory):
     sums = ''
+    glass_license = (ROOT / 'android/shared/src/main/assets/licenses/blur-lab.txt').read_bytes()
     for module, name, package, required in APKS:
         apk = directory / name if directory else (
             ROOT / f'android/{module}/build/outputs/apk/release/{module}-release-unsigned.apk')
@@ -39,6 +40,8 @@ def verify(directory):
         check(expected in info and 'application-debuggable' not in info, f'Wrong release identity in {name}')
         with ZipFile(apk) as archive:
             paths = set(archive.namelist())
+            check('assets/licenses/blur-lab.txt' in paths and
+                  archive.read('assets/licenses/blur-lab.txt') == glass_license, f'Invalid Blur Lab notice in {name}')
             missing = {f'lib/arm64-v8a/{lib}' for lib in required} - paths
             check(not missing, f'{name} missing {missing}')
             check(not any(p.endswith(('.apk', '.obb', '.jks', '.key', '.p12', '.keystore',
@@ -72,6 +75,8 @@ def verify(directory):
                             'generated/unity-proxy/exports.map', 'generated/unity-proxy/device_flag.h'}
                 check(required <= paths and len(paths) == len(archive.namelist()), 'Invalid source archive')
                 check({'licenses/adblib.txt', 'licenses/receiver/WiVRn'} <= paths, 'Missing third-party notices')
+                check('licenses/blur-lab.txt' in paths and archive.read('licenses/blur-lab.txt') == glass_license,
+                      'Missing or outdated Blur Lab notice in source archive')
                 for path in paths - required:
                     check(path.startswith('licenses/') and '..' not in Path(path).parts and
                           not path.endswith(('.so', '.apk', '.obb', '.p12', '.key', '.jks', '.keystore')) and
