@@ -8,7 +8,7 @@ PocketXR is licensed under [GPL-3.0-or-later](../LICENSE), except where individu
 | --- | --- | --- |
 | Monado | OpenXR runtime and compositor / 运行时与合成器 | [BSL-1.0](BSL-1.0.txt) |
 | WiVRn | Streaming, handshake and adapted Quest receiver / 串流、握手和头显接收端 | GPL-3.0-or-later |
-| [Blur Lab](https://github.com/ccc007ccc/blur-lab/tree/ff78b067d26ae5f9f2ff0b84330a98a6f41d6d91) | Adapted liquid glass shader and material presets / 通知玻璃着色器与材质预设移植 | [MIT](../android/shared/src/main/assets/licenses/blur-lab.txt) |
+| [Blur Lab](https://github.com/ccc007ccc/blur-lab/tree/ff78b067d26ae5f9f2ff0b84330a98a6f41d6d91) | Adapted liquid glass shader / 通知玻璃着色器移植 | [MIT](../android/shared/src/main/assets/licenses/blur-lab.txt) |
 | Venture | Android compatibility and store integration / 安卓兼容层与商店接入 | GPL-3.0-or-later |
 | ALVR, korejan/ALVR | ALVR and ALXR transports / 传输协议 | MIT |
 | Boost.PFR | Reflection / 反射 | BSL-1.0 |

@@ -9,7 +9,7 @@ int main() {
     assert(parse_notification("PXN1\torg.test\t音乐\t\t")->preview()=="音乐");
     auto text=parse_notification("PXN1\torg.test\t1234567890123456789🎵标题\t123456789012345678901234567八九十\t");
     assert(text && text->preview()=="1234567890123456789🎵…\n123456789012345678901234567八…");
-    assert(sample->style.scale==80 && sample->style.opacity==50 && sample->style.blur==2 &&
+    assert(sample->style.scale==80 && sample->style.opacity==19 && sample->style.blur==1 &&
            sample->style.seconds==3 && sample->style.show_icon);
     const std::string styled="PXN2\torg.test\t标题 🏠\t\t\t60\t10\t0\t1\t0";
     auto card=parse_notification(styled);
@@ -22,6 +22,7 @@ int main() {
     using pocketxr::notification_for_receiver;
     const std::string prefix="PXN3\torg.test\t标题 🏠\t\t\t60\t10\t0\t1\t0\t";
     const pocketxr::GlassMaterial material;
+    assert(material.encode()=="8,32,2000,12,50,20,0,0,22,38,64,14,24,29,10,45,83,0,-45,25,30,15,0,-9,1,0,0,0,0,0,0,22");
     const auto glass=prefix+material.encode();
     auto parsed=parse_notification(glass);
     assert(parsed && parsed->style.glass.values==material.values);
@@ -30,7 +31,7 @@ int main() {
     assert(notification_for_receiver(glass,pocketxr::notification_variant_v1)=="PXN1\torg.test\t标题 🏠\t\t");
     assert(notification_for_receiver(glass,"")=="标题 🏠");
     assert(!parse_notification(prefix) && !parse_notification(glass+",0") && !parse_notification(glass+"\t"));
-    assert(!parse_notification(prefix+"invalid,"+material.encode().substr(3)));
+    assert(!parse_notification(prefix+"invalid"+glass.substr(glass.find(','))));
     for(size_t i=0;i<material.values.size();++i) {
         const auto [lo,hi]=material.limits[i];
         for(int value:{lo-1,lo,hi,hi+1}) {

@@ -23,6 +23,8 @@ import java.nio.charset.StandardCharsets;
 /** Render the foreground once. The headset fragment shader samples the game separately. */
 final class NotificationCard {
     private static final int WIDTH = 640, RADIUS = 26;
+    // Keep both sides clear of the bevel even at the maximum corner radius.
+    private static final int INSET = 36, ICON_LEFT = 32, ICON_SIZE = 64, ICON_GAP = 18;
 
     private static StaticLayout lines(String text, boolean heading, int width) {
         TextPaint style = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
@@ -54,15 +56,18 @@ final class NotificationCard {
         Bitmap image = icon(data);
         if (image != null) {
             // Preserve the original RGB and alpha, including adaptive launcher icons.
-            canvas.drawBitmap(image, 22, y - 32, paint);
+            canvas.drawBitmap(image, ICON_LEFT, y - ICON_SIZE / 2f, paint);
             image.recycle();
             return;
         }
+        canvas.save();
+        canvas.translate(ICON_LEFT, y);
         paint.setColor(0xff8ff4e5);
-        canvas.drawRoundRect(32, y - 18, 76, y + 13, 9, 9, paint);
-        canvas.drawCircle(41, y + 14, 5, paint);
+        canvas.drawRoundRect(10, -18, 54, 13, 9, 9, paint);
+        canvas.drawCircle(19, 14, 5, paint);
         paint.setColor(0xff193548);
-        for (int x = 43; x <= 65; x += 11) canvas.drawCircle(x, y - 2, 3, paint);
+        for (int x = 21; x <= 43; x += 11) canvas.drawCircle(x, -2, 3, paint);
+        canvas.restore();
     }
 
     static byte[] render(byte[] payload) {
@@ -75,14 +80,14 @@ final class NotificationCard {
         if (fields[2].isEmpty()) return null;
         int opacity;
         try {
-            opacity = styled ? Integer.parseInt(fields[6]) : 50;
+            opacity = styled ? Integer.parseInt(fields[6]) : 19;
         } catch (NumberFormatException invalid) {
             return null;
         }
         if (opacity < 10 || opacity > 100) return null;
         boolean showIcon = !styled || "1".equals(fields[9]);
-        int left = showIcon ? 104 : 26;
-        int textWidth = WIDTH - left - 26;
+        int left = showIcon ? ICON_LEFT + ICON_SIZE + ICON_GAP : INSET;
+        int textWidth = WIDTH - left - INSET;
         StaticLayout title = lines(fields[2], true, textWidth);
         StaticLayout body = fields[3].isEmpty() ? null : lines(fields[3], false, textWidth);
         int textHeight = title.getHeight() + (body == null ? 0 : 5 + body.getHeight());

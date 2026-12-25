@@ -27,7 +27,7 @@ struct GlassMaterial {
         {1,20},{0,16},{-24,24},{-24,24}, // ShadowBlur, Spread, OffsetX, OffsetY
         {0,255},{0,255},{0,255},{0,100}, // ShadowRed, ShadowGreen, ShadowBlue, ShadowAlpha
     }};
-    Values values{24,14,1517,5, 34,40,1,1, 15,30,55,75, 38,24,18,38, 46,4,-45,35, 22,12,0,-6, 7,1,0,5, 0,5,18,24};
+    Values values{8,32,2000,12, 50,20,0,0, 22,38,64,14, 24,29,10,45, 83,0,-45,25, 30,15,0,-9, 1,0,0,0, 0,0,0,22};
 
     bool parse(std::string_view data) {
         for(size_t i=0;i<values.size();++i) {
@@ -54,7 +54,7 @@ struct GlassMaterial {
 };
 
 struct NotificationStyle {
-    int scale=80, opacity=50, blur=2, seconds=3, show_icon=1;
+    int scale=80, opacity=19, blur=1, seconds=3, show_icon=1;
     GlassMaterial glass;
 };
 

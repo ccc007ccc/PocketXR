@@ -205,27 +205,34 @@ class OffscreenRunner : OffscreenSuite() {
         }
         val style = mutableStateOf(NotificationStyle())
         display(390, 860, { PocketTheme { NotificationAppearance(style.value) { style.value = it } } }) {
+            await { has("液态玻璃") && !has("清透") && !has("均衡") && !has("磨砂") }
             shot("notification-style", hardware = true)
             click("外观设置 · 材质")
             setProgress("折射率", 1600f)
             setProgress("背景模糊 σ", 0f)
-            await { style.value.glass[GlassParam.Index.ordinal] == 1600 && has("已微调") }
+            await { style.value.glass[GlassParam.Index.ordinal] == 1600 && style.value.glass[GlassParam.Sigma.ordinal] == 0 }
             shot("notification-material", hardware = true)
             click("外观设置 · 光照")
             setProgress("光照方向", -90f)
             click("外观设置 · 阴影")
+            click("显示投影")
             setProgress("阴影不透明度", 37f)
             await { style.value.glass[GlassParam.ShadowAlpha.ordinal] == 37 }
-            click("重置当前材质")
+            val custom = style.value
+            click("液态玻璃")
+            await { !style.value.glassEnabled && !has("阴影不透明度") }
+            click("液态玻璃")
+            await { style.value == custom && has("阴影不透明度") }
+            click("恢复默认")
             await { style.value == NotificationStyle() }
             click("外观设置 · 弹窗")
             setProgress("弹窗大小", 65f)
             setProgress("背景不透明度", 30f)
             setProgress("显示时间", 7f)
-            click("液态玻璃 · 磨砂")
+            click("液态玻璃")
             click("显示应用图标")
             click("显示通知正文")
-            await { style.value == NotificationStyle(65, 30, 3, 7, false, false) }
+            await { style.value == NotificationStyle(65, 30, false, 7, false, false) }
             click("恢复默认")
             await { style.value == NotificationStyle() }
         }

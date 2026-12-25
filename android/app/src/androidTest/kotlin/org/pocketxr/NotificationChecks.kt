@@ -19,21 +19,30 @@ internal fun checkNotificationRules(base: Context) {
     try {
         val defaults = NotificationOptions.read(context)
         if (android.os.Build.VERSION.SDK_INT >= 33) previewShader(context)
-        check(defaults.style.material == "24,14,1517,5,34,40,1,1,15,30,55,75,38,24,18,38,46,4,-45,35,22,12,0,-6,7,1,0,5,0,5,18,24")
-        for (preset in 1..3) {
-            val initial = NotificationStyle(blur = preset)
-            for (param in GlassParam.entries) {
-                check(initial.glass[param.ordinal] in param.range)
-                val changed = initial.adjust(param, param.range.last + 1)
-                check(changed.glass[param.ordinal] == param.range.last)
-                check(GlassParam.material(preset, changed.material) == changed.glass)
-            }
+        check(defaults.style.material == "8,32,2000,12,50,20,0,0,22,38,64,14,24,29,10,45,83,0,-45,25,30,15,0,-9,1,0,0,0,0,0,0,22")
+        val initial = defaults.style
+        for (param in GlassParam.entries) {
+            check(initial.glass[param.ordinal] in param.range)
+            val changed = initial.adjust(param, param.range.last + 1)
+            check(changed.glass[param.ordinal] == param.range.last)
+            check(GlassParam.material(changed.material) == changed.glass)
         }
-        val custom = defaults.copy(style = defaults.style.adjust(GlassParam.Direction, -123).adjust(GlassParam.Sigma, 0))
+        check(GlassParam.material("bad") == initial.glass)
+        for (level in 0..3) {
+            check(prefs.edit().clear().putInt("blur", level).commit())
+            check(NotificationOptions.read(context).style == initial.copy(glassEnabled = level != 0))
+        }
+        val custom = defaults.copy(style = initial.adjust(GlassParam.Direction, -123).adjust(GlassParam.Sigma, 0))
+        check(prefs.edit().putString("glass", custom.style.material).commit())
+        check(NotificationOptions.read(context) == custom)
+        val off = custom.copy(style = custom.style.copy(glassEnabled = false))
+        off.store(context)
+        check(!prefs.contains("blur") && NotificationOptions.read(context) == off)
+        check(NotificationOptions.fromBundle(off.bundle()) == off)
         custom.store(context)
         check(NotificationOptions.fromBundle(custom.bundle()) == custom && NotificationOptions.read(context) == custom)
-        check(prefs.edit().clear().putInt("blur", 1).commit())
-        check(NotificationOptions.read(context).style == NotificationStyle(blur = 1))
+        check(custom.style.hasGlass && !custom.style.copy(opacity = 100).hasGlass)
+        check(listOf(0, 8, 24, 40).map { initial.adjust(GlassParam.Sigma, it).legacyBlur } == listOf(1, 1, 2, 3))
         val pkg = "org.test.one"
         val other = "org.test.two"
         check(defaults == NotificationOptions() && defaults.accepts(pkg))
@@ -44,7 +53,7 @@ internal fun checkNotificationRules(base: Context) {
         val allowed = empty.select(listOf(other), true)
         check(!allowed.accepts(pkg) && allowed.accepts(other))
         check(allowed.copy(allowlist = false).selected == setOf(pkg))
-        val selected = allowed.copy(style = NotificationStyle(60, 10, 0, 1, showIcon = false, showBody = false))
+        val selected = allowed.copy(style = NotificationStyle(60, 10, false, 1, showIcon = false, showBody = false))
         NotificationRelayService.saveOptions(context, selected)
         check(NotificationOptions.read(context) == selected)
         check(NotificationOptions.fromBundle(selected.bundle()) == selected)
@@ -68,7 +77,7 @@ internal fun checkNotificationRules(base: Context) {
         fun icon(name: String): Bitmap {
             val data = NotificationRelayService.encode(context, name, message, full, defaults.style)
             val fields = data.decodeToString().split('\t')
-            check(fields.size == 11 && fields.slice(5..9) == listOf("80","50","2","3","1"))
+            check(fields.size == 11 && fields.slice(5..9) == listOf("80","19","1","3","1"))
             check(fields.last() == defaults.style.material)
             val png = Base64.decode(fields[4], Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
             return checkNotNull(BitmapFactory.decodeByteArray(png, 0, png.size)).also {
@@ -85,7 +94,7 @@ internal fun checkNotificationRules(base: Context) {
         message.visibility = Notification.VISIBILITY_PUBLIC
         message.flags = Notification.FLAG_GROUP_SUMMARY
         check(NotificationRelayService.content(other, message, defaults) == null)
-        check(prefs.edit().putInt("scale", 999).putInt("opacity", 0).putInt("blur", -1).putInt("seconds", 0).commit())
+        check(prefs.edit().putInt("scale", 999).putInt("opacity", 0).remove("glassEnabled").putInt("blur", -1).putInt("seconds", 0).commit())
         check(NotificationOptions.read(context).style == selected.style.copy(scale = 120))
     } finally {
         check(prefs.edit().clear().commit())

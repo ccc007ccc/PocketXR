@@ -167,7 +167,7 @@ public final class NotificationRelayService extends NotificationListenerService 
     static byte[] encode(Context context, String pkg, Notification notification, String content, NotificationStyle style) {
         String image = style.getShowIcon() ? icon(context, pkg, notification) : "";
         String message = "PXN3\t" + pkg + '\t' + content + '\t' + image + '\t' + style.getScale() + '\t' +
-                style.getOpacity() + '\t' + style.getBlur() + '\t' + style.getSeconds() + '\t' +
+                style.getOpacity() + '\t' + style.getLegacyBlur() + '\t' + style.getSeconds() + '\t' +
                 (style.getShowIcon() ? "1" : "0") + '\t' + style.getMaterial();
         return message.getBytes(StandardCharsets.UTF_8);
     }

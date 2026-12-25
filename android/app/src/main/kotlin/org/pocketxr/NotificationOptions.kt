@@ -7,15 +7,22 @@ import androidx.core.content.edit
 
 internal data class NotificationStyle(
     val scale: Int = 80,
-    val opacity: Int = 50,
-    val blur: Int = 2,
+    val opacity: Int = 19,
+    val glassEnabled: Boolean = true,
     val seconds: Int = 3,
     val showIcon: Boolean = true,
     val showBody: Boolean = true,
-    val glass: List<Int> = GlassParam.material(blur)
+    val glass: List<Int> = GlassParam.material()
 ) {
     val material get() = glass.joinToString(",")
-    val hasGlass get() = blur != 0 && opacity < 100
+    val hasGlass get() = glassEnabled && opacity < 100
+    // PXN3 uses the exact material. Pick the nearest nonzero blur only for
+    // receivers where the server must strip the material and send PXN2.
+    val legacyBlur get() = if (!glassEnabled) 0 else when (glass[GlassParam.Sigma.ordinal]) {
+        in 0..16 -> 1
+        in 17..30 -> 2
+        else -> 3
+    }
     fun adjust(param: GlassParam, value: Int) = copy(glass = glass.toMutableList().apply {
         this[param.ordinal] = value.coerceIn(param.range)
     })
@@ -43,7 +50,7 @@ internal data class NotificationOptions(
         putStringArrayList("allowed", ArrayList(allowed))
         putInt("scale", style.scale)
         putInt("opacity", style.opacity)
-        putInt("blur", style.blur)
+        putBoolean("glassEnabled", style.glassEnabled)
         putString("glass", style.material)
         putInt("seconds", style.seconds)
         putBoolean("icon", style.showIcon)
@@ -57,7 +64,8 @@ internal data class NotificationOptions(
             putStringSet("allowed", allowed)
             putInt("scale", style.scale)
             putInt("opacity", style.opacity)
-            putInt("blur", style.blur)
+            putBoolean("glassEnabled", style.glassEnabled)
+            remove("blur")
             putString("glass", style.material)
             putInt("seconds", style.seconds)
             putBoolean("icon", style.showIcon)
@@ -71,7 +79,8 @@ internal data class NotificationOptions(
         @JvmStatic fun read(context: Context): NotificationOptions {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val defaults = NotificationStyle()
-            val preset = prefs.getInt("blur", defaults.blur).coerceIn(0, 3)
+            // Older builds stored 0 for off and a positive blur level for on.
+            val enabled = prefs.getBoolean("glassEnabled", prefs.getInt("blur", 1) > 0)
             return NotificationOptions(
                 prefs.getBoolean("allowlist", false),
                 prefs.getStringSet("blocked", null).orEmpty(),
@@ -79,11 +88,11 @@ internal data class NotificationOptions(
                 NotificationStyle(
                     prefs.getInt("scale", defaults.scale).coerceIn(60, 120),
                     prefs.getInt("opacity", defaults.opacity).coerceIn(10, 100),
-                    preset,
+                    enabled,
                     prefs.getInt("seconds", defaults.seconds).coerceIn(1, 10),
                     prefs.getBoolean("icon", defaults.showIcon),
                     prefs.getBoolean("body", defaults.showBody),
-                    GlassParam.material(preset, prefs.getString("glass", null))
+                    GlassParam.material(prefs.getString("glass", null))
                 )
             )
         }
@@ -93,9 +102,9 @@ internal data class NotificationOptions(
             data.getStringArrayList("blocked").orEmpty().toSet(),
             data.getStringArrayList("allowed").orEmpty().toSet(),
             NotificationStyle(
-                data.getInt("scale"), data.getInt("opacity"), data.getInt("blur"),
+                data.getInt("scale"), data.getInt("opacity"), data.getBoolean("glassEnabled", data.getInt("blur", 1) > 0),
                 data.getInt("seconds"), data.getBoolean("icon"), data.getBoolean("body"),
-                GlassParam.material(data.getInt("blur"), data.getString("glass"))
+                GlassParam.material(data.getString("glass"))
             )
         )
     }

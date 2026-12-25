@@ -40,7 +40,7 @@ int main() {
         assert(project(2,1).shape.z==0);
         style.opacity=30;
         assert(!mask.matches(project(2,0.7f)));
-        style.opacity=50;
+        style.opacity=pocketxr::NotificationStyle{}.opacity;
         for(auto &value:style.glass.values) {
             value++;
             assert(!mask.matches(project(2,0.7f)));

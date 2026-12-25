@@ -188,25 +188,25 @@ internal fun NotificationAppearance(style: NotificationStyle, edit: (Notificatio
         NotificationPreview(style)
         Spacer(Modifier.height(10.dp))
         Choices(tabs.map { stringResource(it) }, tab, stringResource(R.string.glass_tabs)) { tab = it }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).focusLine().toggleable(style.glassEnabled, role = Role.Switch) {
+                edit(style.copy(glassEnabled = it))
+            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Label(stringResource(R.string.notification_blur))
+                Switch(style.glassEnabled, null)
+            }
+            TextButton(onClick = { edit(NotificationStyle()) }) { Text(stringResource(R.string.reset)) }
+        }
+        HorizontalDivider()
         key(tab) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 14.dp)) {
-                val preset = stringResource(R.string.notification_blur)
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Label(preset, Modifier.weight(1f))
-                    if (style.blur != 0 && style.glass != GlassParam.material(style.blur))
-                        Caption(stringResource(R.string.glass_custom), tint = Aqua)
-                }
-                Choices(listOf(R.string.off_state, R.string.glass_clear, R.string.glass_balanced, R.string.glass_frosted)
-                    .map { stringResource(it) }, style.blur, preset) { index ->
-                    if (style.blur != index) edit(style.copy(blur = index,
-                        glass = if (index == 0) style.glass else GlassParam.material(index)))
-                }
                 if (tab == 0) {
                     Caption(stringResource(R.string.notification_style_hint), Modifier.padding(top = 10.dp))
                     Tune(stringResource(R.string.notification_size), style.scale, "%", 60..120, step = 5) {
                         edit(style.copy(scale = it))
                     }
-                    Tune(stringResource(R.string.notification_opacity), style.opacity, "%", 10..100, step = 5) {
+                    Tune(stringResource(R.string.notification_opacity), style.opacity, "%", 10..100) {
                         edit(style.copy(opacity = it))
                     }
                     Tune(stringResource(R.string.notification_duration), style.seconds, stringResource(R.string.seconds), 1..10) {
@@ -215,7 +215,6 @@ internal fun NotificationAppearance(style: NotificationStyle, edit: (Notificatio
                     Toggle(stringResource(R.string.notification_show_icon), "", style.showIcon) { edit(style.copy(showIcon = it)) }
                     Toggle(stringResource(R.string.notification_show_body), stringResource(R.string.notification_body_hint),
                         style.showBody) { edit(style.copy(showBody = it)) }
-                    TextButton(onClick = { edit(NotificationStyle()) }) { Text(stringResource(R.string.reset)) }
                 } else if (!style.hasGlass) {
                     Caption(stringResource(R.string.glass_inactive), Modifier.padding(vertical = 12.dp), Gold)
                 } else {
@@ -225,9 +224,6 @@ internal fun NotificationAppearance(style: NotificationStyle, edit: (Notificatio
                         else -> listOf(GlassGroup.Inner, GlassGroup.Shadow)
                     }
                     for (group in groups) MaterialGroup(group, style, edit)
-                    TextButton(onClick = { edit(style.copy(glass = GlassParam.material(style.blur))) }) {
-                        Text(stringResource(R.string.glass_reset))
-                    }
                 }
             }
         }

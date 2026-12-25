@@ -29,7 +29,7 @@ public final class NotificationCardProbe {
         String data = Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP | Base64.URL_SAFE | Base64.NO_PADDING);
         String[] samples = {
             "PXN3\torg.test\t周末骑行小组 🚲\t明天九点在东门集合。记得带上头盔和水，我们沿河骑到公园，再去咖啡店休息一下。\t" + data +
-                "\t80\t50\t2\t3\t1\t24,14,1517,5,34,40,1,1,15,30,55,75,38,24,18,38,46,4,-45,35,22,12,0,-6,7,1,0,5,0,5,18,24",
+                "\t80\t19\t1\t3\t1\t8,32,2000,12,50,20,0,0,22,38,64,14,24,29,10,45,83,0,-45,25,30,15,0,-9,1,0,0,0,0,0,0,22",
             "PXN2\torg.test\tMusic · 100%\t\t\t60\t10\t0\t1\t0",
             "PXN2\torg.test\t会议提醒 · Team sync 🗓️\t设计评审将在 5 分钟后开始\tbad-base64!\t120\t100\t3\t10\t1",
             "PXN1\torg.test\t" + "💬长标题".repeat(32) + "\t" + "unbroken".repeat(32) + "\t"};
@@ -49,10 +49,16 @@ public final class NotificationCardProbe {
             int expected = new int[]{0, 26, 255, 0}[index];
             if (Math.abs((card.getPixel(620, mid) >>> 24) - expected) > 1 || card.getPixel(0, 0) != 0)
                 throw new AssertionError("Opacity or corner mask");
-            if (index == 0 && (card.getPixel(54, mid) != 0xff3956e0 || card.getPixel(32, mid) != 0xffeb5626))
+            if (index == 0 && (card.getPixel(64, mid) != 0xff3956e0 || card.getPixel(42, mid) != 0xffeb5626))
                 throw new AssertionError("Icon colors changed");
+            if (index == 0 || index == 3) {
+                for (int row = 0; row < card.getHeight(); ++row)
+                    for (int x = 0; x < 30; ++x)
+                        if (card.getPixel(x, row) != 0 || card.getPixel(639 - x, row) != 0)
+                            throw new AssertionError("Card content inside the bevel");
+            }
             if (index == 1 && card.getHeight() >= 100) throw new AssertionError("Empty icon slot");
-            if (index == 2 && card.getPixel(54, mid + 5) != 0xff8ff4e5) throw new AssertionError("Fallback icon");
+            if (index == 2 && card.getPixel(64, mid + 5) != 0xff8ff4e5) throw new AssertionError("Fallback icon");
             target.drawBitmap(card, 20, y, null);
             y += card.getHeight() + 16;
             ++index;

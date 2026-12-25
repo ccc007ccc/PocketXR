@@ -108,7 +108,10 @@ internal fun NotificationPreview(style: NotificationStyle) {
         val unit = width.value / 640f
         val backing = if (style.hasGlass && brush != null) Modifier else Modifier.background(
             Color(0xff101627).copy(alpha = style.opacity / 100f), RoundedCornerShape((26 * unit).dp))
-        Row(Modifier.width(width).height((2 * halfHeight * unit).dp).then(backing).padding(horizontal = (22 * unit).dp),
+        // Match NotificationCard's icon, text and trailing insets at 640 px.
+        val start = if (style.showIcon) 32 else 36
+        Row(Modifier.width(width).height((2 * halfHeight * unit).dp).then(backing)
+            .padding(start = (start * unit).dp, end = (36 * unit).dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((18 * unit).dp)) {
             if (style.showIcon) Image(painterResource(R.drawable.ic_pocketxr), null, Modifier.size((64 * unit).dp))
             Column {
