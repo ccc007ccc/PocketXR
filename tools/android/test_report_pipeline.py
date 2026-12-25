@@ -4,10 +4,23 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from report_pipeline import delivery_by_frame_type, receiver_timing, summarize, trace_rows, v4l2_timing
+from report_pipeline import delivery_by_frame_type, receiver_timing, summarize, trace_rows, traffic_frames, v4l2_timing
 
 
 class PipelineReport(unittest.TestCase):
+    def test_traffic_requires_two_confirmed_eyes(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'traffic-run.jsonl'
+            rows = [(0, 0, 0), (0, 1, 0), (1, 0, 34), (2, 0, 0), (2, 1, 34),
+                    (3, 0, -1), (3, 1, -1), (4, 1, 34), (4, 0, 34)]
+            path.write_text(''.join(json.dumps(dict(frame=i, eye=e, dscp=m))+'\n' for i, e, m in rows))
+            self.assertEqual(traffic_frames(root, 0), {0})
+            self.assertEqual(traffic_frames(root, 34), {4})
+            path.write_text(path.read_text()*2)
+            with self.assertRaises(ValueError):
+                traffic_frames(root, 0)
+
     def test_repeats_and_fence_association(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'sample.txt'
@@ -70,6 +83,14 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(result['gaps_over_100ms'], 0)
             self.assertEqual(result['encoded_source_fps'], 100)
             self.assertEqual(result['source_fps'], 66.667)
+            write('traffic-run.jsonl', (dict(eye=e, frame=i, dscp=34 if i in (0, 2, 5) or e else 0)
+                                        for i in range(6) for e in (0, 1)))
+            marked = summarize(root, trace, dscp=34, direct=1)
+            self.assertEqual(marked['encoded_pairs'], 1)
+            self.assertEqual(marked['first_pairs'], 1)
+            self.assertEqual(marked['receiver']['slots'], 2)
+            with self.assertRaisesRegex(ValueError, 'No complete encoded pairs'):
+                summarize(root, trace, dscp=0)
 
     def test_incomplete_picture_and_absent_feedback_are_distinct(self):
         packets = [[dict(flags=1), dict(flags=1)], [dict(flags=0), dict(flags=0)]]

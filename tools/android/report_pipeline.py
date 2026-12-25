@@ -121,7 +121,18 @@ def delivery_by_frame_type(packets, keep, reported, received, decoded, first):
                 pairs={kind: counts(ids, *pair_sets) for kind, ids in pairs.items()})
 
 
-def summarize(root, trace=None, skip=0, fenced=None, direct=None):
+def traffic_frames(root, dscp):
+    journal, = root.glob('traffic-*.jsonl')
+    eyes = ({}, {})
+    for item in rows(journal):
+        eye, frame = item['eye'], item['frame']
+        if eye not in (0, 1) or frame in eyes[eye]:
+            raise ValueError('Ambiguous traffic journal')
+        eyes[eye][frame] = item['dscp']
+    return {i for i, mark in eyes[0].items() if mark == dscp and eyes[1].get(i) == dscp}
+
+
+def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None):
     if list(root.glob('segment-*')):
         raise ValueError('A single capture segment is required')
     packets = [{x['frame']: x for x in rows(root / f'eye-{eye}-packets.jsonl') if x['frame'] >= 0}
@@ -134,6 +145,8 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None):
     for flag, value in (('fenced', fenced), ('direct', direct)):
         if value is not None:
             keep = {i for i in keep if all(p[i][flag] == value for p in packets)}
+    if dscp is not None:
+        keep &= traffic_frames(root, dscp)
     if not keep:
         raise ValueError('No complete encoded pairs in the requested sample')
     result = dict(encoded_pairs=len(keep), v4l2=v4l2_timing(packets, keep))
@@ -249,5 +262,6 @@ if __name__ == '__main__':
     parser.add_argument('--skip', type=int, default=0, help='ignore frame indices below this value')
     parser.add_argument('--fenced', type=int, choices=(0, 1), help='filter a V4L2 comparison capture by mode')
     parser.add_argument('--direct', type=int, choices=(0, 1), help='select pairs using the same NV12 path in both eyes')
+    parser.add_argument('--dscp', type=int, choices=(0, 34), help='require the same verified UDP marking for both eyes')
     args = parser.parse_args()
-    print(json.dumps(summarize(args.capture, args.trace, args.skip, args.fenced, args.direct), indent=2))
+    print(json.dumps(summarize(args.capture, args.trace, args.skip, args.fenced, args.direct, args.dscp), indent=2))

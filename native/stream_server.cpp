@@ -11,6 +11,7 @@
 #include "smp.h"
 #include "codec_probe.h"
 #include "stream_transport.h"
+#include "stream_traffic.h"
 #include "wivrn_timing.h"
 #include <android/log.h>
 #include <media/NdkMediaCodec.h>
@@ -38,6 +39,7 @@
 #include <vector>
 #include <iterator>
 #include <sys/socket.h>
+#include <sys/system_properties.h>
 #include <arpa/inet.h>
 
 using namespace std::chrono_literals;
@@ -83,6 +85,7 @@ class PeerSession {
     };
     Control control;
     Stream stream{-1};
+    pocketxr::StreamTraffic traffic;
     sockaddr_in6 peer{};
     const std::atomic<bool> &cancellation;
     PocketXRRemoteCallbacks callbacks;
@@ -127,6 +130,7 @@ class PeerSession {
     int decoder_mask=0;
     bool sending=false;
     std::ofstream feedback_journal;
+    std::ofstream traffic_journal;
     std::pair<Incoming,int> receive(std::chrono::seconds timeout, bool udp=false) {
         auto deadline = Clock::now()+timeout;
         while (Clock::now()<deadline && !cancellation && live) {
@@ -275,6 +279,8 @@ class PeerSession {
     }
     void send_frame(Frame& frame) {
         const bool udp=stream.get_fd()>=0;
+        if(udp && !traffic.before_send(stream.get_fd(),frame.index))
+            __android_log_print(ANDROID_LOG_WARN,"PocketXRStream","UDP class comparison stopped at frame %d",frame.index);
         const auto begin=now_ns();
         const auto delta=offset.load();
         // Serialization may borrow view metadata as well as the payload.
@@ -306,6 +312,9 @@ class PeerSession {
             }
         }
         const auto end=now_ns();
+        if(traffic_journal.is_open())
+            traffic_journal<<"{\"frame\":"<<frame.index<<",\"eye\":"<<frame.eye
+                           <<",\"dscp\":"<<traffic.dscp()<<"}\n";
         std::lock_guard lock(mutex);
         sending=false;
         delivery.finish();
@@ -390,6 +399,15 @@ public:
             peer.sin6_port=htons(port);
             stream.connect(peer);
             stream.set_send_buffer_size(5*1024*1024);
+            if(pocketxr_client) {
+                char mode[PROP_VALUE_MAX]{};
+                __system_property_get("debug.pocketxr.dscp",mode);
+                if(!traffic.configure(stream.get_fd(),IN6_IS_ADDR_V4MAPPED(&peer.sin6_addr),mode,
+                                      !callbacks.journal_directory.empty()))
+                    __android_log_print(ANDROID_LOG_WARN,"PocketXRStream","UDP video marking unavailable");
+                else if(traffic.dscp()>=0 && !callbacks.journal_directory.empty())
+                    traffic_journal.open(callbacks.journal_directory+"/traffic-"+std::to_string(now_ns())+".jsonl");
+            }
         }
         else stream=Stream(-1);
         control.send(wivrn::to_headset::handshake{ntohs(local.sin6_port)});
@@ -625,6 +643,7 @@ public:
         if (receiver.joinable()) receiver.join();
         if (sender.joinable()) sender.join();
         if (feedback_journal) feedback_journal.flush();
+        if (traffic_journal.is_open()) traffic_journal.flush();
     }
     void statistics() const {
         std::cout<<statistics_json()<<'\n';
