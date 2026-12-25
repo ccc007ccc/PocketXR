@@ -124,6 +124,8 @@ python3 -B tools/android/report_pipeline.py RUN --latch-only
 
 `by_hz` 按每次 OpenXR 预测周期换算并四舍五入到整数 Hz，与 `by_policy` 使用相同的统计口径。头显中途切换刷新率时，重复画面只给新组累计时间，同一画面的首显仍只归入首次使用的组。周期缺失或非正的记录不参与刷新率分组。该值描述头显调度，与视频目标和编码器工作速率分开。
 
+长测可在 `--trace` 后加 `--window-seconds 60`。用 `by_elapsed_seconds` 查看从首个匹配预测时刻起每分钟的首显延迟、源画面率与重复次数。键为窗口起始秒数，空窗口跳过，最后一组可能不足一分钟。先核对 `matched_seconds` 的覆盖程度，缺失反馈会使按已匹配周期计算的源画面率偏高。`without_network_under_50ms` 仅统计扣网络后严格小于 50 ms 的首显，分母为对应组 `without_network_ms.count`，全段分母为 `first_pair_ms.without_network.count`。
+
 #### 手机编码提交前的耗时
 
 V4L2 的两组分段均从双眼较早的编码 PTS 算起，使用手机单调时钟。`v4l2.last_output` 对每一对编码帧选择手机最后收到编码输出的眼，无需头显日志。带 `--trace` 时另有 `v4l2.first_display`，沿用首次双眼显示反馈中较晚解码完成的眼。无线到达顺序可能改变这只眼的选择。`eyes` 给出各眼被选中的次数。若缺少提交时间戳或没有对应样本，该组为 `null`。

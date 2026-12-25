@@ -321,7 +321,9 @@ def source_path(source, draw, software):
 
 
 def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, operating_hz=None, gpu_timing=None,
-              latch=None):
+              latch=None, window_seconds=None):
+    if window_seconds is not None and (not trace or window_seconds < 1):
+        raise ValueError('Time windows require a receiver trace and positive duration')
     if list(root.glob('segment-*')):
         raise ValueError('A single capture segment is required')
     packets = [{x['frame']: x for x in rows(root / f'eye-{eye}-packets.jsonl') if x['frame'] >= 0}
@@ -376,6 +378,8 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
     def new_group():
         return dict(observations=[], sources=0, draw=[], **{key: [] for key in policy_metrics})
     by_policy, by_hz = defaultdict(new_group), defaultdict(new_group)
+    windows = defaultdict(new_group)
+    first_prediction = None
     stages = defaultdict(list)
     draw_samples, source_stages = [], defaultdict(list)
     incomplete = 0
@@ -395,6 +399,11 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
             period = slots[t]['period']
             if period > 0:
                 groups.append(by_hz[round(1e9 / period)])
+            if window_seconds is not None:
+                if first_prediction is None:
+                    first_prediction = t
+                offset = (t - first_prediction) // (window_seconds * 1_000_000_000)
+                groups.append(windows[offset * window_seconds])
             for group in groups:
                 group['observations'].append(slots[t])
         if frame in first:
@@ -472,24 +481,27 @@ def summarize(root, trace=None, skip=0, fenced=None, direct=None, dscp=None, ope
     result.update(draw_summary(draw_samples))
     if source_stages:
         result['first_source_ms'] = {k: describe(v) for k, v in source_stages.items()}
-    # Use only matched refresh slots for policy comparisons. A repeat that
-    # crosses a policy boundary contributes time but never another first pair.
-    for group in (*by_policy.values(), *by_hz.values()):
+    # A repeat crossing a group boundary contributes time, never another first pair.
+    for group in (*by_policy.values(), *by_hz.values(), *windows.values()):
         observations = group.pop('observations')
         group['slots'] = len(observations)
         period = sum(x['period'] for x in observations)
         group['matched_seconds'] = round(period/1e9, 4)
         group['source_fps'] = round(group['sources']*1e9/period, 3) if period > 0 else None
         group['first_pairs_under_50ms'] = sum(t < 50_000_000 for t in group['total'])
+        group['without_network_under_50ms'] = sum(t < 50_000_000 for t in group['without_network'])
         group.update(draw_summary(group.pop('draw')))
         group['selection'] = selection_timing(observations)
         for key in policy_metrics:
             group[key+'_ms'] = describe(group.pop(key))
+    if window_seconds is not None:
+        result.update(window_seconds=window_seconds, by_elapsed_seconds=dict(windows))
     if result['v4l2']:
         result['v4l2']['first_display'] = encoder_path(packets, first, gpu)
     result.update(received_pairs=len(received[0] & received[1]), decoded_pairs=len(decoded[0] & decoded[1]),
                   delivery=delivery_by_frame_type(packets, keep, reported, received, decoded, first.keys()),
                   first_pairs_under_50ms=sum(t < 50_000_000 for t in stages['total']),
+                  without_network_under_50ms=sum(t < 50_000_000 for t in stages.get('without_network', [])),
                   first_pairs=len(first), sources=len(unique), incomplete=incomplete,
                   seconds=round(duration/1e6, 4), source_fps=fps(len(unique)),
                   encoded_sources=len(encoded_sources), encoded_source_fps=fps(len(encoded_sources)),
@@ -512,13 +524,14 @@ if __name__ == '__main__':
     parser.add_argument('--gpu-timing', type=int, choices=(0, 1), help='select GPU timer controls (0) or attempts (1)')
     parser.add_argument('--latch', type=int, choices=(0, 1), help='select phone latch control (0) or trial (1) pairs')
     parser.add_argument('--latch-only', action='store_true', help='summarize all phone latch ticks before coalescing')
+    parser.add_argument('--window-seconds', type=int, help='group matched predictions by elapsed time (requires --trace)')
     args = parser.parse_args()
     if args.latch_only:
-        if args.skip or any(v is not None for v in (args.trace, args.fenced, args.direct, args.dscp,
+        if args.skip or any(v is not None for v in (args.trace, args.window_seconds, args.fenced, args.direct, args.dscp,
                                                    args.operating_hz, args.gpu_timing, args.latch)):
             parser.error('--latch-only reads the full journal and cannot use trace or frame filters')
         result = latch_timing(args.capture)
     else:
         result = summarize(args.capture, args.trace, args.skip, args.fenced, args.direct, args.dscp,
-                           args.operating_hz, args.gpu_timing, args.latch)
+                           args.operating_hz, args.gpu_timing, args.latch, args.window_seconds)
     print(json.dumps(result, indent=2))

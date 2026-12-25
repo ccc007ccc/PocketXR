@@ -220,6 +220,8 @@ class PipelineReport(unittest.TestCase):
             self.assertEqual(stages['total']['p95']-stages['network']['p95'], 33)
             self.assertEqual(result['by_policy'][0]['without_network_ms'], stages['without_network'])
             self.assertEqual(result['by_policy'][0]['network_ms'], stages['network'])
+            self.assertEqual(result['without_network_under_50ms'], 3)
+            self.assertEqual(result['first_pairs_under_50ms'], 2)
             # Keep the display in the total but never reuse a previous
             # pair's local timing when either endpoint is unavailable.
             feedback[3]['received_last_packet'] = 0
@@ -227,6 +229,7 @@ class PipelineReport(unittest.TestCase):
             result = report()
             self.assertEqual(result['first_pairs'], 3)
             self.assertEqual(result['first_pair_ms']['without_network']['count'], 1)
+            self.assertEqual(result['without_network_under_50ms'], 1)
             self.assertEqual(result['by_policy'][0]['without_network_ms']['count'], 1)
 
     def test_draw_and_source_timings_follow_the_last_decoder_across_clock_updates(self):
@@ -263,6 +266,7 @@ class PipelineReport(unittest.TestCase):
             # Eye 1 finishes decoding last on frame 0, despite eye 0's
             # later phone output. Draw to prediction costs 19+2+28 ms.
             self.assertEqual(result['by_policy'][0]['without_network_ms']['mean'], 50)
+            self.assertEqual(result['by_policy'][0]['without_network_under_50ms'], 0)
             self.assertEqual(result['by_policy'][0]['draw_without_network_ms']['mean'], 49)
             self.assertEqual(result['by_policy'][0]['draw_without_network_under_50ms'], 1)
             self.assertEqual(result['by_policy'][1]['draw_without_network_ms']['mean'], 50)
@@ -286,6 +290,32 @@ class PipelineReport(unittest.TestCase):
             write('feedback-run.jsonl', feedback)
             with self.assertRaisesRegex(ValueError, 'Encoder interval'):
                 summarize(root, path)
+
+    def test_time_windows_keep_gaps_and_do_not_count_repeats_as_first_displays(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for eye in (0, 1):
+                (root / f'eye-{eye}-packets.jsonl').write_text('{"frame":0,"pts_us":1}\n')
+            (root / 'compositor-frames.jsonl').write_text('{"frame":0,"source_display_time_ns":10}\n')
+            predictions = [100_000_000, 1_100_000_000, 3_100_000_000]
+            path = root / 'trace.txt'
+            path.write_text(''.join(f'xr {t} 10000000 0 0 0 0 0 1 2 3 4 5 6 7 8 9 10 11 12 13\n'
+                                    for t in predictions))
+            (root / 'feedback-run.jsonl').write_text(''.join(
+                json.dumps(dict(frame=0, eye=eye, encode_begin=30, encode_end=40, send_begin=50,
+                                received_last_packet=60, received_from_decoder=70,
+                                blitted=80, predicted_display_time=t))+'\n'
+                for t in predictions for eye in (0, 1)))
+            windows = summarize(root, path, window_seconds=1)['by_elapsed_seconds']
+            self.assertEqual(list(windows), [0, 1, 3])
+            self.assertEqual(windows[0]['sources'], 1)
+            self.assertEqual(windows[1]['matched_seconds'], 0.01)
+            self.assertIsNone(windows[1]['without_network_ms'])
+            self.assertEqual(windows[3]['sources'], 0)
+            with self.assertRaisesRegex(ValueError, 'Time windows'):
+                summarize(root, window_seconds=1)
+            with self.assertRaisesRegex(ValueError, 'Time windows'):
+                summarize(root, path, window_seconds=0)
 
     def test_traffic_requires_two_confirmed_eyes(self):
         with TemporaryDirectory() as folder:
