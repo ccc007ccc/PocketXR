@@ -161,7 +161,8 @@
     <string name="notification_clear_all">取消全选</string>
     <string name="notification_style">通知弹窗样式</string>
     <string name="notification_style_summary">大小 %1$d%% · 不透明度 %2$d%% · %3$d 秒</string>
-    <string name="notification_style_hint">保存后从下一条通知生效。头显会用双眼游戏画面替换预览背景。</string>
+    <string name="notification_style_hint">点按预览重播入场动画。保存后从下一条通知生效。</string>
+    <string name="notification_replay">重播入场动画</string>
     <string name="notification_preview">骑行活动将在 10 分钟后开始。</string>
     <string name="notification_size">弹窗大小</string>
     <string name="notification_opacity">背景不透明度</string>

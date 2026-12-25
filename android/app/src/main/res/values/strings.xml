@@ -161,7 +161,8 @@
     <string name="notification_clear_all">Deselect results</string>
     <string name="notification_style">Notification appearance</string>
     <string name="notification_style_summary">%1$d%% size · %2$d%% opacity · %3$d s</string>
-    <string name="notification_style_hint">Saved changes apply to the next notification. Each eye uses its own game image in place of the sample background.</string>
+    <string name="notification_style_hint">Tap the preview to replay the entrance. Saved changes apply to the next notification.</string>
+    <string name="notification_replay">Replay entrance animation</string>
     <string name="notification_preview">The ride starts in 10 minutes.</string>
     <string name="notification_size">Card size</string>
     <string name="notification_opacity">Background opacity</string>

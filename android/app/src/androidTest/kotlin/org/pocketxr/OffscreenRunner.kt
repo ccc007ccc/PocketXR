@@ -206,6 +206,7 @@ class OffscreenRunner : OffscreenSuite() {
         val style = mutableStateOf(NotificationStyle())
         display(390, 860, { PocketTheme { NotificationAppearance(style.value) { style.value = it } } }) {
             await { has("液态玻璃") && !has("清透") && !has("均衡") && !has("磨砂") }
+            click("骑行活动将在 10 分钟后开始。")
             shot("notification-style", hardware = true)
             click("外观设置 · 材质")
             setProgress("折射率", 1600f)

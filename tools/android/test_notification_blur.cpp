@@ -1,9 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../receiver/notification_blur.h"
+#include "../../receiver/notification_motion.h"
 #include <cassert>
 #include <iostream>
 
+static void check_motion() {
+    using pocketxr::CardFollow;
+    using pocketxr::CardMotion;
+    const auto start=CardMotion::sample(0,1), peak=CardMotion::sample(.185f,1);
+    assert(start.alpha==0 && start.down>.3f && start.width<1 && start.height<start.width);
+    assert(peak.alpha==1 && peak.down<0 && peak.down>-.03f);
+    assert(CardMotion::sample(1,0).alpha==0 && CardMotion::sample(1,.5f).alpha==.5f);
+    const auto rest=CardMotion::sample(.42f,1);
+    assert(rest.width==1 && rest.height==1 && rest.down==0 && rest.alpha==1);
+    auto turn=[](float degrees) { return glm::angleAxis(glm::radians(degrees),glm::vec3{0,1,0}); };
+    for(int hz:{72,80,90,120}) {
+        CardFollow follow;
+        const int64_t period=1'000'000'000/hz;
+        auto time=period;
+        float previous=0, biggest=0;
+        for(int i=0;i<=hz;++i,time+=period) {
+            const auto head=turn(120.f*i/hz);
+            follow.update(i%2 ? -head : head,time);
+            const float lag=glm::angle(glm::conjugate(head)*follow.orientation);
+            assert(lag<=CardFollow::limit+.00001f);
+            if(i>=hz/2) assert(lag>glm::radians(1.f));
+            biggest=std::max(biggest,std::abs(follow.stretch));
+            auto frame=CardMotion::sample(float(i)/hz,1,follow.stretch);
+            assert(frame.width>.70f && frame.height>.70f && frame.width<1.06f && frame.height<1.06f);
+            assert(frame.alpha>=previous && frame.alpha<=1);
+            previous=frame.alpha;
+        }
+        assert(biggest>.002f && biggest<=.0281f);
+        // The same pose is sampled once per headset frame, even if the game stalls.
+        auto head=turn(120);
+        float gap=CardFollow::limit+.00001f;
+        for(int i=0;i<hz;++i,time+=period) {
+            follow.update(head,time);
+            const float lag=glm::angle(glm::conjugate(head)*follow.orientation);
+            assert(lag<=gap+.000001f);
+            gap=lag;
+        }
+        assert(gap<.00001f && follow.stretch==0);
+        for(auto [angle,step]:{std::pair{20.f,period},std::pair{25.f,period*16},std::pair{27.f,-period}}) {
+            time+=step;
+            follow.update(turn(angle),time);
+            assert(glm::abs(glm::dot(follow.orientation,turn(angle)))>.999999f && follow.stretch==0);
+        }
+    }
+}
+
 int main() {
+    check_motion();
     using pocketxr::NotificationBlur;
     pocketxr::NotificationStyle style;
     for(int sigma=0;sigma<=40;++sigma) {

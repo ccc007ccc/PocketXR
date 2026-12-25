@@ -231,6 +231,7 @@ patch('client/scenes/stream.h',
 write('common/notification.h',(root/'native/notification.h').read_text())
 write('client/java/NotificationCard.java',(root/'receiver/NotificationCard.java').read_text())
 write('client/scenes/notification_overlay.h',(root/'receiver/notification_overlay.h').read_text())
+write('client/scenes/notification_motion.h',(root/'receiver/notification_motion.h').read_text())
 write('client/scenes/notification_blur.h',(root/'receiver/notification_blur.h').read_text())
 patch('client/java/MainActivity.java', ('\tstatic\n\t{', '''    public byte[] renderNotification(byte[] payload) {
         return NotificationCard.render(payload);
@@ -402,8 +403,9 @@ stream = replace_once(stream, 'draw_gui(frame_state.predictedDisplayTime, frame_
         {
             const auto &layer = notification.layer();
             add_quad_layer(layer.layerFlags, layer.space, layer.eyeVisibility, layer.subImage, layer.pose, layer.size);
-            if (card_alpha < 1 && composition_layer_color_scale_bias_supported)
-                set_color_scale_bias({card_alpha, card_alpha, card_alpha, card_alpha}, {});
+            const float opacity = notification.opacity();
+            if (opacity < 1 && composition_layer_color_scale_bias_supported)
+                set_color_scale_bias({opacity, opacity, opacity, opacity}, {});
         }
         else if (!card || notification.failed(card))
             draw_gui(frame_state.predictedDisplayTime, frame_state.predictedDisplayPeriod);''')

@@ -3,6 +3,7 @@
 #include "application.h"
 #include "notification.h"
 #include "notification_blur.h"
+#include "notification_motion.h"
 #include "render/imgui_impl.h"
 #include <chrono>
 #include <future>
@@ -28,6 +29,8 @@ private:
     Payload rendering, displayed;
     XrSwapchainSubImage image{};
     XrCompositionLayerQuad quad{};
+    CardFollow follow{};
+    XrTime appeared=0;
     float fade=0;
 
     static Image render(ANativeActivity *activity,Payload payload) {
@@ -94,6 +97,11 @@ private:
     }
 
     void replace(imgui_context &ctx,const Payload &current,XrTime time) {
+        if(displayed && image.swapchain && displayed->bytes==current->bytes) {
+            displayed=current;
+            return;
+        }
+        appeared=0;
         image={};
         displayed.reset();
         try {
@@ -117,6 +125,8 @@ private:
 
 public:
     void reset() {
+        follow={};
+        appeared=0;
         displayed.reset();
         rendering.reset();
         image={};
@@ -124,6 +134,7 @@ public:
     }
     bool failed(const Payload &message) const { return message && displayed==message && !image.swapchain; }
     bool visible() const { return quad.subImage.swapchain!=XR_NULL_HANDLE; }
+    float opacity() const { return fade; }
     bool blurred() const { return visible() && displayed->style.blur && displayed->style.opacity<100; }
     const XrCompositionLayerQuad &layer() const { return quad; }
 
@@ -138,12 +149,17 @@ public:
         if(!image.swapchain) return;
         const auto world=application::space(xr::spaces::world);
         auto head=application::locate_controller(application::space(xr::spaces::view),world,time);
-        if(!head) return;
-        fade=alpha;
-        const auto q=head->second;
-        const auto p=head->first+q*glm::vec3(0,-0.4f,-1);
+        if(!head) { follow={}; return; }
+        follow.update(head->second,time);
+        if(!appeared) appeared=time;
+        const auto motion=CardMotion::sample(float(time-appeared)*1e-9f,alpha,follow.stretch);
+        fade=motion.alpha;
+        if(fade<=0) return;
+        const auto q=follow.orientation;
         const auto &vp=ctx.layers()[0];
         const float meters=vp.size.x/vp.vp_size.x*(current->style.scale/100.f);
+        const float height=meters*image.imageRect.extent.height;
+        const auto p=head->first+q*(CardFollow::anchor-glm::vec3(0,height*motion.down,0));
         quad={
             .type=XR_TYPE_COMPOSITION_LAYER_QUAD,
             .layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
@@ -151,7 +167,7 @@ public:
             .eyeVisibility=XR_EYE_VISIBILITY_BOTH,
             .subImage=image,
             .pose={{q.x,q.y,q.z,q.w},{p.x,p.y,p.z}},
-            .size={meters*image.imageRect.extent.width,meters*image.imageRect.extent.height}
+            .size={meters*image.imageRect.extent.width*motion.width,height*motion.height}
         };
     }
 
