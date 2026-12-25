@@ -20,6 +20,28 @@ int main() {
     assert(card && card->style.scale==120 && card->style.opacity==100 && card->style.blur==3 &&
            card->style.seconds==10 && card->style.show_icon);
     using pocketxr::notification_for_receiver;
+    const std::string prefix="PXN3\torg.test\t标题 🏠\t\t\t60\t10\t0\t1\t0\t";
+    const pocketxr::GlassMaterial material;
+    const auto glass=prefix+material.encode();
+    auto parsed=parse_notification(glass);
+    assert(parsed && parsed->style.glass.values==material.values);
+    assert(notification_for_receiver(glass,pocketxr::notification_variant)==glass);
+    assert(notification_for_receiver(glass,pocketxr::notification_variant_v2)==styled);
+    assert(notification_for_receiver(glass,pocketxr::notification_variant_v1)=="PXN1\torg.test\t标题 🏠\t\t");
+    assert(notification_for_receiver(glass,"")=="标题 🏠");
+    assert(!parse_notification(prefix) && !parse_notification(glass+",0") && !parse_notification(glass+"\t"));
+    assert(!parse_notification(prefix+"invalid,"+material.encode().substr(3)));
+    for(size_t i=0;i<material.values.size();++i) {
+        const auto [lo,hi]=material.limits[i];
+        for(int value:{lo-1,lo,hi,hi+1}) {
+            auto custom=material;
+            custom.values[i]=value;
+            const auto message=prefix+custom.encode();
+            auto result=parse_notification(message);
+            assert(bool(result)==(value>=lo && value<=hi));
+            if(result) assert(result->style.glass.values==custom.values);
+        }
+    }
     assert(notification_for_receiver(styled,pocketxr::notification_variant)==styled);
     assert(notification_for_receiver(styled,pocketxr::notification_variant_v1)=="PXN1\torg.test\t标题 🏠\t\t");
     assert(notification_for_receiver(largest,pocketxr::notification_variant_v1)=="PXN1\torg.test\t标题 🏠\t内容\tiVBORw0KGgo");

@@ -205,11 +205,24 @@ class OffscreenRunner : OffscreenSuite() {
         }
         val style = mutableStateOf(NotificationStyle())
         display(390, 860, { PocketTheme { NotificationAppearance(style.value) { style.value = it } } }) {
-            shot("notification-style")
+            shot("notification-style", hardware = true)
+            click("外观设置 · 材质")
+            setProgress("折射率", 1600f)
+            setProgress("背景模糊 σ", 0f)
+            await { style.value.glass[GlassParam.Index.ordinal] == 1600 && has("已微调") }
+            shot("notification-material", hardware = true)
+            click("外观设置 · 光照")
+            setProgress("光照方向", -90f)
+            click("外观设置 · 阴影")
+            setProgress("阴影不透明度", 37f)
+            await { style.value.glass[GlassParam.ShadowAlpha.ordinal] == 37 }
+            click("重置当前材质")
+            await { style.value == NotificationStyle() }
+            click("外观设置 · 弹窗")
             setProgress("弹窗大小", 65f)
             setProgress("背景不透明度", 30f)
             setProgress("显示时间", 7f)
-            click("背景模糊 · 高")
+            click("液态玻璃 · 磨砂")
             click("显示应用图标")
             click("显示通知正文")
             await { style.value == NotificationStyle(65, 30, 3, 7, false, false) }
@@ -217,8 +230,8 @@ class OffscreenRunner : OffscreenSuite() {
             await { style.value == NotificationStyle() }
         }
         display(360, 740, { PocketTheme(true) { NotificationAppearance(style.value) {} } }, language = "en") {
-            await { has("Background blur") && has("Show message text") }
-            shot("notification-style-en")
+            await { has("Liquid glass") && has("Show message text") }
+            shot("notification-style-en", hardware = true)
         }
     }
 

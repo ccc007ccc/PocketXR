@@ -157,7 +157,7 @@ public:
 
     NotificationBlur backdrop(const XrPosef &eye,const XrFovf &fov,XrExtent2Di extent) const {
         if(!blurred()) return {};
-        return NotificationBlur::project(quad,eye,fov,extent,displayed->style.blur,fade);
+        return NotificationBlur::project(quad,eye,fov,extent,displayed->style,fade);
     }
 };
 }

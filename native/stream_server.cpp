@@ -903,13 +903,19 @@ int main(int argc,char** argv) {
             hooks.begin_frame=[&](int frame) {
                 if (check_receiver && frame==72)
                     // A synthetic blue and orange 64 px chat icon.
-                    session.notification("PXN2\torg.test\t周末骑行 🚲\t明天九点在东门集合，记得带上头盔和水。\t"
+                    session.notification("PXN3\torg.test\t周末骑行 🚲\t明天九点在东门集合，记得带上头盔和水。\t"
                         "iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAgMAAADXB5lNAAAADFBMVEUAAAA4bfb_ihL___8JfFUsAAAAYkl"
                         "EQVR4nGMMZUAFTAyjAngFWBgYGFbBeWGDx2HECoQ1fItgCGsgTgsLSvoIxaKCcRUDA0LR6sHmW3wCLAwM"
                         "DKtZAxhWo6n4j67lDbrAATSB3-i2fEAT-H8ATeAPZU4fLAIAGiIQJPDOOPsAAAAASUVORK5CYII"
-                        "\t80\t50\t2\t3\t1");
+                        "\t80\t50\t2\t3\t1\t"+pocketxr::GlassMaterial{}.encode());
                 if (check_receiver && frame==288)
                     session.notification("PXN2\torg.test\tPocketXR · 100%\t\t\t60\t30\t0\t1\t0");
+                if (check_receiver && frame==504) {
+                    pocketxr::GlassMaterial frosted;
+                    frosted.values[0]=38;
+                    session.notification("PXN3\torg.test\tTeam sync\tDesign review in five minutes\t\t100\t55\t3\t2\t0\t"+
+                                         frosted.encode());
+                }
                 return session.begin_frame(frame);
             };
             hooks.encoded=[&](const PocketXRCodecPacket& packet){session.encoded(packet);};

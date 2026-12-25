@@ -20,7 +20,7 @@ android {
     sourceSets.main {
         manifest.srcFile "$receiver/src/AndroidManifest.xml"
         java.srcDirs = ["$receiver/src/client/java"]
-        assets.srcDirs = ["$receiver/src/assets", "$receiver/assets"]
+        assets.srcDirs = ["$receiver/src/assets", "$receiver/assets", "../shared/src/main/assets"]
         jniLibs.srcDirs = ["$receiver/jni"]
     }
     lint { disable 'ExpiredTargetSdkVersion' }

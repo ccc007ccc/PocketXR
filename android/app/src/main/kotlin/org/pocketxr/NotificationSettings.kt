@@ -15,11 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -170,35 +166,70 @@ internal fun NotificationApps(options: NotificationOptions, apps: List<Notificat
 }
 
 @Composable
+private fun MaterialGroup(group: GlassGroup, style: NotificationStyle, edit: (NotificationStyle) -> Unit) {
+    Label(stringResource(group.title), Modifier.padding(top = 16.dp), color = Aqua)
+    for (param in GlassParam.entries.filter { it.group == group }) {
+        val value = style.glass[param.ordinal]
+        val title = stringResource(param.label)
+        if (param.range == 0..1) {
+            Toggle(title, "", value == 1) { edit(style.adjust(param, if (it) 1 else 0)) }
+            if (param == GlassParam.CastShadow && value == 0) break
+        } else {
+            Tune(title, value, "", param.range, displayValue = param.format(value)) { edit(style.adjust(param, it)) }
+        }
+    }
+}
+
+@Composable
 internal fun NotificationAppearance(style: NotificationStyle, edit: (NotificationStyle) -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp)) {
-        // The phone preview shows scale and transparency. Only Quest samples the game.
-        Box(Modifier.fillMaxWidth().clip(Edge).background(Brush.linearGradient(
-            listOf(Color(0xff245378), Color(0xff6872c4), Color(0xff237e80)))).padding(10.dp),
-            contentAlignment = Alignment.Center) {
-            Row(Modifier.fillMaxWidth().graphicsLayer { scaleX = style.scale / 120f; scaleY = scaleX }
-                .background(Color(0xff101627).copy(alpha = style.opacity / 100f), Edge).padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (style.showIcon) Image(painterResource(R.drawable.ic_pocketxr), null, Modifier.size(42.dp))
-                Column {
-                    Label("PocketXR", color = Color.White)
-                    if (style.showBody) Caption(stringResource(R.string.notification_preview), tint = Color.White)
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = listOf(R.string.glass_general, R.string.glass_surface, R.string.glass_lights, R.string.glass_shadows)
+    Column(Modifier.fillMaxSize().background(Ink).padding(top = 10.dp)) {
+        NotificationPreview(style)
+        Spacer(Modifier.height(10.dp))
+        Choices(tabs.map { stringResource(it) }, tab, stringResource(R.string.glass_tabs)) { tab = it }
+        key(tab) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 14.dp)) {
+                val preset = stringResource(R.string.notification_blur)
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Label(preset, Modifier.weight(1f))
+                    if (style.blur != 0 && style.glass != GlassParam.material(style.blur))
+                        Caption(stringResource(R.string.glass_custom), tint = Aqua)
+                }
+                Choices(listOf(R.string.off_state, R.string.glass_clear, R.string.glass_balanced, R.string.glass_frosted)
+                    .map { stringResource(it) }, style.blur, preset) { index ->
+                    if (style.blur != index) edit(style.copy(blur = index,
+                        glass = if (index == 0) style.glass else GlassParam.material(index)))
+                }
+                if (tab == 0) {
+                    Caption(stringResource(R.string.notification_style_hint), Modifier.padding(top = 10.dp))
+                    Tune(stringResource(R.string.notification_size), style.scale, "%", 60..120, step = 5) {
+                        edit(style.copy(scale = it))
+                    }
+                    Tune(stringResource(R.string.notification_opacity), style.opacity, "%", 10..100, step = 5) {
+                        edit(style.copy(opacity = it))
+                    }
+                    Tune(stringResource(R.string.notification_duration), style.seconds, stringResource(R.string.seconds), 1..10) {
+                        edit(style.copy(seconds = it))
+                    }
+                    Toggle(stringResource(R.string.notification_show_icon), "", style.showIcon) { edit(style.copy(showIcon = it)) }
+                    Toggle(stringResource(R.string.notification_show_body), stringResource(R.string.notification_body_hint),
+                        style.showBody) { edit(style.copy(showBody = it)) }
+                    TextButton(onClick = { edit(NotificationStyle()) }) { Text(stringResource(R.string.reset)) }
+                } else if (!style.hasGlass) {
+                    Caption(stringResource(R.string.glass_inactive), Modifier.padding(vertical = 12.dp), Gold)
+                } else {
+                    val groups = when (tab) {
+                        1 -> listOf(GlassGroup.Optics, GlassGroup.Shape)
+                        2 -> listOf(GlassGroup.Reflection, GlassGroup.Glare)
+                        else -> listOf(GlassGroup.Inner, GlassGroup.Shadow)
+                    }
+                    for (group in groups) MaterialGroup(group, style, edit)
+                    TextButton(onClick = { edit(style.copy(glass = GlassParam.material(style.blur))) }) {
+                        Text(stringResource(R.string.glass_reset))
+                    }
                 }
             }
         }
-        Caption(stringResource(R.string.notification_style_hint), Modifier.padding(top = 10.dp))
-        Tune(stringResource(R.string.notification_size), style.scale, "%", 60..120, step = 5) { edit(style.copy(scale = it)) }
-        Tune(stringResource(R.string.notification_opacity), style.opacity, "%", 10..100, step = 5) { edit(style.copy(opacity = it)) }
-        val blur = stringResource(R.string.notification_blur)
-        Label(blur, Modifier.padding(vertical = 8.dp))
-        Choices(listOf(R.string.off_state, R.string.focus_low, R.string.focus_medium, R.string.focus_high)
-            .map { stringResource(it) }, style.blur, blur) { edit(style.copy(blur = it)) }
-        Tune(stringResource(R.string.notification_duration), style.seconds, stringResource(R.string.seconds), 1..10) {
-            edit(style.copy(seconds = it))
-        }
-        Toggle(stringResource(R.string.notification_show_icon), "", style.showIcon) { edit(style.copy(showIcon = it)) }
-        Toggle(stringResource(R.string.notification_show_body), stringResource(R.string.notification_body_hint),
-            style.showBody) { edit(style.copy(showBody = it)) }
-        TextButton(onClick = { edit(NotificationStyle()) }) { Text(stringResource(R.string.reset)) }
     }
 }

@@ -14,7 +14,11 @@ import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.media.ImageReader
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
+import android.view.PixelCopy
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.OnBackPressedDispatcherOwner
@@ -33,11 +37,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.*
 import androidx.savedstate.*
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /** Draw only on an app-owned, non-focusable display. Never ask Android to launch a task. */
 abstract class OffscreenSuite : Instrumentation() {
     private lateinit var root: ComposeView
+    private lateinit var testWindow: Window
     protected val output get() = File(targetContext.cacheDir, "offscreen-ui").apply { mkdirs() }
     protected abstract fun exercise()
     override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
@@ -94,6 +101,7 @@ abstract class OffscreenSuite : Instrumentation() {
                     val dialog = Presentation(targetContext, display.display)
                     val owner = Owners()
                     val window = checkNotNull(dialog.window)
+                    testWindow = window
                     window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
                     window.decorView.apply {
                         setViewTreeLifecycleOwner(owner)
@@ -175,12 +183,18 @@ abstract class OffscreenSuite : Instrumentation() {
         }
         Thread.sleep(130)
     }
-    protected fun shot(name: String) {
+    protected fun shot(name: String, hardware: Boolean = false) {
         Thread.sleep(400)
         val bitmap = main {
             val image = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-            root.draw(Canvas(image))
+            if (!hardware) root.draw(Canvas(image))
             image
+        }
+        if (hardware) {
+            // RuntimeShader requires the actual app-owned display surface.
+            val result = CompletableFuture<Int>()
+            main { PixelCopy.request(testWindow, bitmap, { result.complete(it) }, Handler(Looper.getMainLooper())) }
+            check(result.get(5, TimeUnit.SECONDS) == PixelCopy.SUCCESS) { "Could not copy test window" }
         }
         File(output, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         bitmap.recycle()

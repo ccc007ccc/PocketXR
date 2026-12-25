@@ -72,13 +72,14 @@ private fun TimingHint(timing:Timing) {
 }
 
 @Composable
-internal fun Tune(title:String, value:Int, unit:String, range:IntRange, step:Int=1, timing:Timing?=null, change:(Int)->Unit) {
+internal fun Tune(title:String, value:Int, unit:String, range:IntRange, step:Int=1, timing:Timing?=null,
+                  displayValue:String="$value$unit", change:(Int)->Unit) {
     Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Label(title)
             if (timing != null) TimingHint(timing)
         }
-        Text("$value$unit",color=Iris,fontSize=18.sp,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Monospace)
+        Text(displayValue,color=Iris,fontSize=18.sp,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Monospace)
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Tool(Lucide.Minus,stringResource(R.string.lower,title),value>range.first){change((value-step).coerceAtLeast(range.first))}

@@ -18,6 +18,22 @@ internal fun checkNotificationRules(base: Context) {
     check(prefs.edit().clear().commit())
     try {
         val defaults = NotificationOptions.read(context)
+        if (android.os.Build.VERSION.SDK_INT >= 33) previewShader(context)
+        check(defaults.style.material == "24,14,1517,5,34,40,1,1,15,30,55,75,38,24,18,38,46,4,-45,35,22,12,0,-6,7,1,0,5,0,5,18,24")
+        for (preset in 1..3) {
+            val initial = NotificationStyle(blur = preset)
+            for (param in GlassParam.entries) {
+                check(initial.glass[param.ordinal] in param.range)
+                val changed = initial.adjust(param, param.range.last + 1)
+                check(changed.glass[param.ordinal] == param.range.last)
+                check(GlassParam.material(preset, changed.material) == changed.glass)
+            }
+        }
+        val custom = defaults.copy(style = defaults.style.adjust(GlassParam.Direction, -123).adjust(GlassParam.Sigma, 0))
+        custom.store(context)
+        check(NotificationOptions.fromBundle(custom.bundle()) == custom && NotificationOptions.read(context) == custom)
+        check(prefs.edit().clear().putInt("blur", 1).commit())
+        check(NotificationOptions.read(context).style == NotificationStyle(blur = 1))
         val pkg = "org.test.one"
         val other = "org.test.two"
         check(defaults == NotificationOptions() && defaults.accepts(pkg))
@@ -46,13 +62,14 @@ internal fun checkNotificationRules(base: Context) {
         val title = NotificationRelayService.content(other, message, selected)
         check(title == "标题 🚲\t")
         val payload = NotificationRelayService.encode(context, other, message, title, selected.style)
-        check(payload.decodeToString() == "PXN2\torg.test.two\t标题 🚲\t\t\t60\t10\t0\t1\t0")
+        check(payload.decodeToString() == "PXN3\torg.test.two\t标题 🚲\t\t\t60\t10\t0\t1\t0\t" + selected.style.material)
         val full = NotificationRelayService.content(other, message, defaults)
         check(full == "标题 🚲\t第一行 第二行")
         fun icon(name: String): Bitmap {
             val data = NotificationRelayService.encode(context, name, message, full, defaults.style)
             val fields = data.decodeToString().split('\t')
-            check(fields.size == 10 && fields.takeLast(5) == listOf("80","50","2","3","1"))
+            check(fields.size == 11 && fields.slice(5..9) == listOf("80","50","2","3","1"))
+            check(fields.last() == defaults.style.material)
             val png = Base64.decode(fields[4], Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
             return checkNotNull(BitmapFactory.decodeByteArray(png, 0, png.size)).also {
                 check(it.width == 64 && it.height == 64)

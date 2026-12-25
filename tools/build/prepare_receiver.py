@@ -411,15 +411,54 @@ write('client/scenes/stream.cpp',stream)
 
 # Each eye samples its own decoder image in the existing reprojection pass.
 patch('client/scenes/stream_defoveator.h',
+      ('buffer_allocation buffer;', 'buffer_allocation buffer;\n\tbuffer_allocation glass[view_count];'),
       ('#include "vk/allocation.h"', '#include "vk/allocation.h"\n#include "notification_blur.h"'),
       ('vk::ImageLayout layout_a;', 'vk::ImageLayout layout_a;\n\t\tpocketxr::NotificationBlur notification{};'))
 patch('client/scenes/stream_defoveator.cpp',
-      ('std::array<float, 4> bias;\n};', 'std::array<float, 4> bias;\n\tpocketxr::NotificationBlur notification;\n};\nstatic_assert(sizeof(vert_pc) == 128);'),
+      ('std::array<float, 4> bias;\n};', 'std::array<float, 4> bias;\n\tpocketxr::CardProjection notification;\n};\nstatic_assert(sizeof(vert_pc) == 128);'),
+      ('.pImmutableSamplers = samplers.data(),', '''.pImmutableSamplers = samplers.data(),
+            },
+            vk::DescriptorSetLayoutBinding{
+                .binding = 1,
+                .descriptorType = vk::DescriptorType::eUniformBuffer,
+                .descriptorCount = 1,
+                .stageFlags = vk::ShaderStageFlagBits::eFragment,'''),
+      ('vk::DescriptorPoolSize pool_size{', '''for (auto & material : glass)
+        material = buffer_allocation(device, vk::BufferCreateInfo{
+            .size = sizeof(pocketxr::GlassUniforms),
+            .usage = vk::BufferUsageFlagBits::eUniformBuffer,
+            .sharingMode = vk::SharingMode::eExclusive,
+        }, VmaAllocationCreateInfo{
+            .requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        });
+    vk::DescriptorPoolSize pool_size[]{ {
+            .type = vk::DescriptorType::eUniformBuffer,
+            .descriptorCount = view_count * 2,
+        }, {'''),
+      ('.descriptorCount = view_count * 4,', '.descriptorCount = view_count * 4,\n        },'),
+      ('.poolSizeCount = 1,', '.poolSizeCount = 2,'),
+      ('.pPoolSizes = &pool_size,', '.pPoolSizes = pool_size,'),
+      ('std::array descriptor_writes{', '''// The same frame fence protects the mapped vertices and material buffers.
+        auto & material = glass[view];
+        std::memcpy(material.map(), &input.notification.glass, sizeof(pocketxr::GlassUniforms));
+        vk::DescriptorBufferInfo glass_info{
+            .buffer = vk::Buffer(material),
+            .range = sizeof(pocketxr::GlassUniforms),
+        };
+        std::array descriptor_writes{
+            vk::WriteDescriptorSet{
+                .dstSet = pipeline.ds,
+                .dstBinding = 1,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eUniformBuffer,
+                .pBufferInfo = &glass_info,
+            },'''),
       ('.bias = bias,', '.bias = bias,\n\t\t        .notification = input.notification,'))
+glass = replace_once((root/'receiver/notification_blur.glsl.inc').read_text(), '// GLASS_SURFACE',
+                     (root/'android/app/src/main/res/raw/notification_glass.glsl').read_text())
 patch('client/shaders/reprojection.glsl',
       ('vec4 bias;', 'vec4 bias;\n\tvec4 card_x, card_y, card_w, card_shape;'),
-      ('float sRGB_to_linear(float x)', (root/'receiver/notification_blur.glsl.inc').read_text() +
-       '\nfloat sRGB_to_linear(float x)'),
+      ('float sRGB_to_linear(float x)', glass + '\nfloat sRGB_to_linear(float x)'),
       ('if (do_srgb)', '''if (card_shape.z > 0.0)
         outColor.rgb = notification_backdrop(outColor.rgb);
 

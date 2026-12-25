@@ -28,6 +28,7 @@ android {
     packaging { jniLibs { useLegacyPackaging true } }
     sourceSets { main {
         res.srcDir '../shared/src/main/res'
+        assets.srcDir '../shared/src/main/assets'
         kotlin.srcDir '../shared/src/main/kotlin'
         jniLibs.srcDirs = ['../../.cache/stage/base-jni']
         if (providers.gradleProperty('pocketxr.direct').orNull == 'true') {

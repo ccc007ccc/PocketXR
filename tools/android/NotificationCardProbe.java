@@ -28,7 +28,8 @@ public final class NotificationCardProbe {
         icon.compress(Bitmap.CompressFormat.PNG, 100, png);
         String data = Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP | Base64.URL_SAFE | Base64.NO_PADDING);
         String[] samples = {
-            "PXN2\torg.test\t周末骑行小组 🚲\t明天九点在东门集合。记得带上头盔和水，我们沿河骑到公园，再去咖啡店休息一下。\t" + data + "\t80\t50\t2\t3\t1",
+            "PXN3\torg.test\t周末骑行小组 🚲\t明天九点在东门集合。记得带上头盔和水，我们沿河骑到公园，再去咖啡店休息一下。\t" + data +
+                "\t80\t50\t2\t3\t1\t24,14,1517,5,34,40,1,1,15,30,55,75,38,24,18,38,46,4,-45,35,22,12,0,-6,7,1,0,5,0,5,18,24",
             "PXN2\torg.test\tMusic · 100%\t\t\t60\t10\t0\t1\t0",
             "PXN2\torg.test\t会议提醒 · Team sync 🗓️\t设计评审将在 5 分钟后开始\tbad-base64!\t120\t100\t3\t10\t1",
             "PXN1\torg.test\t" + "💬长标题".repeat(32) + "\t" + "unbroken".repeat(32) + "\t"};
@@ -45,7 +46,7 @@ public final class NotificationCardProbe {
             Bitmap card = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
             if (card.getWidth() != 640 || card.getHeight() > 185 || card.getHeight() < 74) throw new AssertionError();
             int mid = card.getHeight() / 2;
-            int expected = new int[]{128, 26, 255, 128}[index];
+            int expected = new int[]{0, 26, 255, 0}[index];
             if (Math.abs((card.getPixel(620, mid) >>> 24) - expected) > 1 || card.getPixel(0, 0) != 0)
                 throw new AssertionError("Opacity or corner mask");
             if (index == 0 && (card.getPixel(54, mid) != 0xff3956e0 || card.getPixel(32, mid) != 0xffeb5626))

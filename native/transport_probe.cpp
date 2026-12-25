@@ -257,6 +257,10 @@ public:
         server.notification(styled);
         toast=take<wivrn::to_headset::server_message>();
         require(toast.msg==(cards?styled:"标题 🏠"),"Styled notification negotiation failed");
+        const std::string glass="PXN3\torg.test\tLiquid glass\t\t\t80\t50\t2\t3\t0\t"+pocketxr::GlassMaterial{}.encode();
+        server.notification(glass);
+        toast=take<wivrn::to_headset::server_message>();
+        require(toast.msg==(cards?glass:"Liquid glass"),"Glass notification negotiation failed");
         if(!cards) return;
         using Hand=wivrn::from_headset::hand_tracking;
         Hand hand{}; hand.hand=Hand::right; hand.production_timestamp=now_ns(); hand.timestamp=now_ns()+35'000'000;
